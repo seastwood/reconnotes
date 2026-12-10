@@ -42,6 +42,10 @@ export interface GitStatus {
   remote: string | null
   web: string | null
   pr: { url: string; number: number; title: string; state: string } | null
+  log: { hash: string; subject: string; author: string; at: number; pushed: boolean }[]
+  branches: string[]
+  defaultBranch: string | null
+  github: 'ok' | 'signed-out' | 'missing' | null
 }
 export interface Session {
   name: string

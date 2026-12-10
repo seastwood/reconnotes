@@ -597,8 +597,10 @@ ${partNotes.join('\n\n')}
    * Code (a 3D model's script): the AI's answer as written – none of the clean-up meant for prose
    * (which drops repeated lines and words: in code they're often meant). Only its thinking comes off.
    */
+  /** Code (a 3D model's script) from a prompt: the "3D models" agents, else those for Ask your notes, else Compile. */
   async writeCode(prompt: string): Promise<{ text: string; agent: string }> {
-    const { result, agent } = await this.agents.run(this.agents.available('ask') ? 'ask' : 'compile', async (backend) =>
+    const task = this.agents.available('model3d') ? 'model3d' : this.agents.available('ask') ? 'ask' : 'compile'
+    const { result, agent } = await this.agents.run(task, async (backend) =>
       (await backend.generate([{ text: prompt }], 3000, { think: false })).replace(/<think>[\s\S]*?<\/think>/g, '').trim(),
     )
     return { text: result, agent: agent.name }

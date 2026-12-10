@@ -159,6 +159,8 @@ export function TermSession({
       } catch {
         return
       }
+      // typing (the keyboard just came up and the box shrank above it): keep the prompt in view
+      if (box.current?.contains(document.activeElement)) t.scrollToBottom()
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'r', cols: t.cols, rows: t.rows }))
     })
     ro.observe(box.current)

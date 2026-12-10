@@ -345,6 +345,21 @@ function AskChat({
   const send = async (question: string, as: 'notes' | 'general' | 'edit' = edit ? 'edit' : mode) => {
     setError(null)
     if (!isSyncConfigured()) return setError('Asking uses the AI agents on your Reconnotes server – connect one in Settings.')
+    // "make a 3D model of a phone stand": made (Sculta builds what your AI writes) – in this note, or a new one – rather than answered
+    if (as !== 'edit' && MAKE_3D.test(question)) {
+      try {
+        const r = await api<{ noteId: string }>('POST', '/api/models3d/add', {
+          request: question,
+          ...(canEdit ? { noteId: target.noteId } : { folderId: target.folderId ?? (target.noteId ? current?.folderId : null) ?? null }),
+        })
+        showToast(canEdit ? 'Making the 3D model at the end of this note: it shows there as it’s built.' : 'Making the 3D model in a new note: it shows there as it’s built.')
+        onOpen(r.noteId)
+      } catch (e) {
+        setError((e as Error).message)
+        throw e
+      }
+      return
+    }
     const input: Record<string, unknown> = {
       ...scope,
       tzOffset: new Date().getTimezoneOffset(),
@@ -677,6 +692,10 @@ function AskChat({
 /** what each chat window answers from (by its key): 'notes' or 'general' */
 const MODES = 'reconnotes.askMode'
 /** a request to change the note, not a question about it ("turn this into a checklist", "sort the list") */
+/** a request to make a 3D model ("make a 3D model of…", "design a 3D printable hook", "3D print a…", "create an STL of…") */
+export const MAKE_3D =
+  /^\s*(?:please\s+|can you\s+|could you\s+|would you\s+|i(?:'|’)?d like (?:you )?to\s+|i want (?:you )?to\s+)*(?:(?:make|create|design|model|build|generate|sculpt|draw)\b(?=[^?]*(?:\b3-?d\s+(?:model|object|part|print\b|printable|version|design|shape)|\b(?:an?|in)\s+3-?d\b|\b(?:stl|3mf)\b|\bprintable\b))|3-?d[- ]?print\s+(?:me\s+)?(?:a|an|some|the)\b)/i
+
 const CHANGE_REQUEST =
   /^\s*(?:please\s+|can you\s+|could you\s+|would you\s+)*(?:make|turn|convert|change|format|reformat|rewrite|reword|organi[sz]e|reorgani[sz]e|sort|alphabeti[sz]e|put|move|add|insert|remove|delete|fix|correct|clean up|tidy|split|merge|combine|group|number|bullet|bold|highlight|rename|replace|translate|shorten|expand)\b/i
 

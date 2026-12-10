@@ -207,3 +207,69 @@ describe('the workspace on the server', () => {
     expect((await fetch(`${base}/mcp/context`)).status).toBe(401)
   })
 })
+
+describe('git in the workspace: history, commit, push and branches (real git, run here instead of over SSH)', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process')
+  const { Projects, authFailed } = await import('../src/projects')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-git-'))
+  const dir = path.join(root, 'work')
+  const bare = path.join(root, 'origin.git')
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', PATH: `${root}/bin:${process.env.PATH}` }
+  // no gh here: the panel shouldn't ask GitHub about a local remote anyway
+  fs.mkdirSync(`${root}/bin`)
+  fs.writeFileSync(`${root}/bin/gh`, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: dir, env, encoding: 'utf8' })
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare], { env })
+  execFileSync('git', ['init', '-q', '-b', 'main', dir], { env })
+  git('config', 'user.email', 'sam@example.com')
+  git('config', 'user.name', 'Sam')
+  git('remote', 'add', 'origin', bare)
+  const ssh = {
+    exec: async (command: string, opts: { input?: string } = {}) => {
+      const r = spawnSync('bash', ['-c', command], { input: opts.input ?? '', env, encoding: 'utf8' })
+      return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }
+    },
+  }
+  const store = { getSetting: () => [{ id: 'p1', name: 'site', dir, folderId: null, memoryNoteId: null, keyId: null, createdAt: 0 }] }
+  const projects = new Projects({ store, ssh } as never)
+
+  it('commits everything with a message, and shows it in the history as not pushed', async () => {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'one\n')
+    await expect(projects.commit('p1', '   ')).rejects.toThrow(/message/)
+    expect(await projects.commit('p1', 'First: a "quoted" $HOME `thing`')).toMatch(/^Committed \w+ First: a "quoted" \$HOME `thing`$/)
+    await expect(projects.commit('p1', 'again')).rejects.toThrow(/Nothing changed/)
+    const s = await projects.git('p1')
+    expect(s.branch).toBe('main')
+    expect(s.log).toHaveLength(1)
+    expect(s.log[0]).toMatchObject({ subject: 'First: a "quoted" $HOME `thing`', author: 'Sam', pushed: false })
+    expect(s.branches).toEqual(['main'])
+    expect(s.github).toBeNull()
+  })
+  it('pushes (linking a new branch to origin), after which the commits count as pushed', async () => {
+    expect(await projects.push('p1')).toBe('Pushed.')
+    const s = await projects.git('p1')
+    expect(s.upstream).toBe('origin/main')
+    expect(s.log[0].pushed).toBe(true)
+    expect(await projects.push('p1')).toMatch(/Nothing to push/)
+  })
+  it('makes and switches branches, refusing names git can’t take', async () => {
+    await expect(projects.switchBranch('p1', 'bad name', true)).rejects.toThrow(/can’t be a branch name/)
+    await expect(projects.switchBranch('p1', '--force', true)).rejects.toThrow(/isn’t a branch name/)
+    expect(await projects.switchBranch('p1', 'feature/x', true)).toMatch(/new branch/)
+    await expect(projects.switchBranch('p1', 'feature/x', true)).rejects.toThrow(/already/)
+    fs.writeFileSync(path.join(dir, 'b.txt'), 'two\n')
+    await projects.commit('p1', 'Second')
+    let s = await projects.git('p1')
+    expect(s.branch).toBe('feature/x')
+    expect(s.branches.sort()).toEqual(['feature/x', 'main'])
+    expect(s.log.map((c) => [c.subject, c.pushed])).toEqual([['Second', false], ['First: a "quoted" $HOME `thing`', true]])
+    expect(await projects.switchBranch('p1', 'main', false)).toBe('On main.')
+    s = await projects.git('p1')
+    expect(s.log).toHaveLength(1)
+  })
+  it('knows when the remote wants a sign-in', () => {
+    expect(authFailed("remote: Invalid username or token. Password authentication is not supported for Git operations.\nfatal: Authentication failed for 'https://github.com/s/r/'")).toBe(true)
+    expect(authFailed('fatal: could not read Username for \'https://github.com\': terminal prompts disabled')).toBe(true)
+    expect(authFailed('Everything up-to-date')).toBe(false)
+  })
+})

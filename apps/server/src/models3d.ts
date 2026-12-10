@@ -81,10 +81,31 @@ export function modelsIn(doc: Y.Doc): ModelInfo[] {
   return out
 }
 
-/** The script out of an AI's answer: its ```sculta block (or the whole answer). */
+/**
+ * The script out of an AI's answer: its ```sculta block (or the whole answer).
+ * Local models are loose with fences – `\r\n`, "```sculta pipe", a fence left
+ * open, the script on the fence's line, one-backtick `code`, think blocks with
+ * code in them – so any backtick fence or quote left over is taken off too.
+ */
 export function scriptFrom(answer: string): string {
-  const m = /```[a-z-]*[ \t]*\n([\s\S]*?)```/i.exec(answer)
-  return (m ? m[1] : answer.replace(/<think>[\s\S]*?<\/think>/g, '')).trim()
+  const text = answer
+    .replace(/\r\n?/g, '\n')
+    .replace(/<think>[\s\S]*?(<\/think>|$)/gi, '')
+    .replace(/^[\s\S]*<\/think>/i, '')
+  const blocks = [...text.matchAll(/```[ \t]*([^\n`]*)\n([\s\S]*?)(?:```|$)/g)].map((m) => ({ lang: m[1].trim().toLowerCase(), body: m[2] }))
+  const block = blocks.find((b) => b.lang.startsWith('sculta')) ?? blocks.filter((b) => b.body.trim()).pop()
+  let script = block ? block.body : text
+  if (!block) {
+    // "```sculta box 1 1 1```" on one line, or `box 1 1 1`
+    const inline = /```(?:sculta[\w-]*\s+)?([^`]+)```/i.exec(text) ?? /`([^`\n]+)`/.exec(text)
+    if (inline && !/\n/.test(text.trim())) script = inline[1]
+  }
+  return script
+    .split('\n')
+    .filter((l) => !/^\s*`{3,}/.test(l))
+    .join('\n')
+    .replace(/^`+|`+$/g, '')
+    .trim()
 }
 
 export function scriptPrompt(spec: string, request: string, current: string, failed?: { script: string; messages: string }): string {
@@ -94,7 +115,7 @@ export function scriptPrompt(spec: string, request: string, current: string, fai
     current ? `The model's script now:\n\n\`\`\`sculta\n${current}\n\`\`\`\n\nChange it as asked, keeping the rest as it is:` : 'Make this model:',
     request,
     failed ? `Your last script:\n\n\`\`\`sculta\n${failed.script}\n\`\`\`\n\nSculta couldn't build it. It said:\n\n${failed.messages}\n\nFix the script.` : '',
-    'Answer with only the whole script, in one ```sculta block.',
+    'Answer with only the whole script, in one ```sculta block. No backticks inside the script.',
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -118,7 +139,9 @@ export class Models3d {
       const noteId = String(job.input.noteId ?? '')
       const modelId = String(job.input.modelId ?? '')
       const request = String(job.input.request ?? '').trim().slice(0, 4000)
-      const handScript = typeof job.input.script === 'string' ? job.input.script.slice(0, 100_000) : null
+      // AI apps over MCP sometimes send the script still in its ``` fence
+      const given = typeof job.input.script === 'string' ? job.input.script.slice(0, 100_000) : null
+      const handScript = given !== null && given.includes('`') ? scriptFrom(given) : given
       // a note that exists (never a document made up for a wrong id)
       if (!this.ctx.sync.noteMeta().has(noteId)) throw new Error('That note doesn’t exist any more.')
       await this.set(noteId, modelId, { status: 'working', error: '', since: String(Date.now()) })

@@ -58,6 +58,29 @@ export interface GitStatus {
   /** the repository's page (GitHub, GitLab…), when the remote is a known host */
   web: string | null
   pr: { url: string; number: number; title: string; state: string } | null
+  /** the latest commits, newest first; `pushed: false` when the remote branch doesn't have it yet */
+  log: { hash: string; subject: string; author: string; at: number; pushed: boolean }[]
+  /** the local branches */
+  branches: string[]
+  /** the remote's main branch (origin/HEAD), e.g. "main" */
+  defaultBranch: string | null
+  /** for a GitHub remote: is gh signed in on this machine ('missing': gh isn't installed) */
+  github: 'ok' | 'signed-out' | 'missing' | null
+}
+
+/** git push that can't hang on a password prompt; a new branch is pushed and linked to origin. */
+const PUSH = `GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="\${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" timeout 90 git push -u origin HEAD 2>&1`
+
+/** What git said when it couldn't sign in to the remote. */
+export const authFailed = (said: string) => /Authentication failed|could not read Username|terminal prompts disabled|Permission denied \(publickey\)|Invalid username or token|403/i.test(said)
+
+/** `git log --format=%h%x1f%s%x1f%an%x1f%ct` lines → commits (those in `unpushed` marked). */
+export function parseLog(out: string, unpushed: Set<string>): GitStatus['log'] {
+  return out
+    .split('\n')
+    .map((l) => l.split('\x1f'))
+    .filter((f) => f.length >= 4 && f[0])
+    .map(([hash, subject, author, at]) => ({ hash, subject, author, at: Number(at) * 1000, pushed: !unpushed.has(hash) }))
 }
 
 const SETTING = 'projects'
@@ -420,18 +443,25 @@ export class Projects {
 
   async git(id: string): Promise<GitStatus> {
     const p = this.get(id)
-    const none: GitStatus = { git: false, branch: null, upstream: null, ahead: 0, behind: 0, files: [], remote: null, web: null, pr: null }
+    const none: GitStatus = { git: false, branch: null, upstream: null, ahead: 0, behind: 0, files: [], remote: null, web: null, pr: null, log: [], branches: [], defaultBranch: null, github: null }
     const r = await this.ctx.ssh.exec(
       `cd ${sh(p.dir)} || exit 3; git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo NOGIT; exit 0; }; ` +
         `printf '@@status\\n'; git status --porcelain=v1 -b -z; printf '\\n@@remote\\n'; git remote get-url origin 2>/dev/null; ` +
-        `printf '@@pr\\n'; command -v gh >/dev/null && timeout 8 gh pr view --json url,number,title,state 2>/dev/null; true`,
+        `printf '@@branches\\n'; git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null; ` +
+        `printf '@@default\\n'; git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null; ` +
+        `printf '@@unpushed\\n'; git log --format=%h -n 30 HEAD --not --remotes 2>/dev/null; ` +
+        `printf '@@gh\\n'; if command -v gh >/dev/null; then timeout 6 gh auth status -h github.com >/dev/null 2>&1 && echo ok || echo signed-out; else echo missing; fi; ` +
+        `printf '@@pr\\n'; command -v gh >/dev/null && timeout 8 gh pr view --json url,number,title,state 2>/dev/null; ` +
+        `printf '\\n@@log\\n'; git log -n 30 --format='%h%x1f%s%x1f%an%x1f%ct' 2>/dev/null; true`,
     )
     if (r.code === 3) throw new ProjectError(404, `${p.dir} doesn’t exist any more.`)
     if (r.stdout.startsWith('NOGIT')) return none
     const section = (name: string) => {
-      const m = new RegExp(`@@${name}\\n([\\s\\S]*?)(?=\\n?@@|$)`).exec(r.stdout)
+      // the log is last and its subjects can hold anything, so it runs to the end
+      const m = name === 'log' ? /@@log\n([\s\S]*)$/.exec(r.stdout) : new RegExp(`@@${name}\\n([\\s\\S]*?)(?=\\n?@@|$)`).exec(r.stdout)
       return m ? m[1] : ''
     }
+    const lines = (name: string) => section(name).split('\n').map((l) => l.trim()).filter(Boolean)
     const remote = section('remote').trim() || null
     let pr: GitStatus['pr'] = null
     try {
@@ -440,7 +470,66 @@ export class Projects {
     } catch {
       /* no pull request, or no gh */
     }
-    return { git: true, ...parseStatus(section('status')), remote, web: webOf(remote), pr }
+    const web = webOf(remote)
+    const gh = section('gh').trim()
+    return {
+      git: true,
+      ...parseStatus(section('status')),
+      remote,
+      web,
+      pr,
+      log: parseLog(section('log'), new Set(lines('unpushed'))),
+      branches: lines('branches'),
+      defaultBranch: section('default').trim().replace(/^origin\//, '') || null,
+      github: web && /github\.com/.test(web) ? (gh === 'ok' || gh === 'missing' ? gh : 'signed-out') : null,
+    }
+  }
+
+  /** Commit everything that changed (new files too) with this message. */
+  async commit(id: string, message: string): Promise<string> {
+    const p = this.get(id)
+    const msg = message.trim()
+    if (!msg) throw new ProjectError(400, 'Say what the commit is: write a message.')
+    const r = await this.ctx.ssh.exec(
+      `cd ${sh(p.dir)} || exit 3; git config user.email >/dev/null || exit 4; git add -A && { git diff --cached --quiet && exit 5; git commit -q -F - && git log -1 --format='%h %s'; }`,
+      { input: msg, timeoutMs: 60_000 },
+    )
+    if (r.code === 3) throw new ProjectError(404, `${p.dir} doesn’t exist any more.`)
+    if (r.code === 4) throw new ProjectError(409, 'git doesn’t know who you are yet. In a terminal tab: git config --global user.name "Your Name" and git config --global user.email you@example.com')
+    if (r.code === 5) throw new ProjectError(409, 'Nothing changed since the last commit.')
+    const said = (r.stdout + r.stderr).trim()
+    if (r.code !== 0) throw new ProjectError(409, `Couldn’t commit: ${said.split('\n').slice(-3).join(' ').slice(0, 400) || 'git failed'}`)
+    return `Committed ${said.split('\n').pop()}`
+  }
+
+  /** Send this branch's commits to origin (a new branch is pushed and linked); never asks for a password. */
+  async push(id: string): Promise<string> {
+    const p = this.get(id)
+    const r = await this.ctx.ssh.exec(`cd ${sh(p.dir)} || exit 3; ${PUSH}`, { timeoutMs: 120_000 })
+    if (r.code === 3) throw new ProjectError(404, `${p.dir} doesn’t exist any more.`)
+    const said = (r.stdout + r.stderr).trim()
+    if (r.code !== 0) {
+      if (authFailed(said)) throw new ProjectError(401, 'The remote wants you to sign in. For GitHub: Connect GitHub (in this panel), then push again.')
+      if (/rejected|non-fast-forward|fetch first/i.test(said)) throw new ProjectError(409, 'The remote has commits this copy doesn’t: get the latest first (↓), then push.')
+      throw new ProjectError(409, `Couldn’t push: ${said.split('\n').slice(-3).join(' ').slice(0, 400) || 'git failed'}`)
+    }
+    return /Everything up-to-date/.test(said) ? 'Nothing to push: the remote has it all.' : 'Pushed.'
+  }
+
+  /** Go to a branch, or make a new one from here (changes not committed come along). */
+  async switchBranch(id: string, name: string, create: boolean): Promise<string> {
+    const p = this.get(id)
+    const b = name.trim()
+    if (!b || b.startsWith('-')) throw new ProjectError(400, 'That isn’t a branch name.')
+    const r = await this.ctx.ssh.exec(
+      `cd ${sh(p.dir)} || exit 3; git check-ref-format --branch ${sh(b)} >/dev/null 2>&1 || exit 4; git switch ${create ? '-c ' : ''}${sh(b)} 2>&1`,
+      { timeoutMs: 60_000 },
+    )
+    if (r.code === 3) throw new ProjectError(404, `${p.dir} doesn’t exist any more.`)
+    if (r.code === 4) throw new ProjectError(400, `“${b}” can’t be a branch name (no spaces, ~ ^ : ? * [ or ..).`)
+    const said = (r.stdout + r.stderr).trim()
+    if (r.code !== 0) throw new ProjectError(409, said.includes('already exists') ? `There’s already a branch “${b}”.` : `Couldn’t switch: ${said.split('\n').slice(-3).join(' ').slice(0, 400) || 'git failed'}`)
+    return create ? `On a new branch, ${b}.` : `On ${b}.`
   }
 
   async diff(id: string, rel: string): Promise<string> {

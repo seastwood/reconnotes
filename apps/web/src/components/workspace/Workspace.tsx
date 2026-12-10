@@ -212,6 +212,20 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     openTab({ id, kind: 'term', session: l, label: l })
     return id
   }
+  /** A terminal tab that runs a command as soon as its shell is up (e.g. signing in to GitHub). */
+  const runInTerm = (label: string, command: string) => {
+    const open = tabs.find((t) => t.kind === 'term' && t.label === label)
+    const id = open ? open.id : openTerm(label)
+    if (open) activate(id)
+    const wait = (tries: number) => {
+      const h = handles.current.get(id)
+      if (h?.ready) {
+        h.send(`${command}\r`)
+        setTimeout(() => h.focus(), 50)
+      } else if (tries) setTimeout(() => wait(tries - 1), 300)
+    }
+    wait(40)
+  }
   const closeTab = (id: string) => {
     const t = tabs.find((x) => x.id === id)
     if (t?.kind === 'code' && t.dirty && !confirm(`${base(t.path)} has changes that aren’t saved. Close it anyway?`)) return
@@ -304,7 +318,7 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     !project ? null : which === 'files' ? (
       <FileTree project={project.id} onOpen={(p) => openTab({ id: uid(), kind: 'code', path: p })} onSendToClaude={toClaude} />
     ) : which === 'git' ? (
-      <GitPanel project={project.id} refreshKey={gitKey} onDiff={(p) => openTab({ id: uid(), kind: 'diff', path: p })} />
+      <GitPanel project={project.id} refreshKey={gitKey} onDiff={(p) => openTab({ id: uid(), kind: 'diff', path: p })} onRunInTerminal={runInTerm} />
     ) : which === 'auto' ? (
       <AutomationsPanel
         project={project.id}
@@ -420,6 +434,8 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
           )}
           <main className="ws-main" style={{ display: phone && view !== 'tabs' ? 'none' : undefined }}>
             <div className="ws-tabs">
+              {/* only the tabs scroll: a scrolling box would clip the + menu that drops below it */}
+              <div className="ws-tab-list">
               {tabs.map((t) => (
                 <div key={t.id} className={`ws-tab${t.id === active ? ' on' : ''}`}>
                   <button onClick={() => activate(t.id)} title={'path' in t ? t.path : `Terminal ${t.label}`}>
@@ -432,6 +448,7 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
                   </button>
                 </div>
               ))}
+              </div>
               <div className="ws-menu-wrap">
                 <button className="ws-tab-plus" onClick={() => (setMenu(menu === 'plus' ? null : 'plus'), void loadSessions())} aria-label="New terminal" title="New terminal">
                   <Plus size={15} />

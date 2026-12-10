@@ -7978,7 +7978,12 @@ button.ask-chat-title:disabled {
 /* the workspace (workspace/Workspace.tsx): projects' code, terminals and notes, dark whatever the theme */
 .ws-overlay {
   position: fixed;
-  inset: 0;
+  /* the visible area: with the on-screen keyboard up, it shrinks above it (iOS doesn't shrink a
+     fixed inset:0 box, so the terminal and its keys sat behind the keyboard) */
+  top: var(--app-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--app-height, 100%);
   z-index: 190;
   display: flex;
   flex-direction: column;
@@ -7989,6 +7994,10 @@ button.ask-chat-title:disabled {
   --ws-line: #2c2f36;
   --ws-soft: #9aa0aa;
   --ws-hover: #23262d;
+}
+/* the keyboard covers the home-indicator area: no safe-area gap above it */
+.keyboard-open .ws-overlay {
+  padding-bottom: 0;
 }
 .ws-overlay button,
 .ws-overlay select,
@@ -8305,6 +8314,14 @@ button.ask-chat-title:disabled {
   gap: 2px;
   padding: 4px 6px 0;
   border-bottom: 1px solid var(--ws-line);
+  position: relative;
+  z-index: 6;
+}
+.ws-tab-list {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -9145,4 +9162,124 @@ body.col-resizing .ws-dock-resizer {
 /* a read-only note: no text cursor */
 .checklist-bubbles .note-content.read-only > ul[data-type='taskList']:not([data-kind='list']) > li > div {
   cursor: default;
+}
+
+/* the workspace's Git panel: branches, committing, history */
+.ws-overlay .ws-git-branch {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-git-branches {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px 10px;
+  border-bottom: 1px solid #2a2e35;
+  margin-bottom: 8px;
+}
+.ws-overlay .ws-git-branches > button {
+  justify-content: flex-start;
+  background: none;
+  border: none;
+  padding: 5px 6px;
+  gap: 6px;
+}
+.ws-git-branches > button.on {
+  font-weight: 600;
+}
+.ws-git-branches small {
+  color: var(--ws-soft);
+}
+.ws-git-new-branch,
+.ws-git-commit {
+  display: flex;
+  gap: 6px;
+  padding: 4px 0 0;
+}
+.ws-git-commit {
+  flex-direction: column;
+  padding: 8px 10px;
+}
+.ws-git-new-branch input,
+.ws-git-commit textarea {
+  flex: 1;
+  min-width: 0;
+  background: #1d2026;
+  border: 1px solid #353a43;
+  border-radius: 7px;
+  padding: 6px 8px;
+  color: inherit;
+  font: inherit;
+}
+.ws-git-commit textarea {
+  resize: vertical;
+  field-sizing: content;
+  min-height: 3em;
+  max-height: 12em;
+}
+.ws-git-connect {
+  margin: 0 10px 10px;
+  padding: 8px 10px;
+  border: 1px solid #6b4b12;
+  border-radius: 8px;
+  background: #2b2416;
+}
+.ws-git-connect p {
+  margin: 0 0 8px;
+  color: var(--ws-soft);
+}
+.ws-git-sub {
+  padding: 10px 12px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-soft);
+}
+.ws-git-sub small {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: normal;
+}
+.ws-git-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ws-git-log a,
+.ws-git-log li > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  color: inherit;
+  text-decoration: none;
+}
+.ws-git-log a:hover {
+  background: var(--ws-hover);
+}
+.ws-git-log code {
+  flex: 0 0 auto;
+  color: #8ab4ff;
+  font-size: 11px;
+}
+.ws-git-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-git-log small {
+  flex: 0 0 auto;
+  color: var(--ws-soft);
+}
+.ws-git-local {
+  background: #4a3d12;
 }

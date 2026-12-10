@@ -7,7 +7,7 @@ import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
 import { WebSocketServer } from 'ws'
-import { WORKSPACE_DOC, folderRules, noteReadOnly, getFolders, getNotes, noteGroup, readFolder, readNote, noteDocName, noteToMarkdown, getStrokes, extractNote, restoreNoteContent, listFolders } from '@reconnotes/core'
+import { WORKSPACE_DOC, createNote, getContent, folderRules, noteReadOnly, getFolders, getNotes, noteGroup, readFolder, readNote, noteDocName, noteToMarkdown, getStrokes, extractNote, restoreNoteContent, listFolders } from '@reconnotes/core'
 import type { Config } from './config'
 import type { Store } from './store'
 import { loadVersion, snapshotNow } from './versions'
@@ -44,6 +44,8 @@ import { ProjectError, Projects } from './projects'
 import { checkWorkspace } from './workspaceCheck'
 import { AutomationError, Automations, DEFAULT_PROMPT, engineEnv, type Engine } from './automations'
 import { Models3d } from './models3d'
+import { refreshMeta } from './aiTaskWrite'
+import { markdownToNodes } from './importNotes'
 import { FORMATS, type Format } from './sculta'
 import { serveMcp } from './mcp'
 import type { YourAi } from './yourAi'
@@ -249,6 +251,20 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     unlocked(req)
     json(res, 200, { said: await projects.pull(id) })
   })
+  route('POST', `/api/projects/${ID}/commit`, async (req, res, [id]) => {
+    unlocked(req)
+    const b = await readJson<{ message?: string }>(req)
+    json(res, 200, { said: await projects.commit(id, String(b.message ?? '').slice(0, 10_000)) })
+  })
+  route('POST', `/api/projects/${ID}/push`, async (req, res, [id]) => {
+    unlocked(req)
+    json(res, 200, { said: await projects.push(id) })
+  })
+  route('POST', `/api/projects/${ID}/branch`, async (req, res, [id]) => {
+    unlocked(req)
+    const b = await readJson<{ name?: string; create?: boolean }>(req)
+    json(res, 200, { said: await projects.switchBranch(id, String(b.name ?? '').slice(0, 200), b.create === true) })
+  })
   route('GET', `/api/projects/${ID}/diff`, async (req, res, [id], url) => {
     unlocked(req)
     json(res, 200, { diff: await projects.diff(id, path_(url)) })
@@ -285,6 +301,30 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     const r = await userSsh.exec('command -v claude >/dev/null || exit 42; claude update 2>&1 | tail -n 5', { timeoutMs: 5 * 60_000 })
     if (r.code === 42) throw new HttpError(409, 'Claude Code isn’t installed for the terminal’s user: curl -fsSL https://claude.ai/install.sh | bash')
     json(res, r.code === 0 ? 200 : 502, { output: (r.stdout + r.stderr).trim(), claude: await claudeCodeStatus() })
+  })
+  // a new model, described: at the end of a note, or in a new note of its own (in a folder, or none) – "Make it in 3D" in Ask
+  route('POST', '/api/models3d/add', async (req, res) => {
+    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string }>(req)
+    const request = String(b.request ?? '').trim().slice(0, 4000)
+    if (!request) throw new HttpError(400, 'Say what to make.')
+    const rules = folderRules(listFolders(sync.getDoc(WORKSPACE_DOC)!))
+    let noteId = String(b.noteId ?? '')
+    if (noteId) {
+      if (!/^[a-z0-9]{8,64}$/.test(noteId)) throw new HttpError(400, 'Say which note.')
+      const meta = sync.noteMeta().get(noteId)
+      if (!meta) throw new HttpError(404, 'No such note.')
+      if (noteReadOnly(meta, rules).readOnly) throw new HttpError(409, 'This note is read only.')
+    } else {
+      const folderId = typeof b.folderId === 'string' && b.folderId ? b.folderId : null
+      if (folderId && !rules.has(folderId)) throw new HttpError(404, 'No such folder.')
+      if (folderId && rules.get(folderId)?.readOnlyBy) throw new HttpError(409, 'That folder is read only.')
+      const title = (String(b.title ?? '').trim() || `3D model: ${request.replace(/\s+/g, ' ')}`).slice(0, 80)
+      await sync.change(WORKSPACE_DOC, (ws) => void (noteId = createNote(ws, { title, folderId })))
+      await sync.change(noteDocName(noteId), (doc) => void getContent(doc).insert(0, markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })))
+    }
+    const r = await models3d.add(noteId, { request, title: String(b.title ?? '').slice(0, 80) }, { device: deviceName(req) })
+    await refreshMeta({ sync }, noteId, true)
+    json(res, 202, { ...r, noteId })
   })
   route('POST', '/api/models3d/change', async (req, res) => {
     const b = await readJson<{ noteId?: string; modelId?: string; request?: string; script?: string; title?: string }>(req)

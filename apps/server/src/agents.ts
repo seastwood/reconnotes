@@ -24,8 +24,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
  */
 
 export type AgentKind = 'anthropic' | 'ollama' | 'openai' | 'wyoming'
-export type AiTask = 'handwriting' | 'format' | 'images' | 'pdf' | 'compile' | 'ask' | 'audio' | 'embed'
-export const AI_TASKS: AiTask[] = ['handwriting', 'format', 'images', 'pdf', 'compile', 'ask', 'audio', 'embed']
+export type AiTask = 'handwriting' | 'format' | 'images' | 'pdf' | 'compile' | 'ask' | 'model3d' | 'audio' | 'embed'
+export const AI_TASKS: AiTask[] = ['handwriting', 'format', 'images', 'pdf', 'compile', 'ask', 'model3d', 'audio', 'embed']
 
 /** How an agent reads handwritten drawings. */
 export type ReadingMode = 'auto' | 'page' | 'lines'
@@ -1280,6 +1280,7 @@ export const TASK_LABELS: Record<AiTask, string> = {
   pdf: 'Text from PDFs',
   compile: 'Compile notes',
   ask: 'Ask your notes',
+  model3d: '3D models',
   audio: 'Audio to text',
   embed: 'Search by meaning',
 }
@@ -1341,7 +1342,7 @@ export class AgentRegistry {
 
   settings(): AiSettings {
     const s = this.store.getSetting<Partial<AiSettings>>(SETTINGS_KEY) ?? {}
-    const routing = { handwriting: [], format: [], images: [], pdf: [], compile: [], ask: [], audio: [], embed: [], ...(s.routing ?? {}) } as Record<AiTask, string[]>
+    const routing = { handwriting: [], format: [], images: [], pdf: [], compile: [], ask: [], model3d: [], audio: [], embed: [], ...(s.routing ?? {}) } as Record<AiTask, string[]>
     return { routing, autoHandwriting: s.autoHandwriting ?? true, autoImageText: s.autoImageText ?? true, autoAudio: s.autoAudio ?? true, speechLanguage: s.speechLanguage ?? '', meetingPartMinutes: s.meetingPartMinutes ?? 8, meetingThink: s.meetingThink ?? true, speakerThreshold: s.speakerThreshold ?? SPEAKER_THRESHOLD }
   }
 
@@ -1494,6 +1495,7 @@ export class AgentRegistry {
       format: claude ? [claude.id] : [],
       compile: order(c.compileProvider, [claude, ollamaText ?? ollama]),
       ask: [],
+      model3d: [],
       audio: [],
       embed: [],
     }

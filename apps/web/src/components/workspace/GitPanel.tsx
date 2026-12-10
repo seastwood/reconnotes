@@ -1,25 +1,32 @@
 import { useEffect, useState } from 'react'
-import { ArrowDownToLine, ExternalLink, GitBranch, GitPullRequest, RotateCw } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, Check, ExternalLink, GitBranch, GitCommitHorizontal, GitPullRequest, KeyRound, Plus, RotateCw } from 'lucide-react'
 import { q, wapi, type GitStatus } from '../../lib/workspaceApi'
 
-/** What git says about the project: its branch, what changed (each opens as a diff), and links to its page and pull request. */
-export function GitPanel({ project, onDiff, refreshKey }: { project: string; onDiff: (path: string) => void; refreshKey: number }) {
+/** Signs gh in to GitHub through the browser (a one-time code at github.com/login/device), then lets git push and pull with it. */
+export const GITHUB_LOGIN = `gh auth login -h github.com -p https -w && gh auth setup-git && echo && echo '✅ GitHub is connected: git push and pull work now. You can close this tab.'`
+
+const ago = (at: number) => {
+  const m = Math.round((Date.now() - at) / 60_000)
+  if (m < 1) return 'now'
+  if (m < 60) return `${m}m`
+  if (m < 48 * 60) return `${Math.round(m / 60)}h`
+  return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+}
+
+/**
+ * What git says about the project: its branch (switch, or make one), what
+ * changed (each opens as a diff), committing it, pushing, the latest commits
+ * (the ones not pushed yet marked), signing in to GitHub, and links to its
+ * page and pull request.
+ */
+export function GitPanel({ project, onDiff, onRunInTerminal, refreshKey }: { project: string; onDiff: (path: string) => void; onRunInTerminal: (label: string, command: string) => void; refreshKey: number }) {
   const [s, setS] = useState<GitStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
-  /** Get what's new from the remote (fast-forward only: never a merge). */
-  const pull = async () => {
-    setBusy(true)
-    setSaid(null)
-    try {
-      setSaid((await wapi<{ said: string }>('POST', `/api/projects/${project}/pull`)).said)
-    } catch (e) {
-      setSaid(`❌ ${(e as Error).message}`)
-    }
-    setBusy(false)
-    void load()
-  }
+  const [message, setMessage] = useState('')
+  const [branching, setBranching] = useState(false)
+  const [newBranch, setNewBranch] = useState('')
   const load = async () => {
     setBusy(true)
     try {
@@ -31,19 +38,44 @@ export function GitPanel({ project, onDiff, refreshKey }: { project: string; onD
       setBusy(false)
     }
   }
+  /** A git action on the server; what it said is shown, then the panel looks again. */
+  const act = async (path: string, body?: unknown, after?: () => void) => {
+    setBusy(true)
+    setSaid(null)
+    try {
+      setSaid((await wapi<{ said: string }>('POST', `/api/projects/${project}/${path}`, body)).said)
+      after?.()
+    } catch (e) {
+      setSaid(`❌ ${(e as Error).message}`)
+    }
+    setBusy(false)
+    void load()
+  }
   useEffect(() => {
     setS(null)
+    setSaid(null)
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, refreshKey])
 
   const word = (x: string, y: string) => (x === '?' ? 'new' : x === 'R' ? 'renamed' : x === 'A' ? 'added' : x === 'D' || y === 'D' ? 'deleted' : x === 'U' || y === 'U' ? 'conflict' : 'changed')
+  const unpushed = s?.log.filter((c) => !c.pushed).length ?? 0
+  const main = s?.defaultBranch ?? (s?.branches.includes('main') ? 'main' : s?.branches.includes('master') ? 'master' : null)
+  const onMain = !!s?.branch && s.branch === main
+  const github = s?.web && /github\.com/.test(s.web)
 
   return (
     <div className="ws-git">
       <div className="ws-side-head">
         <span className="ws-side-title">
-          <GitBranch size={14} /> {s?.git ? (s.branch ?? 'detached') : 'Git'}
+          <GitBranch size={14} />
+          {s?.git ? (
+            <button className="ws-git-branch" onClick={() => setBranching((b) => !b)} title="Switch branch, or make a new one" aria-expanded={branching}>
+              {s.branch ?? 'detached'} ▾
+            </button>
+          ) : (
+            'Git'
+          )}
           {s?.git && (s.ahead || s.behind) ? (
             <small>
               {' '}
@@ -52,8 +84,13 @@ export function GitPanel({ project, onDiff, refreshKey }: { project: string; onD
           ) : null}
         </span>
         {s?.git && s.upstream && (
-          <button className="icon" onClick={() => void pull()} disabled={busy} title="Get the latest (git pull: only when it needs no merge)" aria-label="Get the latest">
+          <button className="icon" onClick={() => void act('pull')} disabled={busy} title="Get the latest (git pull: only when it needs no merge)" aria-label="Get the latest">
             <ArrowDownToLine size={14} />
+          </button>
+        )}
+        {s?.git && s.remote && (unpushed > 0 || !s.upstream) && (
+          <button className="icon" onClick={() => void act('push')} disabled={busy} title={s.upstream ? `Push ${unpushed} commit${unpushed === 1 ? '' : 's'} to ${s.upstream}` : `Push ${s.branch ?? 'this branch'} to origin (it’s not there yet)`} aria-label="Push">
+            <ArrowUpFromLine size={14} />
           </button>
         )}
         <button className="icon" onClick={() => void load()} disabled={busy} title="Look again">
@@ -64,8 +101,39 @@ export function GitPanel({ project, onDiff, refreshKey }: { project: string; onD
         {error && <p className="ws-tree-note">❌ {error}</p>}
         {said && <p className="ws-tree-note">{said}</p>}
         {s && !s.git && <p className="ws-tree-note">This folder isn’t a git repository. Run git init in a terminal tab, or clone one as a new project.</p>}
+        {s?.git && branching && (
+          <div className="ws-git-branches">
+            {s.branches.map((b) => (
+              <button key={b} className={b === s.branch ? 'on' : undefined} disabled={busy || b === s.branch} onClick={() => void act('branch', { name: b }, () => setBranching(false))}>
+                {b === s.branch ? <Check size={13} /> : <GitBranch size={13} />} {b}
+                {b === main && <small> main</small>}
+              </button>
+            ))}
+            <form
+              className="ws-git-new-branch"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (newBranch.trim()) void act('branch', { name: newBranch.trim(), create: true }, () => (setBranching(false), setNewBranch('')))
+              }}
+            >
+              <input value={newBranch} onChange={(e) => setNewBranch(e.target.value)} placeholder="New branch, e.g. fix-login" aria-label="New branch name" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+              <button type="submit" disabled={busy || !newBranch.trim()} title="Make the branch from here and switch to it (changes not committed come along)">
+                <Plus size={13} /> Make
+              </button>
+            </form>
+          </div>
+        )}
         {s?.git && (
           <>
+            {github && s.github === 'signed-out' && (
+              <div className="ws-git-connect">
+                <p>This computer isn’t signed in to GitHub, so pushing (and Claude pushing) needs a password GitHub no longer takes.</p>
+                <button onClick={() => onRunInTerminal('github', GITHUB_LOGIN)} title="Opens a terminal tab: open github.com/login/device, sign in and type the code it shows">
+                  <KeyRound size={14} /> Connect GitHub
+                </button>
+              </div>
+            )}
+            {github && s.github === 'missing' && <p className="ws-tree-note">To push to GitHub without a password, install the GitHub CLI on the server (sudo apt install gh), then Connect GitHub here.</p>}
             {(s.web || s.pr) && (
               <div className="ws-git-links">
                 {s.pr && (
@@ -78,28 +146,92 @@ export function GitPanel({ project, onDiff, refreshKey }: { project: string; onD
                     <ExternalLink size={14} /> {s.web.replace(/^https:\/\//, '')}
                   </a>
                 )}
-                {s.web && !s.pr && s.branch && s.upstream && /github\.com/.test(s.web) && (
-                  <a href={`${s.web}/compare/${encodeURIComponent(s.branch)}?expand=1`} target="_blank" rel="noreferrer">
+                {/* a pull request compares a branch with main: from main itself there's nothing to compare */}
+                {s.web && !s.pr && s.branch && !onMain && s.upstream && github && (
+                  <a href={`${s.web}/compare/${main ? `${encodeURIComponent(main)}...` : ''}${encodeURIComponent(s.branch)}?expand=1`} target="_blank" rel="noreferrer">
                     <GitPullRequest size={14} /> Open a pull request
                   </a>
                 )}
               </div>
             )}
             {s.files.length ? (
-              <ul className="ws-tree">
-                {s.files.map((f) => (
-                  <li key={f.path}>
-                    <div className="ws-tree-row">
-                      <button className="ws-tree-name" onClick={() => onDiff(f.path)} title={f.from ? `${f.from} → ${f.path}` : f.path}>
-                        <span className={`ws-git-mark ws-git-${word(f.x, f.y)}`}>{word(f.x, f.y)}</span>
-                        <span>{f.path}</span>
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <ul className="ws-tree">
+                  {s.files.map((f) => (
+                    <li key={f.path}>
+                      <div className="ws-tree-row">
+                        <button className="ws-tree-name" onClick={() => onDiff(f.path)} title={f.from ? `${f.from} → ${f.path}` : f.path}>
+                          <span className={`ws-git-mark ws-git-${word(f.x, f.y)}`}>{word(f.x, f.y)}</span>
+                          <span>{f.path}</span>
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                <form
+                  className="ws-git-commit"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    if (message.trim()) void act('commit', { message }, () => setMessage(''))
+                  }}
+                >
+                  <textarea
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) (e.currentTarget.form as HTMLFormElement).requestSubmit()
+                    }}
+                    placeholder="What changed (the commit message)"
+                    aria-label="Commit message"
+                    rows={2}
+                  />
+                  <button type="submit" disabled={busy || !message.trim()} title={`Commit all ${s.files.length} change${s.files.length === 1 ? '' : 's'} on ${s.branch ?? 'this commit'} (⌘/Ctrl+Enter)`}>
+                    <GitCommitHorizontal size={14} /> Commit {s.files.length === 1 ? 'it' : `all ${s.files.length}`}
+                  </button>
+                </form>
+              </>
             ) : (
               <p className="ws-tree-note">Nothing changed since the last commit.</p>
+            )}
+            {s.log.length > 0 && (
+              <>
+                <div className="ws-git-sub">
+                  History
+                  {unpushed > 0 && s.remote && (
+                    <small>
+                      {' '}
+                      · {unpushed} not pushed
+                    </small>
+                  )}
+                </div>
+                <ul className="ws-git-log">
+                  {s.log.map((c) => {
+                    const body = (
+                      <>
+                        <code>{c.hash}</code>
+                        <span className="ws-git-subject">{c.subject}</span>
+                        <small title={`${c.author}, ${new Date(c.at).toLocaleString()}`}>{ago(c.at)}</small>
+                        {!c.pushed && s.remote && (
+                          <span className="ws-git-mark ws-git-local" title="Only on this computer: push to send it">
+                            local
+                          </span>
+                        )}
+                      </>
+                    )
+                    return (
+                      <li key={c.hash}>
+                        {c.pushed && s.web ? (
+                          <a href={`${s.web}/commit/${c.hash}`} target="_blank" rel="noreferrer">
+                            {body}
+                          </a>
+                        ) : (
+                          <div>{body}</div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </>
             )}
           </>
         )}

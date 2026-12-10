@@ -14,6 +14,17 @@ describe('3D model pieces', () => {
     expect(scriptFrom('Here you go:\n```sculta\nbox 40 30 20 | bevel 2\n```\nEnjoy')).toBe('box 40 30 20 | bevel 2')
     expect(scriptFrom('<think>hmm</think>box 1 1 1')).toBe('box 1 1 1')
   })
+  it('takes the script out of loosely fenced answers from local models', () => {
+    expect(scriptFrom('```sculta\r\nbox 1 1 1\r\n```\r\n')).toBe('box 1 1 1')
+    expect(scriptFrom('```Sculta Pipe\nbox 1 1 1\n```')).toBe('box 1 1 1')
+    expect(scriptFrom('```sculta\nbox 1 1 1 | bevel 1\n')).toBe('box 1 1 1 | bevel 1')
+    expect(scriptFrom('```sculta box 2 2 2```')).toBe('box 2 2 2')
+    expect(scriptFrom('`box 3 3 3`')).toBe('box 3 3 3')
+    expect(scriptFrom('<think>try ```sculta\nbox 9\n```</think>\n```sculta\nbox 4 4 4\n```')).toBe('box 4 4 4')
+    expect(scriptFrom('<think>never closed ```x\nbox 9')).toBe('')
+    expect(scriptFrom('Here:\n```\nbox 5 5 5\n```\nand ```sculta\nbox 6 6 6\n```')).toBe('box 6 6 6')
+    expect(scriptFrom('box 7 7 7\n```')).toBe('box 7 7 7')
+  })
   it('asks for a change to the script there is, and passes on what Sculta said', () => {
     const p = scriptPrompt('SPEC', 'make it taller', 'box 10 10 10', { script: 'box 10 10 99 |', messages: 'line 1: dangling |' })
     expect(p).toContain('SPEC')
