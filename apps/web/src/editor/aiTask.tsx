@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { TaskItem } from '@tiptap/extension-task-item'
 import type { Editor } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
@@ -205,7 +206,8 @@ export function handAllToAi(editor: Editor, yourAi = false): number {
 /** The menu of a tapped pill. */
 export function AiPillMenu({ editor }: { editor: Editor }) {
   const [open, setOpen] = useState<{ aiId: string; rect: DOMRect } | null>(null)
-  const [answer, setAnswer] = useState('')
+  // answering a question: a dialog of its own (a menu closes when the keyboard scrolls the page)
+  const [answering, setAnswering] = useState<{ aiId: string; question: string; by: string } | null>(null)
   const yourAi = useYourAi()
   const anchor = useRef<HTMLSpanElement>(null)
   useEffect(() => {
@@ -217,18 +219,19 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
     dom.addEventListener('ai-pill', on)
     return () => dom.removeEventListener('ai-pill', on)
   }, [editor])
-  if (!open) return null
+  const dialog = answering && <AnswerDialog {...answering} onClose={() => setAnswering(null)} onSend={(text) => (answerItem(editor, answering.aiId, text), setAnswering(null))} />
+  if (!open) return dialog || null
   let attrs: Record<string, unknown> | null = null
   editor.state.doc.descendants((n) => {
     if (attrs) return false
     if (n.type.name === 'taskItem' && n.attrs.aiId === open.aiId) attrs = n.attrs
     return true
   })
-  if (!attrs) return null
+  if (!attrs) return dialog || null
   const a = attrs as Record<string, unknown>
   const l = label(a)
   const status = a.aiStatus as AiStatus
-  const close = () => (setOpen(null), setAnswer(''))
+  const close = () => setOpen(null)
   const editable = editor.isEditable
   const act = (patch: Record<string, unknown>) => {
     patchItem(editor, open.aiId, patch)
@@ -240,24 +243,14 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
       <Popover anchorRef={anchor} align="left" onClose={close} keepFocus>
         <div className="menu-label">{l.title}</div>
         {editable && status === 'question' && (
-          <form
-            className="ai-answer"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (!answer.trim()) return
-              answerItem(editor, open.aiId, answer.trim())
-              close()
-            }}
-          >
-            {questionOf(editor, open.aiId) && <p className="ai-answer-q">❓ {questionOf(editor, open.aiId)}</p>}
-            <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} rows={3} placeholder="Your answer…" aria-label="Your answer" autoFocus />
-            <button type="submit" className="primary" disabled={!answer.trim()}>
-              <Send size={15} /> Send – {by(a)} picks it up again
+          <>
+            <button onClick={() => (setAnswering({ aiId: open.aiId, question: questionOf(editor, open.aiId), by: by(a) }), close())}>
+              <Send size={16} /> Answer the question…
             </button>
-            <button type="button" onClick={() => act(readyAgain(a))}>
+            <button onClick={() => act(readyAgain(a))}>
               <RotateCcw size={16} /> Answered in the note – ready for AI again
             </button>
-          </form>
+          </>
         )}
         {editable && (status === 'done' || status === 'dropped' || l.cls === 'ready') && status !== 'ready' && (
           <button onClick={() => act(readyAgain(a))}>
@@ -285,6 +278,41 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
           </div>
         )}
       </Popover>
+      {dialog}
     </>
+  )
+}
+
+/** The AI's question, and a box for your answer – over the whole app, so the keyboard can't close it. */
+function AnswerDialog({ question, by, onClose, onSend }: { question: string; by: string; onClose: () => void; onSend: (text: string) => void }) {
+  const [text, setText] = useState('')
+  return createPortal(
+    <div className="dialog-backdrop" onClick={onClose}>
+      <form
+        className="dialog ai-answer"
+        role="dialog"
+        aria-label={`${by}’s question`}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (text.trim()) onSend(text.trim())
+        }}
+      >
+        <h2>{by} asks</h2>
+        {question && <p className="ai-answer-q">{question}</p>}
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder="Your answer…" aria-label="Your answer" autoFocus />
+        <div className="row">
+          <button type="submit" className="primary" disabled={!text.trim()}>
+            <Send size={15} /> Send
+          </button>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+        <p className="hint">Your answer goes under the question, and the to-do is ready for AI again: {by} picks it up with your answer.</p>
+      </form>
+    </div>,
+    document.body,
   )
 }

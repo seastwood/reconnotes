@@ -8935,19 +8935,17 @@ button.ask-chat-title:disabled {
   margin-top: 3px;
 }
 
-/* answering an AI's question (its pill's menu) */
+/* answering an AI's question (a dialog from its tag) */
 .ai-answer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 4px 8px 8px;
-  width: min(340px, 86vw);
-  box-sizing: border-box;
+  gap: 10px;
+}
+.ai-answer h2 {
+  margin: 0;
 }
 .ai-answer-q {
   margin: 0;
-  color: var(--text);
-  font-size: 13px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -8956,13 +8954,14 @@ button.ask-chat-title:disabled {
   box-sizing: border-box;
   font: inherit;
   font-size: 16px;
-  padding: 6px 8px;
-  border-radius: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--paper);
-  color: inherit;
+  color: var(--text);
   resize: vertical;
 }
-.ai-answer button {
-  justify-content: flex-start;
+.ai-answer .row {
+  display: flex;
+  gap: 8px;
 }
