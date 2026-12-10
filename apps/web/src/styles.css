@@ -8557,3 +8557,146 @@ button.ask-chat-title:disabled {
   overflow: auto;
   padding-bottom: 20px;
 }
+.ws-remember {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  color: #c9ccd2;
+}
+.ws-remember input {
+  margin-top: 3px;
+}
+.ws-remember small {
+  color: var(--ws-soft, #9aa0aa);
+}
+
+/* automations (workspace/AutomationsPanel.tsx, Settings) */
+.ws-auto {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ws-auto-item {
+  margin: 0 8px 10px;
+  padding: 8px 10px;
+  border: 1px solid #2c2f36;
+  border-radius: 9px;
+}
+.ws-auto-item.off {
+  opacity: 0.65;
+}
+.ws-auto-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-auto-item p {
+  margin: 6px 0;
+  color: var(--ws-soft);
+}
+.ws-auto-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ws-auto-runs {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.ws-overlay .ws-auto-runs button {
+  padding: 3px 0;
+  color: var(--ws-soft);
+  text-align: left;
+}
+.ws-auto-runs pre {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 11px;
+  background: #0f1115;
+  border-radius: 6px;
+  padding: 8px;
+  margin: 4px 0 8px;
+}
+.ws-auto-edit {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+}
+.ws-auto-edit h4 {
+  margin: 0;
+}
+.ws-auto-edit label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--ws-soft);
+}
+.ws-auto-edit textarea {
+  background: #1d2026;
+  border: 1px solid #353a43;
+  border-radius: 7px;
+  padding: 6px 8px;
+  color: #e6e6e6;
+  font: inherit;
+  resize: vertical;
+}
+.ws-auto-edit fieldset {
+  border: 1px solid #2c2f36;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-auto-edit .ws-check {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  color: #e6e6e6;
+}
+.ws-auto-edit .ws-check small {
+  color: var(--ws-soft);
+}
+.ws-auto-edit .row {
+  display: flex;
+  gap: 8px;
+}
+.ws-phone .ws-auto-edit textarea,
+.ws-phone .ws-auto-edit select {
+  font-size: 16px;
+}
+.terminal-remembered ul,
+.automations-settings ul {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.terminal-remembered li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.automations-settings li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.automations-settings li > div {
+  flex: 1;
+}
+.automations-settings h4,
+.terminal-remembered h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 14px 0 4px;
+}

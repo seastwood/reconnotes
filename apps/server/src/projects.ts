@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
-import { WORKSPACE_DOC, createFolder, createNote, effectiveFolderId, findAiTasks, getContent, listFolders, noteDocName, noteToMarkdown } from '@reconnotes/core'
+import { WORKSPACE_DOC, createFolder, createNote, effectiveFolderId, findAiTasks, getContent, listFolders, moveFolder, noteDocName, noteToMarkdown } from '@reconnotes/core'
 import type { AgentKeyRow, AgentKeys } from './agentKeys'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
@@ -43,6 +43,8 @@ export interface Project {
   /** Claude's key for this project (agentKeys.ts) */
   keyId: string | null
   createdAt: number
+  /** its notes folder was made with it (so it's filed in the Workspace folder); undefined: from before that */
+  madeFolder?: boolean
 }
 
 export interface GitStatus {
@@ -59,6 +61,9 @@ export interface GitStatus {
 }
 
 const SETTING = 'projects'
+const PARENT_SETTING = 'projectsFolder'
+/** every project's notes folder goes in this one */
+export const PROJECTS_FOLDER = 'Workspace'
 const MAX_FILE = 2 * 1024 * 1024
 const MAX_DIFF = 512 * 1024
 const MAX_FILES = 20_000
@@ -213,19 +218,50 @@ export class Projects {
       messages.push(`Made the folder ${dir}.`)
     } else if (!there.dir) throw new ProjectError(400, `${dir} is a file, not a folder.`)
 
-    // its notes: the folder given, or a new one named after it
+    // its notes: the folder given, or a new one named after it, in the Workspace folder
     let folderId = o.folderId ?? null
     const folders = listFolders(this.ctx.sync.getDoc(WORKSPACE_DOC)!).filter((f) => !f.trashedAt)
     if (folderId && !folders.some((f) => f.id === folderId)) folderId = null
+    const madeFolder = !folderId
     if (!folderId) {
-      await this.ctx.sync.change(WORKSPACE_DOC, (ws) => void (folderId = createFolder(ws, { name })))
-      messages.push(`Made the notes folder “${name}”.`)
+      const parentId = await this.parentFolder()
+      await this.ctx.sync.change(WORKSPACE_DOC, (ws) => void (folderId = createFolder(ws, { name, parentId })))
+      messages.push(`Made the notes folder “${PROJECTS_FOLDER} › ${name}”.`)
     }
     const memoryNoteId = await this.makeMemory(name, folderId)
-    const project: Project = { id: crypto.randomBytes(8).toString('hex'), name, dir, folderId, memoryNoteId, keyId: null, createdAt: Date.now() }
+    const project: Project = { id: crypto.randomBytes(8).toString('hex'), name, dir, folderId, memoryNoteId, keyId: null, createdAt: Date.now(), madeFolder }
     this.save([...this.list(), project])
     messages.push(...(await this.connectClaude(project.id)))
     return { project: this.get(project.id), messages }
+  }
+
+  /** The Workspace folder, where projects' notes folders go: the one used before, one by that name at the top, or a new one. */
+  async parentFolder(): Promise<string> {
+    const folders = listFolders(this.ctx.sync.getDoc(WORKSPACE_DOC)!).filter((f) => !f.trashedAt)
+    const known = this.ctx.store.getSetting<string>(PARENT_SETTING)
+    const found = folders.find((f) => f.id === known) ?? folders.find((f) => !f.parentId && f.name === PROJECTS_FOLDER)
+    let id = found?.id ?? ''
+    if (!id) await this.ctx.sync.change(WORKSPACE_DOC, (ws) => void (id = createFolder(ws, { name: PROJECTS_FOLDER })))
+    if (id !== known) this.ctx.store.setSetting(PARENT_SETTING, id)
+    return id
+  }
+
+  /** Projects from before the Workspace folder: their notes folders (made with them, at the top) are moved into it, once. */
+  async fileOldFolders(): Promise<void> {
+    const old = this.list().filter((p) => p.madeFolder === undefined)
+    if (!old.length) return
+    const folders = listFolders(this.ctx.sync.getDoc(WORKSPACE_DOC)!)
+    const move = old.filter((p) => {
+      const f = folders.find((x) => x.id === p.folderId)
+      return f && !f.trashedAt && !f.parentId && f.name === p.name
+    })
+    if (move.length) {
+      const parentId = await this.parentFolder()
+      await this.ctx.sync.change(WORKSPACE_DOC, (ws) => {
+        for (const p of move) moveFolder(ws, p.folderId!, parentId)
+      })
+    }
+    this.save(this.list().map((p) => (p.madeFolder === undefined ? { ...p, madeFolder: move.includes(p) } : p)))
   }
 
   private async makeMemory(name: string, folderId: string | null): Promise<string> {

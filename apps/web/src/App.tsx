@@ -348,8 +348,9 @@ export function App() {
     window.addEventListener('reconnotes:terminal', open)
     return () => window.removeEventListener('reconnotes:terminal', open)
   }, [])
-  // the workspace (projects: code, terminals and notes): open, or hidden behind a note opened from it (it stays connected)
-  const [workspace, setWorkspace] = useState<'closed' | 'open' | 'hidden'>('closed')
+  // the workspace (projects: code, terminals and notes): open; hidden behind a note opened from it; or closed – still
+  // there, so its terminal tabs stay connected and open again as they were
+  const [workspace, setWorkspace] = useState<'never' | 'open' | 'hidden' | 'closed'>('never')
   useEffect(() => {
     const open = () => (setSettingsOpen(false), setWorkspace('open'))
     window.addEventListener('reconnotes:workspace', open)
@@ -885,9 +886,9 @@ export function App() {
         noteOnScreen={noteShown && editorVisible && !noteLockedBy}
       />
       <Suspense fallback={null}>
-        {workspace !== 'closed' && (
+        {workspace !== 'never' && (
           <Suspense fallback={null}>
-            <Workspace hidden={workspace === 'hidden'} onClose={() => setWorkspace('closed')} onOpenNote={(id) => (setWorkspace('hidden'), openNote(id))} />
+            <Workspace hidden={workspace !== 'open'} onClose={() => setWorkspace('closed')} onOpenNote={(id) => (setWorkspace('hidden'), openNote(id))} />
           </Suspense>
         )}
         {workspace === 'hidden' && (

@@ -56,7 +56,27 @@ export interface TerminalStatus {
   secure: boolean
   lockedUntil: number | null
   log: TerminalLogEntry[]
+  /** devices that stay unlocked (Remember this device) */
+  remembered: { id: string; device: string; at: number; used: number }[]
 }
+
+/** an unlock a device keeps (Remember this device): only from that device's key, and only while the password is the same */
+interface Remembered {
+  id: string
+  /** sha256 of the token: the token itself is only on the device */
+  hash: string
+  /** whose key may use it: device:<id>, or main */
+  caller: string
+  device: string
+  at: number
+  used: number
+  /** a fingerprint of the password it was given with: a new password ends it */
+  pw: string
+}
+const REMEMBER_IDLE_MS = 30 * 86_400_000
+const REMEMBER_MAX_MS = 90 * 86_400_000
+const sha = (s: string) => crypto.createHash('sha256').update(s).digest('hex')
+const callerKey = (c: Caller | undefined) => (c?.kind === 'device' ? `device:${c.id}` : 'main')
 
 const TICKET_MS = 30_000
 const MAX_TRIES = 5
@@ -70,7 +90,7 @@ const MAX_LOG = 50
 /** Where setup leaves what the terminal needs, in the server's data folder. */
 export function terminalPaths(dataDir: string) {
   const dir = path.join(dataDir, 'terminal')
-  return { dir, key: path.join(dir, 'id_ed25519'), hostKey: path.join(dir, 'host_key.pub'), password: path.join(dir, 'password'), log: path.join(dir, 'sessions.json') }
+  return { dir, key: path.join(dir, 'id_ed25519'), hostKey: path.join(dir, 'host_key.pub'), password: path.join(dir, 'password'), log: path.join(dir, 'sessions.json'), remembered: path.join(dir, 'remembered.json') }
 }
 
 /** scrypt$salt$hash, for the terminal's password. */
@@ -168,13 +188,21 @@ export class Terminal {
 
   status(req: http.IncomingMessage): TerminalStatus {
     const locked = this.lockedUntil > Date.now() ? this.lockedUntil : null
-    return { enabled: this.config.terminal, ready: this.config.terminal && this.ready(), user: this.config.terminal ? this.config.terminalUser : null, secure: isSecure(req), lockedUntil: locked, log: this.config.terminal ? this.history().slice(0, 20) : [] }
+    return {
+      enabled: this.config.terminal,
+      ready: this.config.terminal && this.ready(),
+      user: this.config.terminal ? this.config.terminalUser : null,
+      secure: isSecure(req),
+      lockedUntil: locked,
+      log: this.config.terminal ? this.history().slice(0, 20) : [],
+      remembered: this.config.terminal ? this.rememberedList().map(({ id, device, at, used }) => ({ id, device, at, used })) : [],
+    }
   }
 
   /** Who it is, once the password (or an unlock from it) is right. Throws with what's wrong. */
   private gate(req: http.IncomingMessage, caller: Caller | undefined, cred: { password?: string; unlock?: string }): { device: string; ip: string } {
     if (cred.unlock) {
-      const u = this.checkUnlock(req, cred.unlock)
+      const u = this.checkUnlock(req, cred.unlock, caller)
       if (!u) throw new TerminalError(401, 'Locked: enter the terminal’s password again.')
       return u
     }
@@ -214,33 +242,88 @@ export class Terminal {
     return ticket
   }
 
-  /** The password, for an unlock: the workspace works without asking again while it's used (2 hours idle, 12 at most). */
-  unlock(req: http.IncomingMessage, caller: Caller | undefined, password: string): { token: string; until: number } {
-    const who = this.checkPasswordFor(req, caller, password)
-    const now = Date.now()
-    const token = crypto.randomBytes(24).toString('base64url')
-    this.unlocks.set(token, { at: now, used: now, ...who })
-    this.record({ at: now, device: who.device, ip: who.ip, ended: now, error: 'unlocked the workspace' })
-    log.info(`terminal: workspace unlocked by ${who.device} (${who.ip})`)
-    this.onOpen?.(who.device)
-    return { token, until: now + UNLOCK_MAX_MS }
+  private pwPrint(): string {
+    return sha(this.read(this.paths.password) ?? '').slice(0, 16)
   }
 
-  /** Is this unlock still good (and over HTTPS)? Using it keeps it alive. */
-  checkUnlock(req: http.IncomingMessage, token: string): { device: string; ip: string } | null {
-    if (!this.config.terminal || !token || !isSecure(req)) return null
-    const u = this.unlocks.get(token)
-    const now = Date.now()
-    if (!u || u.used < now - UNLOCK_IDLE_MS || u.at < now - UNLOCK_MAX_MS) {
-      if (u) this.unlocks.delete(token)
-      return null
+  /** the remembered devices still good (the rest dropped) */
+  private rememberedList(): Remembered[] {
+    let all: Remembered[] = []
+    try {
+      all = JSON.parse(this.read(this.paths.remembered) ?? '[]') as Remembered[]
+    } catch {
+      all = []
     }
-    u.used = now
-    return { device: u.device, ip: u.ip }
+    const now = Date.now()
+    const pw = this.pwPrint()
+    const live = all.filter((r) => r.pw === pw && r.used > now - REMEMBER_IDLE_MS && r.at > now - REMEMBER_MAX_MS)
+    if (live.length !== all.length) this.saveRemembered(live)
+    return live
+  }
+
+  private saveRemembered(list: Remembered[]) {
+    try {
+      fs.mkdirSync(this.paths.dir, { recursive: true, mode: 0o700 })
+      fs.writeFileSync(this.paths.remembered, JSON.stringify(list), { mode: 0o600 })
+    } catch (e) {
+      log.warn(`terminal: couldn't save the remembered devices: ${(e as Error).message}`)
+    }
+  }
+
+  /**
+   * The password, for an unlock: the workspace works without asking again while it's used
+   * (2 hours idle, 12 at most) – or, remembered, on this device for 30 days unused (90 at most),
+   * usable only with this device's own key, and ended by a new terminal password or Forget.
+   */
+  unlock(req: http.IncomingMessage, caller: Caller | undefined, password: string, remember = false): { token: string; until: number; remembered: boolean } {
+    const who = this.checkPasswordFor(req, caller, password)
+    const now = Date.now()
+    const token = crypto.randomBytes(32).toString('base64url')
+    if (remember) {
+      const id = crypto.randomBytes(6).toString('hex')
+      this.saveRemembered([...this.rememberedList(), { id, hash: sha(token), caller: callerKey(caller), device: who.device, at: now, used: now, pw: this.pwPrint() }])
+    } else this.unlocks.set(token, { at: now, used: now, ...who })
+    this.record({ at: now, device: who.device, ip: who.ip, ended: now, error: remember ? 'remembered this device for the workspace' : 'unlocked the workspace' })
+    log.info(`terminal: workspace unlocked by ${who.device} (${who.ip})${remember ? ', remembered' : ''}`)
+    this.onOpen?.(who.device)
+    return { token, until: remember ? now + REMEMBER_IDLE_MS : now + UNLOCK_MAX_MS, remembered: remember }
+  }
+
+  /** Is this unlock still good (over HTTPS, and a remembered one from its own device)? Using it keeps it alive. */
+  checkUnlock(req: http.IncomingMessage, token: string, caller?: Caller): { device: string; ip: string } | null {
+    if (!this.config.terminal || !token || !isSecure(req)) return null
+    const now = Date.now()
+    const u = this.unlocks.get(token)
+    if (u) {
+      if (u.used < now - UNLOCK_IDLE_MS || u.at < now - UNLOCK_MAX_MS) {
+        this.unlocks.delete(token)
+        return null
+      }
+      u.used = now
+      return { device: u.device, ip: u.ip }
+    }
+    const h = sha(token)
+    const list = this.rememberedList()
+    const r = list.find((x) => crypto.timingSafeEqual(Buffer.from(x.hash), Buffer.from(h)))
+    if (!r || r.caller !== callerKey(caller)) return null
+    // written now and then, not on every request
+    if (r.used < now - 10 * 60_000) {
+      r.used = now
+      this.saveRemembered(list)
+    }
+    return { device: r.device, ip: req.socket.remoteAddress ?? '' }
   }
 
   lock(token: string) {
     this.unlocks.delete(token)
+    const h = sha(token)
+    const list = this.rememberedList()
+    if (list.some((r) => r.hash === h)) this.saveRemembered(list.filter((r) => r.hash !== h))
+  }
+
+  /** Forget a remembered device (Settings › Sync › Terminal): it asks for the password again. */
+  forget(id: string) {
+    this.saveRemembered(this.rememberedList().filter((r) => r.id !== id))
   }
 
   /** the user the terminal logs in as (and the workspace works as) */
@@ -291,7 +374,11 @@ export class Terminal {
           shell = stream
           stream.on('data', (d: Buffer) => ws.readyState === ws.OPEN && ws.send(d))
           stream.stderr.on('data', (d: Buffer) => ws.readyState === ws.OPEN && ws.send(d))
-          stream.on('close', () => end(null))
+          // the shell (or tmux session) itself ended: the app shouldn't reconnect
+          stream.on('close', () => {
+            if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: 'exit' }))
+            end(null)
+          })
           if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: 'ready', user: this.config.terminalUser }))
         }
         const pty = { term: 'xterm-256color', cols, rows }

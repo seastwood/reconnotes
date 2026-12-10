@@ -42,6 +42,7 @@ import { Terminal, TerminalError } from './terminal'
 import { UserSsh } from './userSsh'
 import { ProjectError, Projects } from './projects'
 import { checkWorkspace } from './workspaceCheck'
+import { AutomationError, Automations, DEFAULT_PROMPT } from './automations'
 import { serveMcp } from './mcp'
 import type { YourAi } from './yourAi'
 import { importNotes, unpack } from './importNotes'
@@ -127,7 +128,9 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   // the terminal's user, for the workspace's files, git and Claude (userSsh.ts, projects.ts)
   const userSsh = new UserSsh(config)
   const localHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host
-  const projects = new Projects({ store, sync, keys: agentKeys, ssh: userSsh, mcpUrl: `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${config.port}/mcp` })
+  const projects: Projects = new Projects({ store, sync, keys: agentKeys, ssh: userSsh, mcpUrl: `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${config.port}/mcp` })
+  const automations = new Automations({ store, sync, keys: agentKeys, ssh: userSsh, projects, notifier, ready: () => Boolean(terminal.user) })
+  automations.start()
   // a shell on the server in the app: off unless the server's configuration switches it on (terminal.ts)
   const terminal = new Terminal(
     config,
@@ -163,8 +166,13 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     json(res, 200, { ticket: terminal.open(req, callers.get(req), unlock ? { unlock } : { password: String(b.password ?? '') }, tab?.command ?? null, tab?.name ?? null), session: tab?.name ?? null })
   })
   route('POST', '/api/terminal/unlock', async (req, res) => {
-    const b = await readJson<{ password?: string }>(req)
-    json(res, 200, terminal.unlock(req, callers.get(req), String(b.password ?? '')))
+    const b = await readJson<{ password?: string; remember?: boolean }>(req)
+    json(res, 200, terminal.unlock(req, callers.get(req), String(b.password ?? ''), b.remember === true))
+  })
+  route('POST', '/api/terminal/forget', async (req, res) => {
+    const b = await readJson<{ id?: string }>(req)
+    terminal.forget(String(b.id ?? ''))
+    json(res, 200, { ok: true })
   })
   route('POST', '/api/terminal/lock', (req, res) => {
     terminal.lock(String(req.headers['x-terminal-unlock'] ?? ''))
@@ -176,11 +184,12 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   // --- the workspace: projects, their files, git and terminal tabs (projects.ts), all behind the terminal's unlock
   const unlocked = (req: http.IncomingMessage) => {
     if (!terminal.user) throw new HttpError(409, 'The terminal isn’t set up on the server: the workspace works through it (Settings › Sync › Terminal).')
-    if (!terminal.checkUnlock(req, String(req.headers['x-terminal-unlock'] ?? ''))) throw new HttpError(423, 'Locked: enter the terminal’s password.')
+    if (!terminal.checkUnlock(req, String(req.headers['x-terminal-unlock'] ?? ''), callers.get(req))) throw new HttpError(423, 'Locked: enter the terminal’s password.')
   }
   const path_ = (url: URL) => url.searchParams.get('path') ?? ''
   route('GET', '/api/projects', async (req, res) => {
     unlocked(req)
+    await projects.fileOldFolders()
     json(res, 200, { projects: projects.list(), user: terminal.user, tmux: await projects.hasTmux(), ...(await projects.suggestions()) })
   })
   route('POST', '/api/projects', async (req, res) => {
@@ -195,6 +204,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   route('DELETE', `/api/projects/${ID}`, (req, res, [id]) => {
     unlocked(req)
     projects.remove(id)
+    automations.removeProject(id)
     json(res, 200, { ok: true })
   })
   route('POST', `/api/projects/${ID}/claude`, async (req, res, [id]) => {
@@ -226,6 +236,29 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   route('GET', `/api/projects/${ID}/diff`, async (req, res, [id], url) => {
     unlocked(req)
     json(res, 200, { diff: await projects.diff(id, path_(url)) })
+  })
+  // automations: Claude run by itself for a project (automations.ts). Seeing them, switching one off and deleting one need no unlock; the rest does.
+  route('GET', '/api/automations', (_req, res) =>
+    json(res, 200, { automations: automations.list(), runs: automations.runs(), projects: projects.list().map((p) => ({ id: p.id, name: p.name })), defaultPrompt: DEFAULT_PROMPT }),
+  )
+  route('POST', '/api/automations', async (req, res) => {
+    unlocked(req)
+    json(res, 201, { automation: automations.create(await readJson(req)) })
+  })
+  route('PATCH', `/api/automations/${ID}`, async (req, res, [id]) => {
+    const b = await readJson<Record<string, unknown>>(req)
+    if (!(Object.keys(b).length === 1 && b.enabled === false)) unlocked(req)
+    json(res, 200, { automation: automations.update(id, b) })
+  })
+  route('DELETE', `/api/automations/${ID}`, (_req, res, [id]) => {
+    automations.remove(id)
+    json(res, 200, { ok: true })
+  })
+  route('POST', `/api/automations/${ID}/run`, async (req, res, [id]) => {
+    unlocked(req)
+    automations.get(id)
+    void automations.run(id).catch(() => {})
+    json(res, 202, { ok: true })
   })
   route('GET', `/api/projects/${ID}/sessions`, async (req, res, [id]) => {
     unlocked(req)
@@ -1381,7 +1414,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       throw new HttpError(404, 'not found')
     } catch (err) {
       const status =
-        err instanceof HttpError || err instanceof ProjectError || err instanceof TerminalError
+        err instanceof HttpError || err instanceof ProjectError || err instanceof TerminalError || err instanceof AutomationError
           ? err.status
           : err instanceof AgentValidationError
             ? 400
@@ -1428,6 +1461,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     for (const ws of wss.clients) ws.terminate()
     wss.close()
     terminal.close()
+    automations.stop()
     userSsh.close()
     server.closeAllConnections()
     secure?.closeAllConnections()

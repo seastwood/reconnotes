@@ -3,6 +3,7 @@ import { FolderCode, SquareTerminal } from 'lucide-react'
 import { api } from '../lib/api'
 import { hideWorkspace, openTerminal, openWorkspace, workspaceHidden } from '../lib/terminal'
 import { useStore } from '../lib/store'
+import { AutomationsSection } from './AutomationsSection'
 
 interface Status {
   enabled: boolean
@@ -11,6 +12,7 @@ interface Status {
   secure: boolean
   lockedUntil: number | null
   log: { at: number; device: string; ip: string; ended: number | null; error: string | null }[]
+  remembered?: { id: string; device: string; at: number; used: number }[]
 }
 
 const when = (t: number) => new Date(t).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
@@ -59,6 +61,24 @@ export function TerminalSection() {
           </div>
         </>
       )}
+      {s.ready && (s.remembered?.length ?? 0) > 0 && (
+        <div className="terminal-remembered">
+          <h4>Devices that open the workspace without the password</h4>
+          <ul>
+            {s.remembered!.map((r) => (
+              <li key={r.id}>
+                <span>
+                  {r.device} <span className="muted">– since {when(r.at)}, last used {when(r.used)}</span>
+                </span>
+                <button className="text" onClick={() => void api('POST', '/api/terminal/forget', { id: r.id }).then(() => api<Status>('GET', '/api/terminal').then(setS))}>
+                  Forget
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {s.ready && <AutomationsSection />}
       {hidden && (
         <p className="hint">
           Workspace is hidden from the sidebar.{' '}

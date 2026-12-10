@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { unlockState } from '../lib/workspaceApi'
 import { X } from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -40,13 +41,13 @@ export function TerminalView({ onClose }: { onClose: () => void }) {
 
   const send = (d: string) => ws.current?.readyState === WebSocket.OPEN && ws.current.send(JSON.stringify({ t: 'd', d }))
 
-  const start = async () => {
+  const start = async (unlock?: string) => {
     setPhase({ kind: 'connecting' })
     let ticket: string
     try {
-      ticket = (await api<{ ticket: string }>('POST', '/api/terminal/open', { password })).ticket
+      ticket = (await api<{ ticket: string }>('POST', '/api/terminal/open', unlock ? { unlock } : { password })).ticket
     } catch (e) {
-      return setPhase({ kind: 'password', error: (e as Error).message })
+      return setPhase({ kind: 'password', error: unlock ? null : (e as Error).message })
     } finally {
       setPassword('')
     }
@@ -95,6 +96,12 @@ export function TerminalView({ onClose }: { onClose: () => void }) {
 
   const cleanup = useRef<(() => void) | null>(null)
   useEffect(() => () => cleanup.current?.(), [])
+  // the workspace's unlock (remembered on this device, or this visit's) opens it without the password
+  useEffect(() => {
+    const token = unlockState.get().token
+    if (token) void start(token)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const again = () => {
     cleanup.current?.()

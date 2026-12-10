@@ -1,0 +1,202 @@
+import { useEffect, useState } from 'react'
+import { Pencil, Play, Plus, RotateCw, Trash2, Zap } from 'lucide-react'
+import { api } from '../../lib/api'
+import { wapi } from '../../lib/workspaceApi'
+
+/**
+ * Automations (server: automations.ts): Claude run by itself in a project –
+ * when a to-do is marked Ready for AI, and/or every so many minutes – with
+ * what it may do without asking. Switch any off here or in Settings.
+ */
+
+export type Permission = 'notes' | 'edit' | 'all'
+export interface Automation {
+  id: string
+  projectId: string
+  name: string
+  prompt: string
+  onReady: boolean
+  everyMinutes: number | null
+  permission: Permission
+  enabled: boolean
+  lastRun: number | null
+  running: boolean
+}
+export interface AutomationRun {
+  id: string
+  automationId: string
+  at: number
+  ended: number | null
+  why: string
+  ok: boolean | null
+  output: string
+}
+export interface AutomationList {
+  automations: Automation[]
+  runs: AutomationRun[]
+  projects: { id: string; name: string }[]
+  defaultPrompt: string
+}
+
+export const PERMISSIONS: Record<Permission, { label: string; hint: string }> = {
+  notes: { label: 'Only your notes', hint: 'Reconnotes’ tools: read notes, work on to-dos, write results. Nothing on the server.' },
+  edit: { label: 'Notes, and edit the project’s files', hint: 'Also change files in the project’s folder. No commands.' },
+  all: { label: 'Anything (commands too)', hint: 'Runs commands without asking – tests, git, installs. Only for a project you trust it with.' },
+}
+
+export const when = (a: Pick<Automation, 'onReady' | 'everyMinutes'>) =>
+  [a.onReady && 'when a to-do is marked Ready for AI', a.everyMinutes && `every ${a.everyMinutes >= 60 && a.everyMinutes % 60 === 0 ? `${a.everyMinutes / 60} h` : `${a.everyMinutes} min`}`].filter(Boolean).join(', and ')
+
+export const ago = (t: number) => {
+  const m = Math.round((Date.now() - t) / 60_000)
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleDateString()
+}
+
+export function AutomationsPanel({ project }: { project: string }) {
+  const [data, setData] = useState<AutomationList | null>(null)
+  const [editing, setEditing] = useState<Partial<Automation> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [openRun, setOpenRun] = useState<string | null>(null)
+  const load = () => api<AutomationList>('GET', '/api/automations').then(setData, (e: Error) => setError(e.message))
+  useEffect(() => {
+    void load()
+    const t = setInterval(() => void load(), 15_000)
+    return () => clearInterval(t)
+  }, [project])
+
+  const mine = data?.automations.filter((a) => a.projectId === project) ?? []
+  const act = (p: Promise<unknown>) => p.then(load, (e: Error) => setError(e.message))
+
+  if (editing) return <Editor value={editing} defaultPrompt={data?.defaultPrompt ?? ''} onCancel={() => setEditing(null)} onSaved={() => (setEditing(null), void load())} />
+
+  return (
+    <div className="ws-auto">
+      <div className="ws-side-head">
+        <span className="ws-side-title">
+          <Zap size={14} /> Automations
+        </span>
+        <button className="icon" onClick={() => void load()} title="Look again">
+          <RotateCw size={14} />
+        </button>
+      </div>
+      <div className="ws-side-body">
+        <p className="ws-tree-note">Claude, run on the server by itself in this project. It runs only when there’s something to do, and your devices are told when it finishes.</p>
+        {error && <p className="ws-tree-note">❌ {error}</p>}
+        {mine.map((a) => {
+          const runs = data!.runs.filter((r) => r.automationId === a.id).slice(0, 5)
+          return (
+            <div key={a.id} className={`ws-auto-item${a.enabled ? '' : ' off'}`}>
+              <div className="ws-auto-head">
+                <label className="switch" title={a.enabled ? 'On: switch off' : 'Off: switch on'}>
+                  <input type="checkbox" checked={a.enabled} onChange={(e) => void act(wapi('PATCH', `/api/automations/${a.id}`, { enabled: e.target.checked }))} />
+                  <span />
+                </label>
+                <strong>{a.name}</strong>
+              </div>
+              <p>
+                {when(a)} · {PERMISSIONS[a.permission].label}
+                {a.running ? ' · running now…' : a.lastRun ? ` · last ran ${ago(a.lastRun)}` : ''}
+              </p>
+              <div className="ws-auto-actions">
+                <button onClick={() => void act(wapi('POST', `/api/automations/${a.id}/run`))} disabled={a.running}>
+                  <Play size={13} /> Run now
+                </button>
+                <button onClick={() => setEditing(a)}>
+                  <Pencil size={13} /> Edit
+                </button>
+                <button className="icon" onClick={() => confirm(`Delete “${a.name}”?`) && void act(wapi('DELETE', `/api/automations/${a.id}`))} aria-label="Delete">
+                  <Trash2 size={13} />
+                </button>
+              </div>
+              {runs.length > 0 && (
+                <ul className="ws-auto-runs">
+                  {runs.map((r) => (
+                    <li key={r.id}>
+                      <button className="text" onClick={() => setOpenRun(openRun === r.id ? null : r.id)}>
+                        {r.ok === null ? '⏳' : r.ok ? '✓' : '✗'} {ago(r.at)} – {r.why}
+                      </button>
+                      {openRun === r.id && <pre>{r.output || (r.ok === null ? 'Running…' : '(no output)')}</pre>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )
+        })}
+        <div className="ws-quick">
+          <button onClick={() => setEditing({ projectId: project, onReady: true, everyMinutes: null, permission: 'edit', enabled: true })}>
+            <Plus size={14} /> {mine.length ? 'Another automation' : 'Work on Ready for AI to-dos by itself'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function Editor({ value, defaultPrompt, onCancel, onSaved }: { value: Partial<Automation>; defaultPrompt: string; onCancel: () => void; onSaved: () => void }) {
+  const [a, setA] = useState<Partial<Automation>>({ prompt: defaultPrompt, ...value })
+  const [timer, setTimer] = useState(Boolean(value.everyMinutes))
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const set = (p: Partial<Automation>) => setA((x) => ({ ...x, ...p }))
+  return (
+    <form
+      className="ws-auto-edit"
+      onSubmit={(e) => {
+        e.preventDefault()
+        setBusy(true)
+        const body = { ...a, everyMinutes: timer ? (a.everyMinutes ?? 60) : null }
+        ;(a.id ? wapi('PATCH', `/api/automations/${a.id}`, body) : wapi('POST', '/api/automations', body))
+          .then(onSaved, (err: Error) => setError(err.message))
+          .finally(() => setBusy(false))
+      }}
+    >
+      <h4>{a.id ? 'Edit the automation' : 'New automation'}</h4>
+      <label>
+        Name
+        <input value={a.name ?? ''} onChange={(e) => set({ name: e.target.value })} placeholder="Work on Ready for AI to-dos" />
+      </label>
+      <label>
+        What Claude does
+        <textarea rows={5} value={a.prompt ?? ''} onChange={(e) => set({ prompt: e.target.value })} />
+      </label>
+      <fieldset>
+        <legend>When</legend>
+        <label className="ws-check">
+          <input type="checkbox" checked={a.onReady ?? true} onChange={(e) => set({ onReady: e.target.checked })} /> When a to-do in the project’s notes is marked Ready for AI
+        </label>
+        <label className="ws-check">
+          <input type="checkbox" checked={timer} onChange={(e) => setTimer(e.target.checked)} /> Every
+          <select value={a.everyMinutes ?? 60} onChange={(e) => set({ everyMinutes: Number(e.target.value) })} disabled={!timer}>
+            {[15, 30, 60, 120, 240, 720, 1440].map((m) => (
+              <option key={m} value={m}>
+                {m < 60 ? `${m} minutes` : m === 60 ? 'hour' : m === 1440 ? 'day' : `${m / 60} hours`}
+              </option>
+            ))}
+          </select>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>What it may do without asking</legend>
+        {(Object.keys(PERMISSIONS) as Permission[]).map((p) => (
+          <label key={p} className="ws-check">
+            <input type="radio" name="perm" checked={(a.permission ?? 'edit') === p} onChange={() => set({ permission: p })} />
+            <span>
+              {PERMISSIONS[p].label}
+              <small> – {PERMISSIONS[p].hint}</small>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      {error && <p className="status">❌ {error}</p>}
+      <div className="row">
+        <button className="primary" type="submit" disabled={busy}>
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+        <button type="button" className="text" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  )
+}

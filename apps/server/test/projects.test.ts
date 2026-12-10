@@ -60,7 +60,7 @@ describe('project pieces', () => {
 })
 
 describe('the workspace’s setup checklist', () => {
-  const status = { enabled: true, ready: true, user: 'sam', secure: true, lockedUntil: null, log: [] }
+  const status = { enabled: true, ready: true, user: 'sam', secure: true, lockedUntil: null, log: [], remembered: [] }
   const ssh = (stdout: string) => ({ exec: async () => ({ code: 0, stdout, stderr: '' }) }) as never
   it('lists the tools the user has', async () => {
     expect((await checkWorkspace(status, ssh('tmux\ngit\ngh\n'), false)).tools).toEqual({ tmux: true, git: true, claude: false, gh: true, ghSignedIn: false })
@@ -125,6 +125,24 @@ describe('the workspace on the server', () => {
     expect((await call('GET', '/api/projects', undefined, { 'X-Terminal-Unlock': u.body.token, 'X-Forwarded-Proto': 'http' })).status).toBe(423)
     await call('POST', '/api/terminal/lock', undefined, { 'X-Terminal-Unlock': u.body.token })
     expect((await call('GET', '/api/projects', undefined, { 'X-Terminal-Unlock': u.body.token })).status).toBe(423)
+  })
+
+  it('remembers a device when asked, until it’s forgotten', async () => {
+    const u = await call('POST', '/api/terminal/unlock', { password: 'the terminal password', remember: true })
+    expect(u.body.remembered).toBe(true)
+    const h = { 'X-Terminal-Unlock': u.body.token }
+    expect((await call('GET', '/api/projects', undefined, h)).status).not.toBe(423)
+    const st = await call('GET', '/api/terminal')
+    expect(st.body.remembered).toHaveLength(1)
+    // the token is kept hashed on the server, never as it is
+    expect(fs.readFileSync(terminalPaths(dir).remembered, 'utf8')).not.toContain(u.body.token)
+    await call('POST', '/api/terminal/forget', { id: st.body.remembered[0].id })
+    expect((await call('GET', '/api/projects', undefined, h)).status).toBe(423)
+  })
+
+  it('lets anyone switch an automation off, but not on, without the unlock', async () => {
+    expect((await call('POST', '/api/automations', { projectId: 'x' })).status).toBe(423)
+    expect((await call('GET', '/api/automations')).status).toBe(200)
   })
 
   it('hands Claude, as a session starts, the project’s context, memory and to-dos – for its own key only', async () => {

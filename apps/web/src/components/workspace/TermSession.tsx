@@ -8,7 +8,10 @@ import { settings } from '../../lib/settings'
  * One terminal tab: xterm on screen, a WebSocket to the server's terminal
  * (terminal.ts), opened with a ticket. It stays connected while hidden behind
  * another tab, and a project's tab is a tmux session on the server, so it
- * keeps running even when this closes.
+ * keeps running even when this closes. When the connection drops (the phone
+ * slept, the network changed, the app was closed) it reconnects – straight
+ * away when the app is back on screen – to the same session. Only when the
+ * session itself ends (exit) does the tab end.
  */
 
 const wsUrl = (path: string) => settings.get().serverUrl.replace(/\/$/, '').replace(/^http/, 'ws') + path
@@ -52,7 +55,7 @@ export function TermSession({
   const term = useRef<Terminal | null>(null)
   const fit = useRef<FitAddon | null>(null)
   const ws = useRef<WebSocket | null>(null)
-  const [state, setState] = useState<'connecting' | 'open' | 'ended'>('connecting')
+  const [state, setState] = useState<'connecting' | 'open' | 'reconnecting' | 'ended'>('connecting')
   const [error, setError] = useState<string | null>(null)
   const [ctrl, setCtrl] = useState(false)
   const ctrlRef = useRef(false)
@@ -80,32 +83,67 @@ export function TermSession({
     fit.current = f
     let closed = false
     let socket: WebSocket | null = null
-    getTicket(t.cols || 80, t.rows || 24)
-      .then((ticket) => {
-        if (closed) return
-        socket = new WebSocket(wsUrl(`/terminal?ticket=${encodeURIComponent(ticket)}&cols=${t.cols || 80}&rows=${t.rows || 24}`))
-        socket.binaryType = 'arraybuffer'
-        ws.current = socket
-        socket.onmessage = (m) => {
-          if (typeof m.data !== 'string') return t.write(new Uint8Array(m.data as ArrayBuffer))
-          const msg = JSON.parse(m.data) as { t: string; message?: string }
-          if (msg.t === 'ready') {
-            setState('open')
-            for (const d of queued.current.splice(0)) socket!.send(JSON.stringify({ t: 'd', d }))
-            onReady?.()
+    let tries = 0
+    let retry: ReturnType<typeof setTimeout> | null = null
+    const finish = (message: string | null) => {
+      setError(message)
+      setState('ended')
+      onEnded?.(message)
+    }
+    const again = (now = false) => {
+      if (closed || retry === undefined) return
+      if (retry) clearTimeout(retry)
+      // 1s, 2s, 4s… up to 30s; at once when the app is back on screen
+      retry = setTimeout(connect, now ? 0 : Math.min(30_000, 1000 * 2 ** Math.min(tries, 5)))
+    }
+    const connect = () => {
+      retry = null
+      if (closed) return
+      tries++
+      getTicket(t.cols || 80, t.rows || 24)
+        .then((ticket) => {
+          if (closed) return
+          let exited = false
+          let opened = false
+          socket = new WebSocket(wsUrl(`/terminal?ticket=${encodeURIComponent(ticket)}&cols=${t.cols || 80}&rows=${t.rows || 24}`))
+          socket.binaryType = 'arraybuffer'
+          ws.current = socket
+          socket.onmessage = (m) => {
+            if (typeof m.data !== 'string') return t.write(new Uint8Array(m.data as ArrayBuffer))
+            const msg = JSON.parse(m.data) as { t: string; message?: string }
+            if (msg.t === 'ready') {
+              opened = true
+              tries = 0
+              setState('open')
+              setError(null)
+              for (const d of queued.current.splice(0)) socket!.send(JSON.stringify({ t: 'd', d }))
+              onReady?.()
+            }
+            if (msg.t === 'exit') exited = true
+            if (msg.t === 'error') setError(msg.message ?? null)
           }
-          if (msg.t === 'error') setError(msg.message ?? null)
-        }
-        socket.onclose = () => {
-          setState('ended')
-          onEnded?.(null)
-        }
-      })
-      .catch((e: Error) => {
-        setError(e.message)
-        setState('ended')
-        onEnded?.(e.message)
-      })
+          socket.onclose = () => {
+            if (closed) return
+            // the session ended (exit), or it never got going: the tab ends; otherwise the connection dropped: back to it
+            if (exited || (!opened && tries >= 4)) return finish(null)
+            setState('reconnecting')
+            again()
+          }
+        })
+        .catch((e: Error & { status?: number }) => {
+          if (closed) return
+          // locked, or no such project any more: nothing to retry
+          if (e.status && e.status < 500 && e.status !== 408) return finish(e.message)
+          setState('reconnecting')
+          again()
+        })
+    }
+    connect()
+    const back = () => {
+      if (document.visibilityState === 'visible' && socket?.readyState !== WebSocket.OPEN && socket?.readyState !== WebSocket.CONNECTING) again(true)
+    }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('online', back)
     t.onData((d) => {
       // Ctrl from the key row: the next letter as its control key
       if (ctrlRef.current && d.length === 1 && /[a-z@[\\\]^_]/i.test(d)) {
@@ -126,6 +164,9 @@ export function TermSession({
     ro.observe(box.current)
     return () => {
       closed = true
+      if (retry) clearTimeout(retry)
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('online', back)
       ro.disconnect()
       socket?.close()
       t.dispose()
@@ -154,7 +195,8 @@ export function TermSession({
     <div className="ws-term" style={{ display: visible ? undefined : 'none' }}>
       <div className="ws-term-box" ref={box} onClick={() => term.current?.focus()} />
       {state === 'connecting' && <div className="ws-term-note">Connecting…</div>}
-      {state === 'ended' && <div className="ws-term-note">{error ? `❌ ${error}` : 'This tab’s connection ended. A project’s session keeps running on the server: open it again from +.'}</div>}
+      {state === 'reconnecting' && <div className="ws-term-note">Reconnecting to the session…</div>}
+      {state === 'ended' && <div className="ws-term-note">{error ? `❌ ${error}` : 'This session ended. Close the tab, or start another from +.'}</div>}
       {touch && state === 'open' && (
         <div className="terminal-keys">
           {KEYS.map((k) => (

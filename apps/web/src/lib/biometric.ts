@@ -73,3 +73,16 @@ export function forgetBiometricPassword(folderId: string) {
   s.delete(folderId)
   store(s)
 }
+
+/** Any secret behind Face ID in this device's Keychain (iPhone / iPad app only). */
+export const biometricSecrets = {
+  available: async () => native() && (await biometricName()) !== null,
+  save: (key: string, secret: string) => Native.save({ key, secret }),
+  /** null if cancelled or not there */
+  read: (key: string, reason: string) =>
+    Native.read({ key, reason }).then(
+      (r) => r.secret,
+      () => null,
+    ),
+  remove: (key: string) => (native() ? Native.remove({ key }).catch(() => {}) : Promise.resolve()),
+}

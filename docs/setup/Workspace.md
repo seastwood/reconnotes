@@ -20,7 +20,16 @@ Then open **Workspace** in the sidebar. Until everything is ready, it shows a ch
 - *Settings › Sync › Terminal › Open the workspace*, or
 - **Workspace** in the command list (⌘K).
 
-It asks for the terminal's password once, then stays open while you use it (up to 12 hours, or 2 hours without using it). **Lock** asks for it again.
+It asks for the terminal's password. With **Remember this device** ticked, that device opens it without the password for 30 days from its last use:
+
+- In the iPhone and iPad app, the unlock sits in the Keychain behind Face ID, so opening takes a glance.
+- In a browser, it's kept for that browser. Leave the box unticked on a shared computer.
+- On the server, only that device's own key can use the unlock.
+- **Lock**, a new terminal password, or *Settings › Sync › Terminal › Forget* ends it.
+
+Without the box ticked, it stays open while you use it (up to 12 hours, or 2 hours idle).
+
+Closing the workspace only hides it. Your tabs stay as they were, even after the app restarts. Terminal tabs are tmux sessions on the server: when the connection drops (the phone sleeps, you switch networks, you close the app), the tab reconnects to the same session as soon as the app is back. A tab ends only when you `exit` its shell.
 
 ## After setup
 
@@ -33,7 +42,7 @@ Choose **New project…** at the top. Then give it:
 
 - **Clone from GitHub**: `owner/repository` or any git address. Leave it empty to use a folder that's already there.
 - **Folder on the server**: by default `~/projects/<name>`. Folders already in `~/projects` are suggested.
-- **Its notes**: a folder of notes, or a new one named after the project.
+- **Its notes**: a folder of notes, or a new one named after the project, inside a **Workspace** folder that holds every project's notes. Projects made before that are moved into it once.
 
 Making the project also:
 
@@ -57,6 +66,21 @@ If Claude Code wasn't installed yet, install it, then choose **⋯ › Connect C
 - **Notes**: the project's memory, its context notes and its other notes. You can make a new note, open one (**Back to the workspace** returns you), or:
   - **Work on its Ready for AI to-dos**: Claude claims, does and completes them.
   - **Save to memory**: Claude adds what it learned in this session to the memory note.
+
+## Automations: Claude by itself
+
+In the **Auto** tab, Claude can work on a project on its own, on the server (`claude -p` in the project's folder):
+
+- **When a to-do in the project's notes is marked Ready for AI.** The server checks every minute, which costs nothing. Claude runs only when a new to-do is waiting.
+- **And/or every so many minutes**, for a standing job.
+
+Each automation has a prompt (by default: work on the Ready for AI to-dos) and a limit on what it may do without asking:
+
+- **Only your notes:** Reconnotes' tools.
+- **Notes, and edit the project's files:** no commands.
+- **Anything:** commands too, such as tests and git. Only use this for a project you trust it with.
+
+Every run is listed with its output, and your devices are notified when one finishes. Switch any automation off, or delete it, in the Auto tab or in *Settings › Sync › Terminal*. Switching one off or deleting it needs no password. Switching one on or editing it happens in the workspace.
 
 ## Help Claude know the project
 

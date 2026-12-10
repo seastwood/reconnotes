@@ -1,15 +1,17 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { Bot, FileCode, FileDiff, FolderTree, GitBranch, ListChecks, Lock, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
+import { Bot, FileCode, FileDiff, FolderTree, GitBranch, ListChecks, Zap, Lock, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
 import { api } from '../../lib/api'
 import { Setup, usable, type WorkspaceCheck } from './Setup'
 import { useMedia } from '../../lib/media'
 import { useStore } from '../../lib/store'
 import { useWorkspace } from '../../lib/workspace'
-import { lock, unlock, unlockState, wapi, type Project, type Session } from '../../lib/workspaceApi'
+import { lock, rememberedWithFaceId, unlock, unlockState, unlockWithFaceId, wapi, type Project, type Session } from '../../lib/workspaceApi'
+import { biometricName } from '../../lib/biometric'
 import { TermSession, type TermHandle } from './TermSession'
 import { FileTree } from './FileTree'
 import { DiffTab, GitPanel } from './GitPanel'
 import { NotesPanel } from './NotesPanel'
+import { AutomationsPanel } from './AutomationsPanel'
 
 const CodeTab = lazy(() => import('./CodeTab').then((m) => ({ default: m.CodeTab })))
 
@@ -29,10 +31,21 @@ const CodeTab = lazy(() => import('./CodeTab').then((m) => ({ default: m.CodeTab
  */
 
 type Tab = { id: string; kind: 'term'; session: string; label: string } | { id: string; kind: 'code'; path: string; dirty?: boolean } | { id: string; kind: 'diff'; path: string }
-type Side = 'files' | 'git' | 'notes'
+type Side = 'files' | 'git' | 'notes' | 'auto'
 type PhoneView = Side | 'tabs'
 
 const LAST = 'reconnotes.workspaceProject'
+const TABS = 'reconnotes.workspaceTabs'
+/** the tabs open in each project, kept so they come back (a terminal tab reattaches to its tmux session) */
+function savedTabs(): { tabsBy: Record<string, Tab[]>; activeBy: Record<string, string | null> } {
+  try {
+    const v = JSON.parse(localStorage.getItem(TABS) ?? 'null') as { tabsBy: Record<string, Tab[]>; activeBy: Record<string, string | null> } | null
+    if (v?.tabsBy) return v
+  } catch {
+    /* none */
+  }
+  return { tabsBy: {}, activeBy: {} }
+}
 const uid = () => Math.random().toString(36).slice(2, 10)
 const base = (p: string) => p.split('/').pop() || p
 
@@ -45,8 +58,16 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
   const [info, setInfo] = useState<{ home: string; dirs: string[]; tmux: boolean; user: string | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [current, setCurrent] = useState<string | null>(() => localStorage.getItem(LAST))
-  const [tabsBy, setTabsBy] = useState<Record<string, Tab[]>>({})
-  const [activeBy, setActiveBy] = useState<Record<string, string | null>>({})
+  const [tabsBy, setTabsBy] = useState<Record<string, Tab[]>>(() => savedTabs().tabsBy)
+  const [activeBy, setActiveBy] = useState<Record<string, string | null>>(() => savedTabs().activeBy)
+  useEffect(() => {
+    try {
+      const clean = Object.fromEntries(Object.entries(tabsBy).map(([k, list]) => [k, list.map((t) => (t.kind === 'code' ? { ...t, dirty: false } : t))]))
+      localStorage.setItem(TABS, JSON.stringify({ tabsBy: clean, activeBy }))
+    } catch {
+      /* private mode */
+    }
+  }, [tabsBy, activeBy])
   const [side, setSide] = useState<Side>('files')
   const [view, setView] = useState<PhoneView>('files')
   const [newOpen, setNewOpen] = useState(false)
@@ -213,6 +234,8 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
       <FileTree project={project.id} onOpen={(p) => openTab({ id: uid(), kind: 'code', path: p })} onSendToClaude={toClaude} />
     ) : which === 'git' ? (
       <GitPanel project={project.id} refreshKey={gitKey} onDiff={(p) => openTab({ id: uid(), kind: 'diff', path: p })} />
+    ) : which === 'auto' ? (
+      <AutomationsPanel project={project.id} />
     ) : (
       <NotesPanel project={project} onOpenNote={openNote} onSendToClaude={toClaude} />
     )
@@ -221,6 +244,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
     { id: 'files', icon: <FolderTree size={16} />, label: 'Files' },
     { id: 'git', icon: <GitBranch size={16} />, label: 'Git' },
     { id: 'notes', icon: <NotebookText size={16} />, label: 'Notes' },
+    { id: 'auto', icon: <Zap size={16} />, label: 'Auto' },
   ]
   const shownSide: Side = phone ? (view === 'tabs' ? side : view) : side
 
@@ -424,6 +448,15 @@ function Unlock({ onClose, extras }: { onClose: () => void; extras?: React.React
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [remember, setRemember] = useState(true)
+  const [bio, setBio] = useState<string | null>(null)
+  const faceId = rememberedWithFaceId()
+  useEffect(() => {
+    void biometricName().then(setBio)
+    // remembered behind Face ID: ask straight away
+    if (faceId) void unlockWithFaceId()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   return (
     <div className="ws-overlay" role="dialog" aria-label="Workspace">
       <div className="ws-top">
@@ -438,18 +471,34 @@ function Unlock({ onClose, extras }: { onClose: () => void; extras?: React.React
         onSubmit={(e) => {
           e.preventDefault()
           setBusy(true)
-          unlock(password)
+          unlock(password, remember)
             .catch((err: Error) => setError(err.message))
             .finally(() => (setBusy(false), setPassword('')))
         }}
       >
         <p>Your projects’ code, terminals and notes in one place. It works through the terminal on your server, so it opens with the terminal’s password, and stays open while you use it.</p>
-        <input type="password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" placeholder="The terminal’s password" />
+        <input type="password" autoFocus={!faceId} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" placeholder="The terminal’s password" />
+        <label className="ws-remember">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          <span>
+            Remember this device for 30 days{bio ? `, opening with ${bio}` : ''}
+            <small>
+              {' '}
+              – only this device’s key can use it; Lock, a new terminal password or Settings › Sync › Terminal › Forget ends it.{' '}
+              {!bio && 'Anyone who can use this device’s browser could open the workspace: leave it off on a shared computer.'}
+            </small>
+          </span>
+        </label>
         {error && <p className="status">❌ {error}</p>}
         <div className="row">
           <button className="primary" type="submit" disabled={!password || busy}>
             {busy ? 'Opening…' : 'Open'}
           </button>
+          {faceId && bio && (
+            <button type="button" onClick={() => void unlockWithFaceId()}>
+              Use {bio}
+            </button>
+          )}
         </div>
         {extras}
       </form>
