@@ -54,6 +54,10 @@ const Tour = lazy(() => import('./components/Tour').then((m) => ({ default: m.To
 
 function useTheme() {
   const theme = useSettings((s) => s.theme)
+  const checklistStyle = useSettings((s) => s.checklistStyle)
+  useEffect(() => {
+    document.documentElement.classList.toggle('checklist-bubbles', checklistStyle !== 'plain')
+  }, [checklistStyle])
   const systemDark = useMedia('(prefers-color-scheme: dark)')
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme

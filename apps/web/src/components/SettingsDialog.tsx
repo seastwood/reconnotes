@@ -106,6 +106,10 @@ export function SettingsDialog({ onClose, tab: initial }: { onClose: () => void;
                 <input type="checkbox" checked={s.sortChecked !== false} onChange={(e) => settings.set({ sortChecked: e.target.checked })} />
                 Move ticked items below the unticked ones (unticking moves an item back up)
               </label>
+              <label className="check">
+                <input type="checkbox" checked={s.checklistStyle !== 'plain'} onChange={(e) => settings.set({ checklistStyle: e.target.checked ? 'bubbles' : 'plain' })} />
+                Show to-do items as boxes to write in (off: plain lines)
+              </label>
             </section>
           </>
         )}

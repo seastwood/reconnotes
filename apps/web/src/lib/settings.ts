@@ -28,6 +28,8 @@ export interface Settings {
   shapeSnap?: boolean
   /** ticking a checklist item moves it below the unticked ones (unticking moves it back up) */
   sortChecked?: boolean
+  /** to-do items shown as rounded boxes to write in (the default), or as plain lines */
+  checklistStyle?: 'bubbles' | 'plain'
   /** a notification when a job started on this device finishes while the app isn't on screen */
   jobNotifications?: boolean
   /** iOS app: notifications from the server through Apple (push) */

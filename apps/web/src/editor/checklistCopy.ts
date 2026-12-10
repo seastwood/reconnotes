@@ -3,6 +3,7 @@ import { Plugin } from '@tiptap/pm/state'
 import { Fragment, Slice as PMSlice, type Node as PMNode, type Slice } from '@tiptap/pm/model'
 import type * as Y from 'yjs'
 import { copyRich } from './blockClipboard'
+import { pasteIntoItemLine } from './itemPaste'
 import type { EditorView } from '@tiptap/pm/view'
 import { markdownToHtml } from '../lib/ai'
 import { showToast } from '../lib/toast'
@@ -216,13 +217,18 @@ export const ChecklistClipboard = Extension.create<{ doc: Y.Doc | null }>({
       new Plugin({
         props: {
           clipboardTextSerializer: (slice) => sliceToText(slice),
-          handlePaste: (_view, event) => {
+          handlePaste: (view, event, slice) => {
             const data = event.clipboardData
-            if (!data || data.types.includes('text/html')) return false
+            if (!data) return false
+            const html = data.types.includes('text/html')
             const text = data.getData('text/plain')
-            if (!looksLikeList(text)) return false
-            editor.chain().focus().insertContent(markdownToHtml(text)).run()
-            return true
+            if (!html && looksLikeList(text)) {
+              editor.chain().focus().insertContent(markdownToHtml(text)).run()
+              return true
+            }
+            // copied from Reconnotes with its blocks (blockClipboard.ts): pasted as they were
+            if (html && data.getData('text/html').includes('data-reconnotes-blocks')) return false
+            return pasteIntoItemLine(view, html ? slice : null, text)
           },
           handleDOMEvents: {
             pointerdown: (view, e) => {

@@ -9110,3 +9110,39 @@ body.col-resizing .ws-dock-resizer {
   display: flex;
   gap: 8px;
 }
+
+/* To-do items as bubbles (Settings › Checklists): each item of a to-do list a soft
+   rounded box to write in, lit up while you're in it. Only the note's own
+   to-do lists, at the top: sub-items and plain checklists (round checks) stay as lines. */
+.checklist-bubbles .note-content > ul[data-type='taskList']:not([data-kind='list']) > li {
+  margin: 6px 0;
+}
+.checklist-bubbles .note-content > ul[data-type='taskList']:not([data-kind='list']) > li > div {
+  background: color-mix(in srgb, var(--text) 5%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
+  border-radius: 12px;
+  padding: 7px 38px 7px 12px;
+  cursor: text;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.checklist-bubbles .note-content > ul[data-type='taskList']:not([data-kind='list']) > li > div > :first-child {
+  margin-top: 0;
+}
+.checklist-bubbles .note-content > ul[data-type='taskList']:not([data-kind='list']) > li > div > :last-child {
+  margin-bottom: 0;
+}
+.checklist-bubbles .note-content > ul[data-type='taskList']:not([data-kind='list']) > li:focus-within > div {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+}
+.checklist-bubbles .note-content > ul[data-type='taskList']:not([data-kind='list']) > li[data-checked='true'] > div {
+  background: transparent;
+}
+/* the checkbox level with the first line inside the bubble (7px padding + 1px border) */
+.checklist-bubbles .note-content > ul[data-type='taskList']:not([data-kind='list']) > li > label {
+  margin-top: calc(0.22em + 2px);
+}
+/* a read-only note: no text cursor */
+.checklist-bubbles .note-content.read-only > ul[data-type='taskList']:not([data-kind='list']) > li > div {
+  cursor: default;
+}
