@@ -50,6 +50,12 @@ export interface Config {
   backupKeep: number
   /** compare this server's version with GitHub when asked (Settings, AI apps) */
   updateCheck: boolean
+  /** a terminal on the server in the app (terminal.ts): off unless switched on here */
+  terminal: boolean
+  /** the user it logs in as, over SSH to this machine */
+  terminalUser: string | null
+  terminalHost: string
+  terminalPort: number
   maxUploadBytes: number
 }
 
@@ -101,6 +107,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     backupIntervalHours: Number(env.RECON_BACKUP_INTERVAL_HOURS ?? 24),
     backupKeep: Number(env.RECON_BACKUP_KEEP ?? 14),
     updateCheck: bool(env.RECON_UPDATE_CHECK, true),
+    terminal: bool(env.RECON_TERMINAL, false),
+    terminalUser: env.RECON_TERMINAL_USER || null,
+    terminalHost: env.RECON_TERMINAL_HOST || '127.0.0.1',
+    terminalPort: Number(env.RECON_TERMINAL_PORT ?? 22),
     maxUploadBytes: Number(env.RECON_MAX_UPLOAD_MB ?? 200) * 1024 * 1024,
   }
 }

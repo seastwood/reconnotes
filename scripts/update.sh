@@ -75,9 +75,11 @@ main() {
     fi
   fi
 
-  # the short command for next time
+  # the short commands for next time: this update, and the server's own (terminal-setup, https-setup, backup…)
   if [ "$(id -u)" -eq 0 ] && [ -d /usr/local/bin ]; then
     ln -sf "$dir/scripts/update.sh" /usr/local/bin/reconnotes-update
+    printf '#!/bin/sh\nexec node %s/apps/server/dist/index.js "$@"\n' "$dir" > /usr/local/bin/reconnotes-server
+    chmod 755 /usr/local/bin/reconnotes-server
   fi
   say "Reconnotes runs $(git log -1 --format='%h – %s (%cd)' --date=short)"
   echo "Next time: sudo reconnotes-update. Reload the app on your devices to get the new version."

@@ -142,6 +142,16 @@ export class Notifier {
     if (s.kind !== 'off' && s.url) void this.send(notice).catch((err) => log.warn(`notification failed: ${(err as Error).message}`))
   }
 
+  /** Something every device should hear about at once, whatever the settings (a terminal was opened on the server). */
+  alert(notice: Notice) {
+    const s = this.settings()
+    if (this.apns?.config()) {
+      const targets = [...new Set((this.apns.devices() ?? []).map((d) => d.deviceId))]
+      if (targets.length) void this.apns.send({ title: notice.title, body: notice.message, data: {} }, targets).catch((err) => log.warn(`push notification failed: ${(err as Error).message}`))
+    }
+    if (s.kind !== 'off' && s.url) void this.send(notice).catch((err) => log.warn(`notification failed: ${(err as Error).message}`))
+  }
+
   /** Push devices of the device (key) that asked: by its name, or the main key's devices. */
   private pushTargets(device: string | null): string[] {
     const all = this.apns?.devices() ?? []

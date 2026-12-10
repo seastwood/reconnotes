@@ -45,6 +45,7 @@ import { startMeeting } from './lib/meeting'
 
 // opened now and then: loaded the first time they are (a smaller app to start)
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
+const TerminalView = lazy(() => import('./components/TerminalView').then((m) => ({ default: m.TerminalView })))
 const MoveDialog = lazy(() => import('./components/MoveDialog').then((m) => ({ default: m.MoveDialog })))
 const WebImportDialog = lazy(() => import('./components/WebImportDialog').then((m) => ({ default: m.WebImportDialog })))
 const JobsPanel = lazy(() => import('./components/JobsPanel').then((m) => ({ default: m.JobsPanel })))
@@ -339,6 +340,13 @@ export function App() {
   const [overlay, setOverlay] = useState(false)
   // open: on the category you were last in (true), or a given one
   const [settingsOpen, setSettingsOpen] = useState<boolean | SettingsTab>(false)
+  // the terminal on the server (Settings › Sync › Terminal, or the command list)
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  useEffect(() => {
+    const open = () => (setSettingsOpen(false), setTerminalOpen(true))
+    window.addEventListener('reconnotes:terminal', open)
+    return () => window.removeEventListener('reconnotes:terminal', open)
+  }, [])
   const [paletteOpen, setPaletteOpen] = useState(false)
   /** Import a web page (from ⌘K): the folder it goes in */
   const [webImport, setWebImport] = useState<{ folderId: string | null; startOn?: { tab: ImportTab; kind?: PhotoKind } } | null>(null)
@@ -722,6 +730,7 @@ export function App() {
       { id: 'templates', label: 'Templates', section: G, run: () => a().showView({ kind: 'templates' }) },
       { id: 'trash', label: 'Recently Deleted', section: G, keywords: 'trash bin', run: () => a().showView({ kind: 'trash' }) },
       { id: 'tips', label: 'Show the tips again', section: 'App', keywords: 'help tour welcome how', run: () => setTourOpen(true) },
+      { id: 'terminal', label: 'Terminal on the server', section: 'App', keywords: 'shell ssh console command line claude bash', run: () => setTerminalOpen(true) },
       { id: 'settings', label: 'Settings', section: 'App', keywords: 'preferences server backups devices export import', run: () => setSettingsOpen(true) },
       ...SETTINGS_TABS.map((t) => ({ id: `settings-${t.id}`, label: `Settings › ${t.label}`, section: 'App', keywords: `preferences ${t.blurb}`, run: () => setSettingsOpen(t.id) })),
       { id: 'theme-light', label: 'Light appearance', section: 'App', keywords: 'theme', run: () => a().setTheme('light') },
@@ -867,6 +876,11 @@ export function App() {
         noteOnScreen={noteShown && editorVisible && !noteLockedBy}
       />
       <Suspense fallback={null}>
+        {terminalOpen && (
+          <Suspense fallback={null}>
+            <TerminalView onClose={() => setTerminalOpen(false)} />
+          </Suspense>
+        )}
         {settingsOpen && <SettingsDialog tab={settingsOpen === true ? undefined : settingsOpen} onClose={() => setSettingsOpen(false)} />}
         {moving && <MoveDialog target={moving} onClose={() => setMoving(null)} />}
       </Suspense>

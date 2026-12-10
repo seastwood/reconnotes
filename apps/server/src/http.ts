@@ -38,6 +38,7 @@ import { Shares, type PersonRow, type ShareRow } from './shares'
 import { serveShare } from './shareServer'
 import { AgentKeys, KEY_PERMISSIONS } from './agentKeys'
 import { BUILD, UpdateCheck } from './updates'
+import { Terminal, TerminalError } from './terminal'
 import { serveMcp } from './mcp'
 import type { YourAi } from './yourAi'
 import { importNotes, unpack } from './importNotes'
@@ -120,6 +121,12 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const tasks = new Tasks(store, sync)
   const agentKeys = new AgentKeys(store)
   const updates = new UpdateCheck(config.updateCheck)
+  // a shell on the server in the app: off unless the server's configuration switches it on (terminal.ts)
+  const terminal = new Terminal(
+    config,
+    (c) => (c?.kind === 'device' ? (devices.list().find((d) => d.id === c.id)?.name ?? 'a device') : 'the main key'),
+    (device) => notifier.alert({ title: 'Terminal opened', message: `A terminal on your Reconnotes server was opened from ${device}.`, link: null, failed: false }),
+  )
   /** the address people reach this server at (for links in the calendar feed) */
   const origin = (req: http.IncomingMessage) => `${(req.headers['x-forwarded-proto'] as string | undefined) ?? 'http'}://${req.headers['x-forwarded-host'] ?? req.headers.host ?? 'localhost'}`
   const routes: [string, RegExp, Handler][] = []
@@ -140,6 +147,16 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
 
   // which version this server runs, and how far behind GitHub it is
   route('GET', '/api/server/update', async (_req, res, _p, url) => json(res, 200, await updates.status(url.searchParams.has('refresh'))))
+  route('GET', '/api/terminal', (req, res) => json(res, 200, terminal.status(req)))
+  route('POST', '/api/terminal/open', async (req, res) => {
+    const b = (await readJson(req)) as { password?: string }
+    try {
+      json(res, 200, { ticket: terminal.open(req, callers.get(req), String(b.password ?? '')) })
+    } catch (e) {
+      if (!(e instanceof TerminalError)) throw e
+      json(res, e.status, { error: e.message })
+    }
+  })
   route('GET', '/api/auth/check', (req, res) => json(res, 200, { ok: true, caller: callers.get(req) }))
 
   // --- Devices (a key per device, switched off on its own when lost) ------
@@ -1311,6 +1328,8 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 })
   const onUpgrade = (req: http.IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
+    // the terminal: its ticket (from POST /api/terminal/open) is its key
+    if (url.pathname === '/terminal') return terminal.upgrade(req, socket, head, url)
     if (url.pathname !== '/sync') return socket.destroy()
     wss.handleUpgrade(req, socket, head, (ws) => {
       const headers = new Headers()
@@ -1329,6 +1348,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const closeSockets = () => {
     for (const ws of wss.clients) ws.terminate()
     wss.close()
+    terminal.close()
     server.closeAllConnections()
     secure?.closeAllConnections()
   }

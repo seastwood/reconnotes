@@ -9,6 +9,7 @@ import { defaultNames, loadTls, setupHttps, suggestedAddress } from './tls'
 import { VERSION } from './http'
 import { log } from './log'
 import { tesseractAvailable } from './printReader'
+import { setupTerminal } from './terminalSetup'
 
 const HELP = `Reconnotes server ${VERSION}
 
@@ -24,6 +25,10 @@ Commands:
   https-setup Make a certificate so devices can use https:// (also on a
               WireGuard / private address): https-setup [address or name …]
               (by default every address of this machine)
+  terminal-setup <user>
+              Switch on the terminal in the app (Settings › Sync ›
+              Terminal), logging in as <user>; asks for its password.
+              Run with sudo.
 
 Configuration is read from environment variables; see .env.example.
 `
@@ -41,6 +46,13 @@ async function main() {
       process.exit(1)
     }
     return void console.log(`${decryptPath(target, pass)} file(s) decrypted`)
+  }
+
+  if (cmd === 'terminal-setup') {
+    const user = process.argv[3]
+    if (!user) throw new Error('Usage: sudo reconnotes-server terminal-setup <user>   (the user the terminal logs in as)')
+    const config = loadConfig({ ...process.env, RECON_DATA_DIR: process.env.RECON_DATA_DIR || serviceDataDir() })
+    return setupTerminal({ dataDir: config.dataDir, user, password: process.env.RECON_TERMINAL_PASSWORD, host: config.terminalHost, port: config.terminalPort })
   }
 
   if (cmd === 'https-setup') {

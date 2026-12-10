@@ -28,7 +28,7 @@ await build({
   format: 'esm',
   target: 'node20',
   sourcemap: true,
-  external: ['better-sqlite3', '@resvg/resvg-js', '@anthropic-ai/sdk', '@hocuspocus/server', 'ws', 'yjs', 'pdfjs-dist', '@napi-rs/canvas'],
+  external: ['better-sqlite3', 'ssh2', '@resvg/resvg-js', '@anthropic-ai/sdk', '@hocuspocus/server', 'ws', 'yjs', 'pdfjs-dist', '@napi-rs/canvas'],
   banner: { js: '#!/usr/bin/env node' },
   define: { __BUILD__: JSON.stringify(BUILD) },
 })
