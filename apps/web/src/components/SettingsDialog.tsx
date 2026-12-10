@@ -10,6 +10,7 @@ import { SharingSection } from './SharingSection'
 import { OffsiteSection } from './OffsiteSection'
 import { ExportImportSection } from './ExportImportSection'
 import { DevicesSection } from './DevicesSection'
+import { AiAppsSection } from './AiAppsSection'
 import { NotificationsSection } from './NotificationsSection'
 import { CalendarDigestSection } from './CalendarDigestSection'
 import { notificationsSupported } from '../lib/notify'
@@ -122,6 +123,10 @@ export function SettingsDialog({ onClose, tab: initial }: { onClose: () => void;
           (connected ? (
             <>
               <AiAgentsSection key={key} />
+              <section>
+                <h3>AI apps that read your notes</h3>
+                <AiAppsSection key={key} />
+              </section>
               <TestBenchSection />
             </>
           ) : (

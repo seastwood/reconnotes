@@ -25,7 +25,7 @@ export const SETTINGS_TABS: {
     id: 'ai',
     label: 'AI agents',
     icon: Bot,
-    blurb: 'The models your server uses, and which one does what.',
+    blurb: 'The models your server uses, which one does what, and the AI apps that may read your notes.',
   },
   {
     id: 'prompts',

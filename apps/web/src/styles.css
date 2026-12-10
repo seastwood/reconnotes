@@ -7597,3 +7597,54 @@ button.ask-chat-title:disabled {
   letter-spacing: 0.02em;
   line-height: 1;
 }
+
+/* Settings › AI agents › AI apps (MCP) */
+.ai-app-access {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-app-form .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.ai-app-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.ai-app-folders {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 6px 8px;
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ai-app-folders li {
+  padding: 3px 0;
+}
+.ai-app-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ai-apps h4 {
+  margin: 14px 0 2px;
+  font-size: 14px;
+}
+.ai-app-json {
+  white-space: pre;
+  word-break: normal;
+  overflow-x: auto;
+}

@@ -116,6 +116,11 @@ It's built for one person's daily notes, and anyone can run it.
   any chat. *⋯ › Export Markdown* brings the pictures, drawings and files along: on iPhone and iPad
   the share sheet sends the note and each picture straight to the Claude app (or Files, AirDrop…);
   on a computer you get a zip of the note and its files, to drag into a chat.
+- **AI apps read your notes (MCP).** Connect Claude Code, Claude Desktop or any MCP app in *Settings ›
+  AI agents*: it can list, search and read your notes – pictures and drawings as images – while it
+  works, with nothing to paste. Each app has its own key that sees only the folders you choose
+  (never password-protected ones), and it can't change anything. See
+  [`docs/setup/AI apps (MCP).md`](docs/setup/AI%20apps%20(MCP).md).
 - **A key per device.** *Settings › Devices*: give each device its own key and switch a lost one
   off on its own. Setup links connect a new device in one tap.
 - **Quick and versatile.** ⌘K runs any command or opens any note. You can select several notes, or

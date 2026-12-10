@@ -219,8 +219,10 @@ amounts of work (indexing a repo, embeddings, clones). So:
 Each step is useful on its own:
 
 1. ✅ *Copy as Markdown* and *Export Markdown* with pictures (done, 10 Dec).
-2. **MCP read-only**: `/mcp`, agent keys with folder access, `search_notes`, `read_note` with
-   images, and the stdio bridge. Claude Code can then read your lists directly: no copying.
+2. ✅ **MCP read-only** (done, 10 Dec): `/mcp`, a key per AI app with folder access,
+   `list_folders`, `list_notes`, `search_notes`, `read_note` with images, and the stdio bridge
+   (`/mcp/bridge.mjs`). OAuth sign-in comes with opening `/mcp` to the internet (decision 1:
+   LAN/VPN first).
 3. **MCP write + agent tasks**: write tools with versions and Revert, task statuses, claim
    leases, results, and the Jobs view. Server-side runners for Ollama and the API key.
 4. **Code folders, read**: clone, upload, link a folder; file tree and a read-only CodeMirror

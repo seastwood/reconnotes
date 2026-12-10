@@ -7,7 +7,7 @@ import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
 import { WebSocketServer } from 'ws'
-import { WORKSPACE_DOC, folderRules, getFolders, getNotes, noteGroup, readFolder, readNote, noteDocName, noteToMarkdown, getStrokes, extractNote, restoreNoteContent } from '@reconnotes/core'
+import { WORKSPACE_DOC, folderRules, getFolders, getNotes, noteGroup, readFolder, readNote, noteDocName, noteToMarkdown, getStrokes, extractNote, restoreNoteContent, listFolders } from '@reconnotes/core'
 import type { Config } from './config'
 import type { Store } from './store'
 import { loadVersion, snapshotNow } from './versions'
@@ -36,6 +36,8 @@ import { exportZip } from './exportZip'
 import type { Caller, Devices } from './devices'
 import { Shares, type PersonRow, type ShareRow } from './shares'
 import { serveShare } from './shareServer'
+import { AgentKeys } from './agentKeys'
+import { serveMcp } from './mcp'
 import { importNotes, unpack } from './importNotes'
 import type { Jobs } from './jobs'
 import type { Notifier } from './notify'
@@ -114,6 +116,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const callers = new WeakMap<http.IncomingMessage, Caller>()
   const shares = new Shares(store)
   const tasks = new Tasks(store, sync)
+  const agentKeys = new AgentKeys(store)
   /** the address people reach this server at (for links in the calendar feed) */
   const origin = (req: http.IncomingMessage) => `${(req.headers['x-forwarded-proto'] as string | undefined) ?? 'http'}://${req.headers['x-forwarded-host'] ?? req.headers.host ?? 'localhost'}`
   const routes: [string, RegExp, Handler][] = []
@@ -151,6 +154,38 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   route('DELETE', '/api/devices/([a-f0-9]{8,32})', (_req, res, [id]) => {
     if (!devices.remove(id)) throw new HttpError(409, 'Switch the device off first')
     json(res, 200, { devices: devices.list() })
+  })
+
+  // --- Keys for AI apps (MCP, see mcp.ts) --------------------------------
+  const agentKeysPayload = () => {
+    const ws = sync.getDoc(WORKSPACE_DOC)
+    const folders = ws ? listFolders(ws).filter((f) => !f.trashedAt) : []
+    return { keys: agentKeys.list(), folders: folders.map((f) => ({ id: f.id, name: f.name, parentId: f.parentId, locked: Boolean(f.lock) })) }
+  }
+  const accessIn = (b: { all?: unknown; folders?: unknown }) => ({
+    all: b.all === undefined ? undefined : b.all === true,
+    folders: Array.isArray(b.folders) ? b.folders.map(String) : undefined,
+  })
+  route('GET', '/api/agent-keys', (_req, res) => json(res, 200, agentKeysPayload()))
+  route('POST', '/api/agent-keys', async (req, res) => {
+    const b = await readJson<{ name?: string; all?: boolean; folders?: string[] }>(req)
+    const a = accessIn(b)
+    if (!a.all && !a.folders?.length) throw new HttpError(400, 'Choose the folders it may see, or all notes')
+    const made = agentKeys.add(String(b.name ?? ''), a)
+    json(res, 201, { ...agentKeysPayload(), key: made.key, token: made.token })
+  })
+  route('PUT', '/api/agent-keys/([a-f0-9]{8,32})', async (req, res, [id]) => {
+    const b = await readJson<{ name?: string; all?: boolean; folders?: string[] }>(req)
+    if (!agentKeys.update(id, { name: b.name === undefined ? undefined : String(b.name), ...accessIn(b) })) throw new HttpError(404, 'key not found')
+    json(res, 200, agentKeysPayload())
+  })
+  route('POST', '/api/agent-keys/([a-f0-9]{8,32})/revoke', (_req, res, [id]) => {
+    if (!agentKeys.revoke(id)) throw new HttpError(404, 'key not found')
+    json(res, 200, agentKeysPayload())
+  })
+  route('DELETE', '/api/agent-keys/([a-f0-9]{8,32})', (_req, res, [id]) => {
+    if (!agentKeys.remove(id)) throw new HttpError(409, 'Switch the key off first')
+    json(res, 200, agentKeysPayload())
   })
 
   // --- Attachments (images, audio, files) ---------------------------------
@@ -1221,6 +1256,8 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
         res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-cache' })
         return res.end(req.method === 'HEAD' ? undefined : tasks.ics(noteFilter(sync), origin(req)))
       }
+      // AI apps (MCP), with keys of their own
+      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: VERSION }, req, res, url))) return
       if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url)
       for (const [method, re, handler] of routes) {
         const m = re.exec(url.pathname)

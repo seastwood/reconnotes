@@ -1,0 +1,290 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Bot, Copy, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
+import { api } from '../lib/api'
+import { useSettings } from '../lib/settings'
+
+interface AgentKey {
+  id: string
+  name: string
+  all: boolean
+  folders: string[]
+  createdAt: number
+  lastSeen: number | null
+  lastTool: string | null
+  revokedAt: number | null
+}
+interface Folder {
+  id: string
+  name: string
+  parentId: string | null
+  locked: boolean
+}
+interface Payload {
+  keys: AgentKey[]
+  folders: Folder[]
+}
+
+const TOOL_WORDS: Record<string, string> = {
+  connect: 'connected',
+  list_folders: 'looked at folders',
+  list_notes: 'listed notes',
+  search_notes: 'searched',
+  read_note: 'read a note',
+}
+
+function ago(ts: number | null): string {
+  if (!ts) return 'not used yet'
+  const min = Math.round((Date.now() - ts) / 60_000)
+  if (min < 2) return 'just now'
+  if (min < 60) return `${min} min ago`
+  const h = Math.round(min / 60)
+  if (h < 24) return `${h} h ago`
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+/** Folders as a tree, in order: [folder, depth]. */
+function flatTree(folders: Folder[]): [Folder, number][] {
+  const kids = new Map<string | null, Folder[]>()
+  for (const f of folders) kids.set(f.parentId, [...(kids.get(f.parentId) ?? []), f])
+  for (const list of kids.values()) list.sort((a, b) => a.name.localeCompare(b.name))
+  const out: [Folder, number][] = []
+  const walk = (parent: string | null, depth: number) => {
+    for (const f of kids.get(parent) ?? []) {
+      out.push([f, depth])
+      walk(f.id, depth + 1)
+    }
+  }
+  walk(null, 0)
+  return out
+}
+
+/**
+ * Settings › AI agents › AI apps: keys that let Claude Code, Claude Desktop or
+ * another MCP app read the notes in the folders chosen for it.
+ */
+export function AiAppsSection() {
+  const serverUrl = useSettings((s) => s.serverUrl)
+  const address = (serverUrl || location.origin).replace(/\/+$/, '')
+  const [data, setData] = useState<Payload | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
+  /** the form: a new key (id null) or the folders of one */
+  const [editing, setEditing] = useState<{ id: string | null; name: string; all: boolean; folders: Set<string> } | null>(null)
+  const [added, setAdded] = useState<{ name: string; token: string } | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+
+  const load = () =>
+    api<Payload>('GET', '/api/agent-keys')
+      .then(setData)
+      .catch((e) => setMessage(`❌ ${(e as Error).message}`))
+  useEffect(() => void load(), [])
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setMessage(null)
+    try {
+      await fn()
+      await load()
+      return true
+    } catch (e) {
+      setMessage(`❌ ${(e as Error).message}`)
+      return false
+    }
+  }
+
+  const copy = async (label: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      prompt('Copy this:', text)
+    }
+    setCopied(label)
+    setTimeout(() => setCopied(null), 1500)
+  }
+
+  const tree = useMemo(() => flatTree(data?.folders ?? []), [data])
+  const names = useMemo(() => new Map((data?.folders ?? []).map((f) => [f.id, f.name])), [data])
+  const access = (k: AgentKey) =>
+    k.all ? 'All notes' : k.folders.map((id) => names.get(id)).filter(Boolean).join(', ') || 'No folders (they were deleted)'
+
+  const save = () => {
+    if (!editing) return
+    const body = { name: editing.name, all: editing.all, folders: [...editing.folders] }
+    if (!body.all && !body.folders.length) return setMessage('Choose at least one folder, or All notes.')
+    void act(async () => {
+      if (editing.id) await api('PUT', `/api/agent-keys/${editing.id}`, body)
+      else {
+        const r = await api<{ token: string; key: AgentKey }>('POST', '/api/agent-keys', body)
+        setAdded({ name: r.key.name, token: r.token })
+      }
+      setEditing(null)
+    })
+  }
+
+  const toggle = (id: string) => {
+    if (!editing) return
+    const next = new Set(editing.folders)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setEditing({ ...editing, folders: next })
+  }
+
+  const live = data?.keys.filter((k) => !k.revokedAt) ?? []
+  const off = data?.keys.filter((k) => k.revokedAt) ?? []
+  const cmd = added ? `claude mcp add --scope user --transport http reconnotes ${address}/mcp --header "Authorization: Bearer ${added.token}"` : ''
+  const desktop = added
+    ? JSON.stringify({ mcpServers: { reconnotes: { command: 'node', args: ['/Users/YOU/reconnotes-mcp.mjs', address, added.token] } } }, null, 2)
+    : ''
+  const https = address.startsWith('https:')
+
+  return (
+    <div className="devices ai-apps">
+      <p className="hint">
+        Let Claude Code, Claude Desktop or another AI app that speaks MCP read your notes while it works – search them, read whole notes and look at their
+        pictures – so there’s nothing to copy and paste. Each app gets its own key and sees only the folders you choose. Password-protected folders are never
+        shown, and it can’t change anything.
+      </p>
+      {data && (
+        <ul className="device-list">
+          {live.map((k) => (
+            <li key={k.id}>
+              <Bot size={16} />
+              <span className="device-name">
+                {k.name}
+                <span className="ai-app-access">{access(k)}</span>
+              </span>
+              <span className="muted" title={k.lastTool ? TOOL_WORDS[k.lastTool] : undefined}>
+                {k.lastSeen && k.lastTool ? `${TOOL_WORDS[k.lastTool] ?? k.lastTool} ${ago(k.lastSeen)}` : ago(k.lastSeen)}
+              </span>
+              <button
+                className="icon"
+                title="Name and folders"
+                aria-label={`Change ${k.name}`}
+                onClick={() => (setAdded(null), setEditing({ id: k.id, name: k.name, all: k.all, folders: new Set(k.folders) }))}
+              >
+                <Pencil size={15} />
+              </button>
+              <button
+                className="danger-text"
+                onClick={() => {
+                  if (confirm(`Switch off “${k.name}”? It can’t read your notes again.`)) void act(() => api('POST', `/api/agent-keys/${k.id}/revoke`))
+                }}
+              >
+                Switch off
+              </button>
+            </li>
+          ))}
+          {off.map((k) => (
+            <li key={k.id} className="revoked">
+              <Bot size={16} />
+              <span className="device-name">{k.name}</span>
+              <span className="muted">switched off</span>
+              <button className="icon" title="Remove from the list" aria-label={`Remove ${k.name}`} onClick={() => void act(() => api('DELETE', `/api/agent-keys/${k.id}`))}>
+                <Trash2 size={15} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!editing && (
+        <div className="row">
+          <button onClick={() => (setAdded(null), setEditing({ id: null, name: '', all: false, folders: new Set() }))}>
+            <Plus size={15} /> Connect an AI app
+          </button>
+        </div>
+      )}
+      {editing && (
+        <div className="device-added ai-app-form">
+          <label className="field">
+            Name
+            <input value={editing.name} placeholder="Claude Code on my Mac" onChange={(e) => setEditing({ ...editing, name: e.target.value })} autoFocus />
+          </label>
+          <div className="ai-app-scope">
+            <label className="check">
+              <input type="radio" name="ai-app-scope" checked={!editing.all} onChange={() => setEditing({ ...editing, all: false })} />
+              Only these folders (and the folders inside them)
+            </label>
+            <label className="check">
+              <input type="radio" name="ai-app-scope" checked={editing.all} onChange={() => setEditing({ ...editing, all: true })} />
+              All notes
+            </label>
+          </div>
+          {!editing.all && (
+            <ul className="ai-app-folders">
+              {tree.length === 0 && <li className="muted">No folders yet.</li>}
+              {tree.map(([f, depth]) => (
+                <li key={f.id} style={{ paddingLeft: depth * 18 }}>
+                  <label className={`check${f.locked ? ' muted' : ''}`}>
+                    <input type="checkbox" disabled={f.locked} checked={editing.folders.has(f.id)} onChange={() => toggle(f.id)} />
+                    {f.name || 'Untitled folder'}
+                    {f.locked && (
+                      <span className="ai-app-locked">
+                        <Lock size={12} /> password-protected: never shared
+                      </span>
+                    )}
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="row">
+            <button className="primary" onClick={save}>
+              {editing.id ? 'Save' : 'Make a key'}
+            </button>
+            <button className="text" onClick={() => setEditing(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {added && (
+        <div className="device-added">
+          <strong>Key for {added.name}</strong>
+          <p className="hint">The key is only shown now. Copy what fits the app you use:</p>
+          <code className="device-key">{added.token}</code>
+
+          <h4>Claude Code</h4>
+          <p className="hint">Run this in Terminal once. Then ask Claude about your notes – “read my Website bugs note and fix the first item”.</p>
+          <code className="device-key">{cmd}</code>
+          <div className="row">
+            <button onClick={() => void copy('code', cmd)}>
+              <Copy size={15} /> {copied === 'code' ? 'Copied' : 'Copy command'}
+            </button>
+          </div>
+
+          <h4>Claude Desktop</h4>
+          <p className="hint">
+            Save the small connector (it needs Node.js on the Mac):
+            <code className="device-key">curl -o ~/reconnotes-mcp.mjs {address}/mcp/bridge.mjs</code>
+            then in Claude Desktop › Settings › Developer › Edit Config, add this (with your user name in place of YOU) and restart Claude:
+          </p>
+          <code className="device-key ai-app-json">{desktop}</code>
+          <div className="row">
+            <button onClick={() => void copy('desktop', desktop)}>
+              <Copy size={15} /> {copied === 'desktop' ? 'Copied' : 'Copy config'}
+            </button>
+          </div>
+
+          <h4>Other MCP apps</h4>
+          <p className="hint">
+            Address <code>{address}/mcp</code> (Streamable HTTP), with the header <code>Authorization: Bearer &lt;key&gt;</code>.
+          </p>
+          {https && (
+            <p className="hint">
+              If your server uses its own private certificate (not Let’s Encrypt), the app has to trust it too: download it from <code>{address}/ca.crt</code> and
+              start the app with <code>NODE_EXTRA_CA_CERTS=/path/to/Reconnotes-CA.crt</code> (for Claude Desktop, as <code>"env"</code> in the config).
+            </p>
+          )}
+          <p className="hint">
+            The app reaches your server the way this device does – on your network or VPN. claude.ai and the Claude phone app connect from Anthropic’s servers,
+            so they can’t reach a private server.
+          </p>
+          <div className="row">
+            <button className="text" onClick={() => setAdded(null)}>
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+      {message && <p className="status">{message}</p>}
+    </div>
+  )
+}
