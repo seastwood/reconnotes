@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { SquareTerminal } from 'lucide-react'
+import { FolderCode, SquareTerminal } from 'lucide-react'
 import { api } from '../lib/api'
-import { openTerminal } from '../lib/terminal'
+import { openTerminal, openWorkspace } from '../lib/terminal'
 
 interface Status {
   enabled: boolean
@@ -46,6 +46,9 @@ export function TerminalSection() {
           <div className="row">
             <button className="primary" onClick={openTerminal} disabled={!s.secure}>
               <SquareTerminal size={15} /> Open the terminal
+            </button>
+            <button onClick={openWorkspace} disabled={!s.secure} title="Your projects: their files, git, terminals that keep running, and their notes – with Claude connected to them">
+              <FolderCode size={15} /> Open the workspace
             </button>
           </div>
         </>

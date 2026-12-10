@@ -13,5 +13,6 @@ These notes came with your Reconnotes server. They cover setting it up and conne
 5. [[Backups and offsite copies]]: what's backed up, restoring, and a second copy somewhere else.
 6. [[Sharing folders]]: a read-only link to a folder for someone else, on a port of its own that serves nothing but what you share.
 7. [[Terminal in the app]]: a shell on your server from any of your devices, with its own password, over HTTPS only. Off until you switch it on.
+8. [[Workspace]]: your projects' code, terminals that keep running, git and notes on one screen, with Claude connected to your notes.
 
 In each guide, `<server address>` means the address your devices reach the server at, like `192.168.1.20` or `10.8.0.1`.

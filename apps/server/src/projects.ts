@@ -1,0 +1,437 @@
+import crypto from 'node:crypto'
+import path from 'node:path'
+import { WORKSPACE_DOC, createFolder, createNote, effectiveFolderId, findAiTasks, getContent, listFolders, noteDocName, noteToMarkdown } from '@reconnotes/core'
+import type { AgentKeyRow, AgentKeys } from './agentKeys'
+import type { Store } from './store'
+import type { SyncEngine } from './sync'
+import { refreshMeta } from './aiTaskWrite'
+import { markdownToNodes } from './importNotes'
+import { contextFor, contextMarkdown } from './mcpContext'
+import { viewFor } from './mcp'
+import { sh, type UserSsh } from './userSsh'
+
+/**
+ * Projects: code and notes in one place
+ * =====================================
+ *
+ * A project pairs a folder of code on the server (usually a git repository in
+ * ~/projects) with a folder of notes. The app's workspace shows both: the
+ * files, terminal tabs that keep running (tmux sessions named after the
+ * project), git's changes, and the project's notes.
+ *
+ * Claude in a project is connected to its notes: a key for AI apps that sees
+ * the project's notes folder (and may work on its to-dos and write notes),
+ * added to Claude Code for that folder only (`claude mcp add --scope local`),
+ * and a SessionStart hook that hands Claude, as each session starts, what to
+ * know: the #ai-context notes, the project's memory note, its open to-dos and
+ * what changed lately (GET /mcp/context). The key lives in the user's
+ * ~/.config/reconnotes, never in the repository; the hook in
+ * .claude/settings.local.json, which git is told to ignore.
+ *
+ * Everything on disk is done as the terminal's user over SSH (userSsh.ts).
+ */
+
+export interface Project {
+  id: string
+  name: string
+  /** the code: an absolute path on the server */
+  dir: string
+  /** the notes */
+  folderId: string | null
+  /** where Claude keeps what it learned */
+  memoryNoteId: string | null
+  /** Claude's key for this project (agentKeys.ts) */
+  keyId: string | null
+  createdAt: number
+}
+
+export interface GitStatus {
+  git: boolean
+  branch: string | null
+  upstream: string | null
+  ahead: number
+  behind: number
+  files: { path: string; x: string; y: string; from?: string }[]
+  remote: string | null
+  /** the repository's page (GitHub, GitLab…), when the remote is a known host */
+  web: string | null
+  pr: { url: string; number: number; title: string; state: string } | null
+}
+
+const SETTING = 'projects'
+const MAX_FILE = 2 * 1024 * 1024
+const MAX_DIFF = 512 * 1024
+const MAX_FILES = 20_000
+
+export class ProjectError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+const slug = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'project'
+
+/** A path inside the project, never above it. */
+export function inside(dir: string, rel: unknown): string {
+  const clean = path.posix.normalize('/' + String(rel ?? '')).slice(1)
+  return clean ? path.posix.join(dir, clean) : dir
+}
+
+/** `git status --porcelain=v1 -b -z` → branch, upstream, ahead/behind and the changed files. */
+export function parseStatus(z: string): Pick<GitStatus, 'branch' | 'upstream' | 'ahead' | 'behind' | 'files'> {
+  const parts = z.split('\0')
+  const out: Pick<GitStatus, 'branch' | 'upstream' | 'ahead' | 'behind' | 'files'> = { branch: null, upstream: null, ahead: 0, behind: 0, files: [] }
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]
+    if (!p) continue
+    if (p.startsWith('## ')) {
+      const m = /^## (?:No commits yet on )?([^.\s]+)(?:\.\.\.(\S+))?(?: \[(.*)\])?/.exec(p)
+      if (m) {
+        out.branch = m[1] === 'HEAD' ? null : m[1]
+        out.upstream = m[2] ?? null
+        out.ahead = Number(/ahead (\d+)/.exec(m[3] ?? '')?.[1] ?? 0)
+        out.behind = Number(/behind (\d+)/.exec(m[3] ?? '')?.[1] ?? 0)
+      }
+      continue
+    }
+    const x = p[0]
+    const y = p[1]
+    const file = p.slice(3)
+    // a rename or copy: the old path follows
+    if (x === 'R' || x === 'C') out.files.push({ path: file, x, y, from: parts[++i] })
+    else out.files.push({ path: file, x, y })
+  }
+  return out
+}
+
+/** A remote's web page: git@github.com:o/r.git or https://github.com/o/r → https://github.com/o/r */
+export function webOf(remote: string | null): string | null {
+  if (!remote) return null
+  const m = /^(?:git@([^:]+):|https?:\/\/(?:[^@/]+@)?([^/]+)\/|ssh:\/\/git@([^/:]+)(?::\d+)?\/)(.+?)(?:\.git)?\/?$/.exec(remote.trim())
+  if (!m) return null
+  return `https://${m[1] ?? m[2] ?? m[3]}/${m[4]}`
+}
+
+/** .claude/settings.local.json with our SessionStart hook (and whatever else was there). */
+export function withHook(existing: string, command: string): string {
+  let s: { hooks?: Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]> } & Record<string, unknown> = {}
+  try {
+    s = existing.trim() ? JSON.parse(existing) : {}
+  } catch {
+    s = {}
+  }
+  const hooks = (s.hooks ??= {})
+  const start = (hooks.SessionStart ?? []).filter((g) => !g.hooks?.some((h) => h.command?.includes('/mcp/context')))
+  start.push({ hooks: [{ type: 'command', command }] })
+  hooks.SessionStart = start
+  return JSON.stringify(s, null, 2) + '\n'
+}
+
+interface Ctx {
+  store: Store
+  sync: SyncEngine
+  keys: AgentKeys
+  ssh: UserSsh
+  /** where Claude on this machine reaches the server's MCP */
+  mcpUrl: string
+}
+
+export class Projects {
+  constructor(private ctx: Ctx) {}
+
+  list(): Project[] {
+    return this.ctx.store.getSetting<Project[]>(SETTING) ?? []
+  }
+
+  get(id: string): Project {
+    const p = this.list().find((x) => x.id === id)
+    if (!p) throw new ProjectError(404, 'No such project.')
+    return p
+  }
+
+  private save(list: Project[]) {
+    this.ctx.store.setSetting(SETTING, list)
+  }
+
+  private patch(id: string, patch: Partial<Project>): Project {
+    const list = this.list().map((p) => (p.id === id ? { ...p, ...patch } : p))
+    this.save(list)
+    return this.get(id)
+  }
+
+  /** Folders in ~/projects, to offer when making a project. */
+  async suggestions(): Promise<{ home: string; dirs: string[] }> {
+    const home = await this.ctx.ssh.homeDir()
+    const taken = new Set(this.list().map((p) => p.dir))
+    const dirs = await this.ctx.ssh.list(`${home}/projects`).catch(() => [])
+    return {
+      home,
+      dirs: dirs
+        .filter((d) => d.dir && !d.name.startsWith('.'))
+        .map((d) => `${home}/projects/${d.name}`)
+        .filter((d) => !taken.has(d))
+        .sort(),
+    }
+  }
+
+  /** A new project: its code (a folder there, made, or cloned from GitHub) and its notes (a folder, made if not given). */
+  async create(o: { name?: string; dir?: string; clone?: string; folderId?: string | null }): Promise<{ project: Project; messages: string[] }> {
+    const messages: string[] = []
+    const clone = String(o.clone ?? '').trim()
+    const fromRepo = clone ? (clone.replace(/\.git$/, '').split(/[/:]/).pop() ?? '') : ''
+    const name = String(o.name ?? '').trim().slice(0, 80) || fromRepo || path.posix.basename(String(o.dir ?? '')) || ''
+    if (!name) throw new ProjectError(400, 'Give the project a name, a folder or a repository to clone.')
+    const home = await this.ctx.ssh.homeDir()
+    let dir = String(o.dir ?? '').trim() || `~/projects/${slug(name)}`
+    if (dir.startsWith('~/')) dir = `${home}/${dir.slice(2)}`
+    else if (!dir.startsWith('/')) dir = `${home}/${dir}`
+    dir = path.posix.normalize(dir).replace(/\/+$/, '')
+    if (this.list().some((p) => p.dir === dir)) throw new ProjectError(409, `${dir} is already a project.`)
+
+    const there = await this.ctx.ssh.stat(dir)
+    if (clone) {
+      if (there) throw new ProjectError(409, `${dir} already exists: leave out the repository to use the folder as it is.`)
+      // owner/name from GitHub (with gh, signed in) or any git address
+      const short = /^[\w.-]+\/[\w.-]+$/.test(clone)
+      const cmd = short
+        ? `mkdir -p ${sh(path.posix.dirname(dir))} && (command -v gh >/dev/null && gh repo clone ${sh(clone)} ${sh(dir)} || git clone ${sh(`https://github.com/${clone}.git`)} ${sh(dir)})`
+        : `mkdir -p ${sh(path.posix.dirname(dir))} && git clone ${sh(clone)} ${sh(dir)}`
+      const r = await this.ctx.ssh.exec(cmd, { timeoutMs: 10 * 60_000 })
+      if (r.code !== 0) throw new ProjectError(400, `Couldn’t clone ${clone}: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`)
+      messages.push(`Cloned ${clone} into ${dir}.`)
+    } else if (!there) {
+      const r = await this.ctx.ssh.exec(`mkdir -p ${sh(dir)}`)
+      if (r.code !== 0) throw new ProjectError(400, `Couldn’t make ${dir}: ${r.stderr.trim()}`)
+      messages.push(`Made the folder ${dir}.`)
+    } else if (!there.dir) throw new ProjectError(400, `${dir} is a file, not a folder.`)
+
+    // its notes: the folder given, or a new one named after it
+    let folderId = o.folderId ?? null
+    const folders = listFolders(this.ctx.sync.getDoc(WORKSPACE_DOC)!).filter((f) => !f.trashedAt)
+    if (folderId && !folders.some((f) => f.id === folderId)) folderId = null
+    if (!folderId) {
+      await this.ctx.sync.change(WORKSPACE_DOC, (ws) => void (folderId = createFolder(ws, { name })))
+      messages.push(`Made the notes folder “${name}”.`)
+    }
+    const memoryNoteId = await this.makeMemory(name, folderId)
+    const project: Project = { id: crypto.randomBytes(8).toString('hex'), name, dir, folderId, memoryNoteId, keyId: null, createdAt: Date.now() }
+    this.save([...this.list(), project])
+    messages.push(...(await this.connectClaude(project.id)))
+    return { project: this.get(project.id), messages }
+  }
+
+  private async makeMemory(name: string, folderId: string | null): Promise<string> {
+    const title = `${name} – memory`
+    let id = ''
+    await this.ctx.sync.change(WORKSPACE_DOC, (ws) => void (id = createNote(ws, { title, folderId })))
+    const md = `# ${title}\n\nWhat Claude learned and decided while working on ${name}, newest last: what was done, why, and what to watch out for. Claude adds to it at the end of a piece of work and reads it at the start of each session. Edit it as you like.\n`
+    await this.ctx.sync.change(noteDocName(id), (doc) => getContent(doc).insert(0, markdownToNodes(md, { attach: () => null, noteFor: () => null })))
+    await refreshMeta(this.ctx, id, true)
+    return id
+  }
+
+  update(id: string, o: { name?: string; folderId?: string | null }): Project {
+    const p = this.get(id)
+    return this.patch(id, { name: String(o.name ?? p.name).trim().slice(0, 80) || p.name, folderId: o.folderId === undefined ? p.folderId : o.folderId })
+  }
+
+  /** Forget a project: its files and notes stay; Claude's key for it is switched off. */
+  remove(id: string) {
+    const p = this.get(id)
+    if (p.keyId) this.ctx.keys.revoke(p.keyId)
+    this.save(this.list().filter((x) => x.id !== id))
+  }
+
+  /**
+   * Connect Claude Code in the project's folder to its notes: a key of its own (in
+   * ~/.config/reconnotes, readable only by the user), Reconnotes as an MCP server for
+   * that folder, and the hook that hands Claude its context as a session starts.
+   */
+  async connectClaude(id: string): Promise<string[]> {
+    const p = this.get(id)
+    const out: string[] = []
+    if (p.keyId) this.ctx.keys.revoke(p.keyId)
+    const { key, token } = this.ctx.keys.add(`Claude – ${p.name}`, { all: false, folders: p.folderId ? [p.folderId] : [], tasks: true, write: true })
+    this.patch(id, { keyId: key.id })
+    const keyFile = `$HOME/.config/reconnotes/${p.id}.key`
+    const w = await this.ctx.ssh.exec(`umask 077 && mkdir -p "$HOME/.config/reconnotes" && cat > "${keyFile}"`, { input: token })
+    if (w.code !== 0) return [`Couldn’t save Claude’s key: ${w.stderr.trim()}`]
+
+    // the hook: what to know, as each session starts
+    const hook = `curl -fsS -H "Authorization: Bearer $(cat "${keyFile}")" ${this.ctx.mcpUrl}/context`
+    const settingsFile = inside(p.dir, '.claude/settings.local.json')
+    const existing = (await this.ctx.ssh.read(settingsFile, 1024 * 1024).catch(() => Buffer.from(''))).toString('utf8')
+    await this.ctx.ssh.exec(`mkdir -p ${sh(inside(p.dir, '.claude'))}`)
+    await this.ctx.ssh.write(settingsFile, Buffer.from(withHook(existing, hook)))
+    // never committed: git is told to leave it out (this clone only, nothing in .gitignore changes)
+    await this.ctx.ssh.exec(
+      `cd ${sh(p.dir)} && git rev-parse --git-dir >/dev/null 2>&1 && ! git check-ignore -q .claude/settings.local.json && echo .claude/settings.local.json >> "$(git rev-parse --git-path info/exclude)"; true`,
+    )
+    out.push('Claude gets your context notes, the project’s memory and its to-dos as each session starts.')
+
+    // Reconnotes as an MCP server, for this folder only
+    const mcp = await this.ctx.ssh.exec(
+      `cd ${sh(p.dir)} && command -v claude >/dev/null || exit 42; claude mcp remove --scope local reconnotes >/dev/null 2>&1; claude mcp add --transport http --scope local reconnotes ${sh(`${this.ctx.mcpUrl}`)} --header "Authorization: Bearer $(cat "${keyFile}")"`,
+      { timeoutMs: 60_000 },
+    )
+    if (mcp.code === 42) out.push('Claude Code isn’t installed for this user yet: install it in a terminal tab (curl -fsSL https://claude.ai/install.sh | bash), then “Connect Claude” again.')
+    else if (mcp.code !== 0) out.push(`Couldn’t add Reconnotes to Claude Code: ${(mcp.stderr || mcp.stdout).trim().split('\n').pop()}`)
+    else out.push('Claude Code in this folder can read and write the project’s notes and work on its to-dos (MCP).')
+    return out
+  }
+
+  /** What Claude should know as a session starts in a project (the SessionStart hook). */
+  context(key: AgentKeyRow): string | null {
+    const p = this.list().find((x) => x.keyId === key.id)
+    if (!p) return null
+    const v = viewFor(this.ctx.sync, key)
+    const parts: string[] = [`# Reconnotes: the project “${p.name}”`, `Your notes for this project are in the Reconnotes folder “${p.folderId ? (v.folders.get(p.folderId)?.path ?? p.name) : p.name}”, reachable with the reconnotes MCP tools.`]
+    const ctxNotes = contextFor(this.ctx.sync, v, p.folderId)
+    if (ctxNotes.length) parts.push(`## What the user wants you to know\n\n${contextMarkdown(ctxNotes)}`)
+    const memory = p.memoryNoteId ? v.meta.get(p.memoryNoteId) : undefined
+    if (memory && v.canRead(memory)) {
+      const doc = this.ctx.sync.getDoc(noteDocName(memory.id))
+      let md = doc ? noteToMarkdown(doc).trim() : ''
+      if (md.length > 12_000) md = '…(earlier entries left out)\n' + md.slice(-12_000)
+      parts.push(
+        `## The project's memory (note “${memory.title}”, id ${memory.id})\n\n${md}\n\nWhen you finish a piece of work, or learn something worth keeping about this project, add a short dated entry to this note with append_to_note: what was done, decisions and why, and what to watch out for. Keep it brief; don't repeat what's there.`,
+      )
+    }
+    // its open to-dos for AI
+    const tasks: string[] = []
+    for (const n of v.meta.values()) {
+      if (!v.canRead(n) || effectiveFolderId(n, v.liveFolders) !== p.folderId) continue
+      const doc = this.ctx.sync.getDoc(noteDocName(n.id))
+      if (!doc) continue
+      for (const t of findAiTasks(doc)) if (t.status === 'ready' || t.stale) tasks.push(`- ${n.id}:${t.id} – ${t.text} (in “${n.title}”)`)
+    }
+    if (tasks.length) parts.push(`## To-dos marked Ready for AI\n\n${tasks.slice(0, 30).join('\n')}\n\nThe user may ask you to work on these: claim_task first.`)
+    const day = Date.now() - 86_400_000
+    const recent = [...v.meta.values()].filter((n) => v.canRead(n) && n.updatedAt >= day && n.id !== p.memoryNoteId).sort((a, b) => b.updatedAt - a.updatedAt)
+    if (recent.length) parts.push(`## Notes edited in the last day\n\n${recent.slice(0, 15).map((n) => `- ${n.title || 'Untitled'} (id: ${n.id})`).join('\n')}`)
+    return parts.join('\n\n') + '\n'
+  }
+
+  // ---- files -----------------------------------------------------------------
+
+  async files(id: string, rel: string) {
+    const p = this.get(id)
+    const list = await this.ctx.ssh.list(inside(p.dir, rel))
+    return list.filter((e) => e.name !== '.git').sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+  }
+
+  /** Every file's path (git's, or all but .git), for finding one by name. */
+  async allFiles(id: string): Promise<string[]> {
+    const p = this.get(id)
+    const r = await this.ctx.ssh.exec(
+      `cd ${sh(p.dir)} && (git ls-files -co --exclude-standard 2>/dev/null || find . -type f -not -path './.git/*' -not -path '*/node_modules/*' | sed 's|^\\./||') | head -n ${MAX_FILES}`,
+    )
+    return r.stdout.split('\n').filter(Boolean)
+  }
+
+  async read(id: string, rel: string): Promise<{ path: string; content: string | null; binary: boolean; size: number; mtime: number; tooBig: boolean }> {
+    const p = this.get(id)
+    const file = inside(p.dir, rel)
+    const st = await this.ctx.ssh.stat(file)
+    if (!st) throw new ProjectError(404, 'That file doesn’t exist.')
+    if (st.dir) throw new ProjectError(400, 'That’s a folder.')
+    if (st.size > MAX_FILE) return { path: rel, content: null, binary: false, size: st.size, mtime: st.mtime, tooBig: true }
+    const data = await this.ctx.ssh.read(file, MAX_FILE)
+    const binary = data.subarray(0, 8000).includes(0)
+    return { path: rel, content: binary ? null : data.toString('utf8'), binary, size: st.size, mtime: st.mtime, tooBig: false }
+  }
+
+  /** Save a file – unless it changed on the server since it was opened (`mtime`), then 409. */
+  async write(id: string, rel: string, content: string, mtime: number | null): Promise<{ mtime: number }> {
+    const p = this.get(id)
+    const file = inside(p.dir, rel)
+    if (file === p.dir) throw new ProjectError(400, 'Say which file.')
+    const st = await this.ctx.ssh.stat(file)
+    if (st?.dir) throw new ProjectError(400, 'That’s a folder.')
+    if (st && mtime !== null && Math.abs(st.mtime - mtime) >= 1000) throw new ProjectError(409, 'The file changed on the server since you opened it (Claude, or a terminal?). Reload it first – your text is still here to copy.')
+    if (!st) await this.ctx.ssh.exec(`mkdir -p ${sh(path.posix.dirname(file))}`)
+    await this.ctx.ssh.write(file, Buffer.from(content, 'utf8'))
+    return { mtime: (await this.ctx.ssh.stat(file))?.mtime ?? Date.now() }
+  }
+
+  // ---- git -------------------------------------------------------------------
+
+  async git(id: string): Promise<GitStatus> {
+    const p = this.get(id)
+    const none: GitStatus = { git: false, branch: null, upstream: null, ahead: 0, behind: 0, files: [], remote: null, web: null, pr: null }
+    const r = await this.ctx.ssh.exec(
+      `cd ${sh(p.dir)} || exit 3; git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo NOGIT; exit 0; }; ` +
+        `printf '@@status\\n'; git status --porcelain=v1 -b -z; printf '\\n@@remote\\n'; git remote get-url origin 2>/dev/null; ` +
+        `printf '@@pr\\n'; command -v gh >/dev/null && timeout 8 gh pr view --json url,number,title,state 2>/dev/null; true`,
+    )
+    if (r.code === 3) throw new ProjectError(404, `${p.dir} doesn’t exist any more.`)
+    if (r.stdout.startsWith('NOGIT')) return none
+    const section = (name: string) => {
+      const m = new RegExp(`@@${name}\\n([\\s\\S]*?)(?=\\n?@@|$)`).exec(r.stdout)
+      return m ? m[1] : ''
+    }
+    const remote = section('remote').trim() || null
+    let pr: GitStatus['pr'] = null
+    try {
+      const j = JSON.parse(section('pr').trim() || 'null') as GitStatus['pr']
+      if (j?.url) pr = j
+    } catch {
+      /* no pull request, or no gh */
+    }
+    return { git: true, ...parseStatus(section('status')), remote, web: webOf(remote), pr }
+  }
+
+  async diff(id: string, rel: string): Promise<string> {
+    const p = this.get(id)
+    const f = path.posix.normalize('/' + rel).slice(1)
+    const r = await this.ctx.ssh.exec(
+      `cd ${sh(p.dir)} && if git ls-files --error-unmatch -- ${sh(f)} >/dev/null 2>&1; then git diff HEAD --no-color -- ${sh(f)}; else git diff --no-color --no-index -- /dev/null ${sh(f)}; fi; true`,
+    )
+    return r.stdout.length > MAX_DIFF ? r.stdout.slice(0, MAX_DIFF) + '\n…(the rest of the diff was left out)\n' : r.stdout
+  }
+
+  // ---- terminal tabs (tmux sessions) ------------------------------------------
+
+  private prefix(p: Project) {
+    return `rn-${slug(p.name)}-`
+  }
+
+  async sessions(id: string): Promise<{ name: string; label: string; windows: number; attached: boolean; created: number }[]> {
+    const p = this.get(id)
+    const r = await this.ctx.ssh.exec(`command -v tmux >/dev/null || exit 42; tmux list-sessions -F '#{session_name}|#{session_windows}|#{session_attached}|#{session_created}' 2>/dev/null; true`)
+    if (r.code === 42) return []
+    return r.stdout
+      .split('\n')
+      .map((l) => l.split('|'))
+      .filter(([name]) => name?.startsWith(this.prefix(p)))
+      .map(([name, windows, attached, created]) => ({ name, label: name.slice(this.prefix(p).length), windows: Number(windows) || 1, attached: Number(attached) > 0, created: Number(created) * 1000 }))
+      .sort((a, b) => a.created - b.created)
+  }
+
+  async hasTmux(): Promise<boolean> {
+    return (await this.ctx.ssh.exec('command -v tmux >/dev/null')).code === 0
+  }
+
+  /** The command a terminal tab runs: the project's tmux session (made if new), or a shell in its folder without tmux. */
+  terminalCommand(id: string, label: unknown): { command: string; name: string } {
+    const p = this.get(id)
+    const l = slug(String(label ?? '')) || '1'
+    const name = this.prefix(p) + l
+    const command = `bash -lc ${sh(`cd ${sh(p.dir)} 2>/dev/null || cd; if command -v tmux >/dev/null; then exec tmux new-session -A -s ${sh(name)} -c ${sh(p.dir)}; else exec "\${SHELL:-bash}" -l; fi`)}`
+    return { command, name }
+  }
+
+  async killSession(id: string, name: string) {
+    const p = this.get(id)
+    if (!name.startsWith(this.prefix(p))) throw new ProjectError(400, 'Not one of this project’s sessions.')
+    await this.ctx.ssh.exec(`tmux kill-session -t ${sh(name)} 2>/dev/null; true`)
+  }
+}

@@ -61,7 +61,10 @@ export interface TerminalStatus {
 const TICKET_MS = 30_000
 const MAX_TRIES = 5
 const LOCK_MS = 15 * 60_000
-const MAX_SESSIONS = 3
+const MAX_SESSIONS = 8
+/** an unlock (the workspace: files, git and terminal tabs without the password each time) lasts while it's used, up to a working day */
+const UNLOCK_IDLE_MS = 2 * 60 * 60_000
+const UNLOCK_MAX_MS = 12 * 60 * 60_000
 const MAX_LOG = 50
 
 /** Where setup leaves what the terminal needs, in the server's data folder. */
@@ -95,8 +98,18 @@ export function isSecure(req: http.IncomingMessage): boolean {
   return Boolean((req.socket as { encrypted?: boolean }).encrypted) || String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https'
 }
 
+interface Ticket {
+  at: number
+  device: string
+  ip: string
+  /** run this (a project's tmux session) instead of a plain login shell */
+  command: string | null
+  label: string | null
+}
+
 export class Terminal {
-  private tickets = new Map<string, { at: number; device: string; ip: string }>()
+  private tickets = new Map<string, Ticket>()
+  private unlocks = new Map<string, { at: number; used: number; device: string; ip: string }>()
   private fails: number[] = []
   private lockedUntil = 0
   private sessions = new Set<WebSocket>()
@@ -158,8 +171,17 @@ export class Terminal {
     return { enabled: this.config.terminal, ready: this.config.terminal && this.ready(), user: this.config.terminal ? this.config.terminalUser : null, secure: isSecure(req), lockedUntil: locked, log: this.config.terminal ? this.history().slice(0, 20) : [] }
   }
 
-  /** The password, for a ticket to open one session within 30 seconds. Throws with what's wrong. */
-  open(req: http.IncomingMessage, caller: Caller | undefined, password: string): string {
+  /** Who it is, once the password (or an unlock from it) is right. Throws with what's wrong. */
+  private gate(req: http.IncomingMessage, caller: Caller | undefined, cred: { password?: string; unlock?: string }): { device: string; ip: string } {
+    if (cred.unlock) {
+      const u = this.checkUnlock(req, cred.unlock)
+      if (!u) throw new TerminalError(401, 'Locked: enter the terminal’s password again.')
+      return u
+    }
+    return this.checkPasswordFor(req, caller, cred.password ?? '')
+  }
+
+  private checkPasswordFor(req: http.IncomingMessage, caller: Caller | undefined, password: string): { device: string; ip: string } {
     if (!this.config.terminal) throw new TerminalError(403, 'The terminal is switched off on the server (RECON_TERMINAL).')
     if (!this.ready()) throw new TerminalError(409, 'The terminal isn’t set up yet: on the server run sudo reconnotes-server terminal-setup <user>.')
     if (!isSecure(req)) throw new TerminalError(403, 'The terminal opens only over HTTPS. Connect to the server with https:// (Settings › Sync).')
@@ -179,10 +201,51 @@ export class Terminal {
       throw new TerminalError(401, 'Wrong password.')
     }
     this.fails = []
+    return { device, ip }
+  }
+
+  /** A ticket to open one session within 30 seconds: with the password, or an unlock. `command`: what to run instead of a login shell. */
+  open(req: http.IncomingMessage, caller: Caller | undefined, cred: { password?: string; unlock?: string }, command: string | null = null, label: string | null = null): string {
+    const who = this.gate(req, caller, cred)
+    const now = Date.now()
     for (const [t, v] of this.tickets) if (v.at < now - TICKET_MS) this.tickets.delete(t)
     const ticket = crypto.randomBytes(24).toString('base64url')
-    this.tickets.set(ticket, { at: now, device, ip })
+    this.tickets.set(ticket, { at: now, ...who, command, label })
     return ticket
+  }
+
+  /** The password, for an unlock: the workspace works without asking again while it's used (2 hours idle, 12 at most). */
+  unlock(req: http.IncomingMessage, caller: Caller | undefined, password: string): { token: string; until: number } {
+    const who = this.checkPasswordFor(req, caller, password)
+    const now = Date.now()
+    const token = crypto.randomBytes(24).toString('base64url')
+    this.unlocks.set(token, { at: now, used: now, ...who })
+    this.record({ at: now, device: who.device, ip: who.ip, ended: now, error: 'unlocked the workspace' })
+    log.info(`terminal: workspace unlocked by ${who.device} (${who.ip})`)
+    this.onOpen?.(who.device)
+    return { token, until: now + UNLOCK_MAX_MS }
+  }
+
+  /** Is this unlock still good (and over HTTPS)? Using it keeps it alive. */
+  checkUnlock(req: http.IncomingMessage, token: string): { device: string; ip: string } | null {
+    if (!this.config.terminal || !token || !isSecure(req)) return null
+    const u = this.unlocks.get(token)
+    const now = Date.now()
+    if (!u || u.used < now - UNLOCK_IDLE_MS || u.at < now - UNLOCK_MAX_MS) {
+      if (u) this.unlocks.delete(token)
+      return null
+    }
+    u.used = now
+    return { device: u.device, ip: u.ip }
+  }
+
+  lock(token: string) {
+    this.unlocks.delete(token)
+  }
+
+  /** the user the terminal logs in as (and the workspace works as) */
+  get user(): string | null {
+    return this.config.terminal && this.ready() ? this.config.terminalUser : null
   }
 
   /** A WebSocket at /terminal: open the session its ticket was given for. */
@@ -202,11 +265,11 @@ export class Terminal {
     this.wss.handleUpgrade(req, socket, head, (ws) => this.run(ws, t, cols, rows))
   }
 
-  private run(ws: WebSocket, t: { device: string; ip: string }, cols: number, rows: number) {
+  private run(ws: WebSocket, t: Ticket, cols: number, rows: number) {
     this.sessions.add(ws)
     const entry = this.record({ at: Date.now(), device: t.device, ip: t.ip, ended: null, error: null })
-    log.info(`terminal: opened by ${t.device} (${t.ip}) as ${this.config.terminalUser}`)
-    this.onOpen?.(t.device)
+    log.info(`terminal: opened by ${t.device} (${t.ip}) as ${this.config.terminalUser}${t.label ? ` – ${t.label}` : ''}`)
+    if (!t.command) this.onOpen?.(t.device)
     const ssh = new Client()
     let shell: ClientChannel | null = null
     let ended = false
@@ -223,14 +286,17 @@ export class Terminal {
     const pinned = keyBlob(this.read(this.paths.hostKey) ?? '')
     ssh
       .on('ready', () => {
-        ssh.shell({ term: 'xterm-256color', cols, rows }, (err, stream) => {
+        const started = (err: Error | undefined, stream: ClientChannel) => {
           if (err) return end(`couldn’t start a shell: ${err.message}`)
           shell = stream
           stream.on('data', (d: Buffer) => ws.readyState === ws.OPEN && ws.send(d))
           stream.stderr.on('data', (d: Buffer) => ws.readyState === ws.OPEN && ws.send(d))
           stream.on('close', () => end(null))
           if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: 'ready', user: this.config.terminalUser }))
-        })
+        }
+        const pty = { term: 'xterm-256color', cols, rows }
+        if (t.command) ssh.exec(t.command, { pty }, started)
+        else ssh.shell(pty, started)
       })
       .on('error', (err) => end(/authentication/i.test(err.message) ? `the server couldn’t log in as ${this.config.terminalUser} – run terminal-setup again` : err.message))
       .connect({

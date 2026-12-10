@@ -1,0 +1,476 @@
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { Bot, FileCode, FileDiff, FolderTree, GitBranch, Lock, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
+import { useMedia } from '../../lib/media'
+import { useStore } from '../../lib/store'
+import { useWorkspace } from '../../lib/workspace'
+import { lock, unlock, unlockState, wapi, type Project, type Session } from '../../lib/workspaceApi'
+import { TermSession, type TermHandle } from './TermSession'
+import { FileTree } from './FileTree'
+import { DiffTab, GitPanel } from './GitPanel'
+import { NotesPanel } from './NotesPanel'
+
+const CodeTab = lazy(() => import('./CodeTab').then((m) => ({ default: m.CodeTab })))
+
+/**
+ * The workspace: a project's code, terminals and notes in one place
+ * ==================================================================
+ *
+ * Projects (server: projects.ts) pair a folder of code on the server with a
+ * folder of notes. Here: the files (open, edit, find), terminal tabs that are
+ * tmux sessions on the server (they keep running when this closes), git's
+ * changes, and the project's notes. "To Claude" anywhere types a reference
+ * (@path, @path#L3-9, a note) into the terminal running Claude.
+ *
+ * On a computer or iPad the side panel and the tabs sit side by side; on a
+ * phone one at a time, chosen at the bottom. It all works through the
+ * terminal on the server, so it opens with the terminal's password.
+ */
+
+type Tab = { id: string; kind: 'term'; session: string; label: string } | { id: string; kind: 'code'; path: string; dirty?: boolean } | { id: string; kind: 'diff'; path: string }
+type Side = 'files' | 'git' | 'notes'
+type PhoneView = Side | 'tabs'
+
+const LAST = 'reconnotes.workspaceProject'
+const uid = () => Math.random().toString(36).slice(2, 10)
+const base = (p: string) => p.split('/').pop() || p
+
+export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; onClose: () => void; onOpenNote: (id: string) => void }) {
+  const token = useStore(unlockState, (s) => s.token)
+  const phone = useMedia('(max-width: 899px)')
+  const touch = useMedia('(pointer: coarse)')
+  const ws = useWorkspace()
+  const [projects, setProjects] = useState<Project[] | null>(null)
+  const [info, setInfo] = useState<{ home: string; dirs: string[]; tmux: boolean; user: string | null } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [current, setCurrent] = useState<string | null>(() => localStorage.getItem(LAST))
+  const [tabsBy, setTabsBy] = useState<Record<string, Tab[]>>({})
+  const [activeBy, setActiveBy] = useState<Record<string, string | null>>({})
+  const [side, setSide] = useState<Side>('files')
+  const [view, setView] = useState<PhoneView>('files')
+  const [newOpen, setNewOpen] = useState(false)
+  const [menu, setMenu] = useState<'project' | 'plus' | null>(null)
+  const [sessions, setSessions] = useState<Session[]>([])
+  const [gitKey, setGitKey] = useState(0)
+  const [notice, setNotice] = useState<string[] | null>(null)
+  const handles = useRef(new Map<string, TermHandle>())
+  const lastTerm = useRef<Record<string, string>>({})
+
+  const load = async () => {
+    try {
+      const r = await wapi<{ projects: Project[]; home: string; dirs: string[]; tmux: boolean; user: string | null }>('GET', '/api/projects')
+      setProjects(r.projects)
+      setInfo({ home: r.home, dirs: r.dirs, tmux: r.tmux, user: r.user })
+      setError(null)
+      if (!r.projects.some((p) => p.id === current)) setCurrent(r.projects[0]?.id ?? null)
+      if (!r.projects.length) setNewOpen(true)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  useEffect(() => {
+    if (token) void load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token])
+  useEffect(() => {
+    if (current) localStorage.setItem(LAST, current)
+  }, [current])
+
+  const project = projects?.find((p) => p.id === current) ?? null
+  const tabs = (current && tabsBy[current]) || []
+  const active = (current && activeBy[current]) || null
+  const setTabs = (fn: (t: Tab[]) => Tab[]) => current && setTabsBy((m) => ({ ...m, [current]: fn(m[current] ?? []) }))
+  const activate = (id: string | null) => {
+    if (!current) return
+    setActiveBy((m) => ({ ...m, [current]: id }))
+    if (phone && id) setView('tabs')
+    const t = tabs.find((x) => x.id === id)
+    if (t?.kind === 'term') lastTerm.current[current] = id!
+  }
+
+  const openTab = (t: Tab) => {
+    const same = tabs.find((x) => (x.kind === t.kind && 'path' in x && 'path' in t && x.path === t.path) || (x.kind === 'term' && t.kind === 'term' && x.session === t.session))
+    if (same) return activate(same.id)
+    setTabs((list) => [...list, t])
+    if (current) setActiveBy((m) => ({ ...m, [current]: t.id }))
+    if (t.kind === 'term' && current) lastTerm.current[current] = t.id
+    if (phone) setView('tabs')
+  }
+  const openTerm = (label?: string) => {
+    const used = new Set(tabs.filter((t) => t.kind === 'term').map((t) => (t as { label: string }).label))
+    let n = 1
+    while (used.has(String(n))) n++
+    const l = label ?? String(n)
+    const id = uid()
+    openTab({ id, kind: 'term', session: l, label: l })
+    return id
+  }
+  const closeTab = (id: string) => {
+    const t = tabs.find((x) => x.id === id)
+    if (t?.kind === 'code' && t.dirty && !confirm(`${base(t.path)} has changes that aren’t saved. Close it anyway?`)) return
+    handles.current.delete(id)
+    const rest = tabs.filter((x) => x.id !== id)
+    setTabs(() => rest)
+    if (active === id && current) setActiveBy((m) => ({ ...m, [current]: rest[rest.length - 1]?.id ?? null }))
+  }
+
+  /** Type into the terminal running Claude: the active one, the last one used, or a new one that starts Claude. */
+  const toClaude = (text: string) => {
+    if (!current) return
+    const act = tabs.find((t) => t.id === active)
+    const target = act?.kind === 'term' ? act.id : tabs.some((t) => t.id === lastTerm.current[current]) ? lastTerm.current[current] : null
+    if (!target) return void startClaude(text)
+    handles.current.get(target)?.send(text)
+    activate(target)
+    setTimeout(() => handles.current.get(target)?.focus(), 50)
+  }
+
+  /** A tab with Claude: back to a Claude session still running on the server, or a new one that starts it (then types `text`). */
+  const startClaude = async (text = '') => {
+    if (!current) return
+    const running = await wapi<{ sessions: Session[] }>('GET', `/api/projects/${current}/sessions`).then((r) => r.sessions, () => [] as Session[])
+    const open = new Set(tabs.filter((t) => t.kind === 'term').map((t) => (t as { session: string }).session))
+    const back = running.find((s) => s.label.startsWith('claude') && !open.has(s.label))
+    if (back) {
+      const id = uid()
+      openTab({ id, kind: 'term', session: back.label, label: back.label })
+      if (text) setTimeout(() => handles.current.get(id)?.send(text), 1500)
+      return
+    }
+    const taken = new Set([...running.map((s) => s.label), ...open])
+    let label = 'claude'
+    for (let n = 2; taken.has(label); n++) label = `claude-${n}`
+    const id = openTerm(label)
+    const wait = (tries: number) => {
+      const h = handles.current.get(id)
+      if (h?.ready) {
+        h.send('claude\r')
+        if (text) setTimeout(() => h.send(text), 2500)
+      } else if (tries) setTimeout(() => wait(tries - 1), 300)
+    }
+    wait(40)
+  }
+
+  const ticketFor = (session: string) => async () => {
+    const r = await wapi<{ ticket: string }>('POST', '/api/terminal/open', { project: current, session })
+    return r.ticket
+  }
+
+  const loadSessions = async () => {
+    if (!current) return
+    setSessions(await wapi<{ sessions: Session[] }>('GET', `/api/projects/${current}/sessions`).then((r) => r.sessions, () => []))
+  }
+
+  const openNote = (id: string) => onOpenNote(id)
+
+  if (!token) return hidden ? null : <Unlock onClose={onClose} />
+
+  const sideBody = (which: Side) =>
+    !project ? null : which === 'files' ? (
+      <FileTree project={project.id} onOpen={(p) => openTab({ id: uid(), kind: 'code', path: p })} onSendToClaude={toClaude} />
+    ) : which === 'git' ? (
+      <GitPanel project={project.id} refreshKey={gitKey} onDiff={(p) => openTab({ id: uid(), kind: 'diff', path: p })} />
+    ) : (
+      <NotesPanel project={project} onOpenNote={openNote} onSendToClaude={toClaude} />
+    )
+
+  const sideTabs: { id: Side; icon: React.ReactNode; label: string }[] = [
+    { id: 'files', icon: <FolderTree size={16} />, label: 'Files' },
+    { id: 'git', icon: <GitBranch size={16} />, label: 'Git' },
+    { id: 'notes', icon: <NotebookText size={16} />, label: 'Notes' },
+  ]
+  const shownSide: Side = phone ? (view === 'tabs' ? side : view) : side
+
+  return (
+    <div className={`ws-overlay${phone ? ' ws-phone' : ''}`} style={{ display: hidden ? 'none' : undefined }} role="dialog" aria-label="Workspace">
+      <div className="ws-top">
+        <select className="ws-project" value={current ?? ''} onChange={(e) => (e.target.value === '__new' ? setNewOpen(true) : setCurrent(e.target.value))} aria-label="Project">
+          {!projects?.length && <option value="">No projects yet</option>}
+          {projects?.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+          <option value="__new">New project…</option>
+        </select>
+        {project && <span className="ws-dir" title={project.dir}>{project.dir.replace(info?.home ?? '\0', '~')}</span>}
+        <span className="ws-grow" />
+        {project && (
+          <div className="ws-menu-wrap">
+            <button className="icon" onClick={() => setMenu(menu === 'project' ? null : 'project')} aria-label="Project menu" title="Project">
+              <MoreHorizontal size={18} />
+            </button>
+            {menu === 'project' && (
+              <div className="ws-menu" onClick={() => setMenu(null)}>
+                <button onClick={() => void wapi<{ messages: string[] }>('POST', `/api/projects/${project.id}/claude`).then((r) => setNotice(r.messages), (e: Error) => setNotice([`❌ ${e.message}`]))}>
+                  <Bot size={15} /> Connect Claude to its notes again
+                </button>
+                <button onClick={() => setNewOpen(true)}>
+                  <Plus size={15} /> New project…
+                </button>
+                <button
+                  onClick={() => {
+                    if (!confirm(`Forget the project “${project.name}”? Its files and notes stay; Claude’s key for it is switched off.`)) return
+                    void wapi('DELETE', `/api/projects/${project.id}`).then(load)
+                  }}
+                >
+                  <X size={15} /> Forget this project
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        <button className="icon" onClick={() => void lock()} aria-label="Lock" title="Lock (asks for the password again)">
+          <Lock size={17} />
+        </button>
+        <button className="icon" onClick={onClose} aria-label="Close the workspace" title="Close (terminal sessions keep running on the server)">
+          <X size={19} />
+        </button>
+      </div>
+      {notice && (
+        <div className="ws-notice">
+          {notice.map((m) => (
+            <p key={m}>{m}</p>
+          ))}
+          <button className="icon" onClick={() => setNotice(null)} aria-label="Close">
+            <X size={15} />
+          </button>
+        </div>
+      )}
+      {error && <p className="ws-empty">❌ {error}</p>}
+      {newOpen && info && (
+        <NewProject
+          info={info}
+          folders={ws.folders.filter((f) => !f.trashedAt)}
+          onCancel={projects?.length ? () => setNewOpen(false) : onClose}
+          onMade={(p, messages) => {
+            setNewOpen(false)
+            setNotice(messages)
+            setCurrent(p.id)
+            void load()
+          }}
+        />
+      )}
+      {!newOpen && project && (
+        <div className="ws-body">
+          {(!phone || view !== 'tabs') && (
+            <aside className="ws-side">
+              {!phone && (
+                <div className="ws-side-tabs">
+                  {sideTabs.map((t) => (
+                    <button key={t.id} className={side === t.id ? 'on' : undefined} onClick={() => (setSide(t.id), t.id === 'git' && setGitKey((k) => k + 1))}>
+                      {t.icon} {t.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {sideBody(shownSide)}
+            </aside>
+          )}
+          <main className="ws-main" style={{ display: phone && view !== 'tabs' ? 'none' : undefined }}>
+            <div className="ws-tabs">
+              {tabs.map((t) => (
+                <div key={t.id} className={`ws-tab${t.id === active ? ' on' : ''}`}>
+                  <button onClick={() => activate(t.id)} title={'path' in t ? t.path : `Terminal ${t.label}`}>
+                    {t.kind === 'term' ? <SquareTerminal size={13} /> : t.kind === 'diff' ? <FileDiff size={13} /> : <FileCode size={13} />}
+                    {t.kind === 'term' ? t.label : base(t.path)}
+                    {t.kind === 'code' && t.dirty ? ' •' : ''}
+                  </button>
+                  <button className="ws-tab-x" onClick={() => closeTab(t.id)} aria-label="Close the tab">
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+              <div className="ws-menu-wrap">
+                <button className="ws-tab-plus" onClick={() => (setMenu(menu === 'plus' ? null : 'plus'), void loadSessions())} aria-label="New terminal" title="New terminal">
+                  <Plus size={15} />
+                </button>
+                {menu === 'plus' && (
+                  <div className="ws-menu" onClick={() => setMenu(null)}>
+                    <button onClick={() => openTerm()}>
+                      <SquareTerminal size={15} /> New terminal
+                    </button>
+                    <button onClick={() => void startClaude()}>
+                      <Bot size={15} /> New terminal with Claude
+                    </button>
+                    {sessions
+                      .filter((s) => !tabs.some((t) => t.kind === 'term' && t.session === s.label))
+                      .map((s) => (
+                        <button key={s.name} onClick={() => openTab({ id: uid(), kind: 'term', session: s.label, label: s.label })}>
+                          <SquareTerminal size={15} /> Back to “{s.label}” <small>(running since {new Date(s.created).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})</small>
+                        </button>
+                      ))}
+                    {!info?.tmux && <p className="ws-menu-note">Install tmux on the server (sudo apt install tmux) so terminals keep running when you close them.</p>}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="ws-tab-body">
+              {!tabs.length && (
+                <div className="ws-empty ws-start">
+                  <p>Open a file from the side, or start a terminal.</p>
+                  <div className="row">
+                    <button onClick={() => void startClaude()}>
+                      <Bot size={15} /> Terminal with Claude
+                    </button>
+                    <button onClick={() => openTerm()}>
+                      <SquareTerminal size={15} /> Terminal
+                    </button>
+                  </div>
+                </div>
+              )}
+              {tabs.map((t) =>
+                t.kind === 'term' ? (
+                  <TermSession
+                    key={t.id}
+                    getTicket={ticketFor(t.session)}
+                    visible={t.id === active}
+                    touch={touch}
+                    handle={(h) => handles.current.set(t.id, h)}
+                    onEnded={() => setGitKey((k) => k + 1)}
+                  />
+                ) : t.kind === 'code' ? (
+                  <Suspense key={t.id} fallback={<p className="ws-empty">Opening…</p>}>
+                    <CodeTab
+                      project={project.id}
+                      path={t.path}
+                      visible={t.id === active}
+                      onDirty={(d) => setTabs((list) => list.map((x) => (x.id === t.id ? { ...x, dirty: d } : x)))}
+                      onSendToClaude={toClaude}
+                    />
+                  </Suspense>
+                ) : (
+                  <DiffTab key={t.id} project={project.id} path={t.path} visible={t.id === active} />
+                ),
+              )}
+            </div>
+          </main>
+        </div>
+      )}
+      {phone && project && !newOpen && (
+        <nav className="ws-nav">
+          {sideTabs.map((t) => (
+            <button key={t.id} className={view === t.id ? 'on' : undefined} onClick={() => (setView(t.id), setSide(t.id), t.id === 'git' && setGitKey((k) => k + 1))}>
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          ))}
+          <button className={view === 'tabs' ? 'on' : undefined} onClick={() => setView('tabs')}>
+            <SquareTerminal size={16} />
+            <span>Tabs{tabs.length ? ` (${tabs.length})` : ''}</span>
+          </button>
+        </nav>
+      )}
+    </div>
+  )
+}
+
+/** The terminal's password, for the workspace (it works through the terminal on the server). */
+function Unlock({ onClose }: { onClose: () => void }) {
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  return (
+    <div className="ws-overlay" role="dialog" aria-label="Workspace">
+      <div className="ws-top">
+        <span className="ws-title">Workspace</span>
+        <span className="ws-grow" />
+        <button className="icon" onClick={onClose} aria-label="Close">
+          <X size={19} />
+        </button>
+      </div>
+      <form
+        className="terminal-login"
+        onSubmit={(e) => {
+          e.preventDefault()
+          setBusy(true)
+          unlock(password)
+            .catch((err: Error) => setError(err.message))
+            .finally(() => (setBusy(false), setPassword('')))
+        }}
+      >
+        <p>Your projects’ code, terminals and notes in one place. It works through the terminal on your server, so it opens with the terminal’s password, and stays open while you use it.</p>
+        <input type="password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" placeholder="The terminal’s password" />
+        {error && <p className="status">❌ {error}</p>}
+        <div className="row">
+          <button className="primary" type="submit" disabled={!password || busy}>
+            {busy ? 'Opening…' : 'Open'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+function NewProject({
+  info,
+  folders,
+  onCancel,
+  onMade,
+}: {
+  info: { home: string; dirs: string[] }
+  folders: { id: string; name: string; parentId: string | null }[]
+  onCancel: () => void
+  onMade: (p: Project, messages: string[]) => void
+}) {
+  const [clone, setClone] = useState('')
+  const [name, setName] = useState('')
+  const [dir, setDir] = useState('')
+  const [folderId, setFolderId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const guess = name || clone.replace(/\.git$/, '').split(/[/:]/).pop() || dir.split('/').pop() || ''
+  const slug = guess.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return (
+    <form
+      className="ws-new"
+      onSubmit={(e) => {
+        e.preventDefault()
+        setBusy(true)
+        setError(null)
+        wapi<{ project: Project; messages: string[] }>('POST', '/api/projects', { clone: clone.trim() || undefined, name: name.trim() || undefined, dir: dir.trim() || undefined, folderId: folderId || null })
+          .then((r) => onMade(r.project, r.messages), (err: Error) => setError(err.message))
+          .finally(() => setBusy(false))
+      }}
+    >
+      <h3>New project</h3>
+      <p className="hint">Code in a folder on your server, paired with a folder of notes. Claude working in it gets your notes for it, remembers what it learned, and can work on its to-dos.</p>
+      <label>
+        Clone from GitHub (optional)
+        <input value={clone} onChange={(e) => setClone(e.target.value)} placeholder="owner/repository, or a git address" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+      </label>
+      <label>
+        Name
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder={guess || 'My project'} />
+      </label>
+      <label>
+        Folder on the server
+        <input value={dir} onChange={(e) => setDir(e.target.value)} placeholder={`~/projects/${slug || 'name'}`} list="ws-dirs" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+        <datalist id="ws-dirs">
+          {info.dirs.map((d) => (
+            <option key={d} value={d.replace(info.home, '~')} />
+          ))}
+        </datalist>
+      </label>
+      <label>
+        Its notes
+        <select value={folderId} onChange={(e) => setFolderId(e.target.value)}>
+          <option value="">A new folder, named after it</option>
+          {folders.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name || 'Untitled folder'}
+            </option>
+          ))}
+        </select>
+      </label>
+      {error && <p className="status">❌ {error}</p>}
+      <div className="row">
+        <button className="primary" type="submit" disabled={busy || !(clone.trim() || name.trim() || dir.trim())}>
+          {busy ? (clone ? 'Cloning…' : 'Making it…') : 'Make the project'}
+        </button>
+        <button type="button" className="text" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  )
+}

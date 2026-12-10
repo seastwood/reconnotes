@@ -45,6 +45,7 @@ import { startMeeting } from './lib/meeting'
 
 // opened now and then: loaded the first time they are (a smaller app to start)
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
+const Workspace = lazy(() => import('./components/workspace/Workspace').then((m) => ({ default: m.Workspace })))
 const TerminalView = lazy(() => import('./components/TerminalView').then((m) => ({ default: m.TerminalView })))
 const MoveDialog = lazy(() => import('./components/MoveDialog').then((m) => ({ default: m.MoveDialog })))
 const WebImportDialog = lazy(() => import('./components/WebImportDialog').then((m) => ({ default: m.WebImportDialog })))
@@ -346,6 +347,13 @@ export function App() {
     const open = () => (setSettingsOpen(false), setTerminalOpen(true))
     window.addEventListener('reconnotes:terminal', open)
     return () => window.removeEventListener('reconnotes:terminal', open)
+  }, [])
+  // the workspace (projects: code, terminals and notes): open, or hidden behind a note opened from it (it stays connected)
+  const [workspace, setWorkspace] = useState<'closed' | 'open' | 'hidden'>('closed')
+  useEffect(() => {
+    const open = () => (setSettingsOpen(false), setWorkspace('open'))
+    window.addEventListener('reconnotes:workspace', open)
+    return () => window.removeEventListener('reconnotes:workspace', open)
   }, [])
   const [paletteOpen, setPaletteOpen] = useState(false)
   /** Import a web page (from ⌘K): the folder it goes in */
@@ -730,6 +738,7 @@ export function App() {
       { id: 'templates', label: 'Templates', section: G, run: () => a().showView({ kind: 'templates' }) },
       { id: 'trash', label: 'Recently Deleted', section: G, keywords: 'trash bin', run: () => a().showView({ kind: 'trash' }) },
       { id: 'tips', label: 'Show the tips again', section: 'App', keywords: 'help tour welcome how', run: () => setTourOpen(true) },
+      { id: 'workspace', label: 'Workspace: projects, code and terminals', section: 'App', keywords: 'project code files git terminal claude ide repository github', run: () => setWorkspace('open') },
       { id: 'terminal', label: 'Terminal on the server', section: 'App', keywords: 'shell ssh console command line claude bash', run: () => setTerminalOpen(true) },
       { id: 'settings', label: 'Settings', section: 'App', keywords: 'preferences server backups devices export import', run: () => setSettingsOpen(true) },
       ...SETTINGS_TABS.map((t) => ({ id: `settings-${t.id}`, label: `Settings › ${t.label}`, section: 'App', keywords: `preferences ${t.blurb}`, run: () => setSettingsOpen(t.id) })),
@@ -876,6 +885,16 @@ export function App() {
         noteOnScreen={noteShown && editorVisible && !noteLockedBy}
       />
       <Suspense fallback={null}>
+        {workspace !== 'closed' && (
+          <Suspense fallback={null}>
+            <Workspace hidden={workspace === 'hidden'} onClose={() => setWorkspace('closed')} onOpenNote={(id) => (setWorkspace('hidden'), openNote(id))} />
+          </Suspense>
+        )}
+        {workspace === 'hidden' && (
+          <button className="ws-back-pill" onClick={() => setWorkspace('open')}>
+            ← Back to the workspace
+          </button>
+        )}
         {terminalOpen && (
           <Suspense fallback={null}>
             <TerminalView onClose={() => setTerminalOpen(false)} />

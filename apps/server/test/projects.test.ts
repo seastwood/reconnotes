@@ -1,0 +1,144 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { AddressInfo } from 'node:net'
+import * as Y from 'yjs'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { utils } from 'ssh2'
+import { WORKSPACE_DOC, createFolder, createNote, getContent, noteDocName, updateNote } from '@reconnotes/core'
+import { loadConfig } from '../src/config'
+import { createApp, type App } from '../src/app'
+import { hashPassword, terminalPaths } from '../src/terminal'
+import { inside, parseStatus, webOf, withHook } from '../src/projects'
+import { sh } from '../src/userSsh'
+
+describe('project pieces', () => {
+  it('keeps every path inside the project', () => {
+    expect(inside('/home/sam/p', 'src/a.ts')).toBe('/home/sam/p/src/a.ts')
+    expect(inside('/home/sam/p', '../../etc/passwd')).toBe('/home/sam/p/etc/passwd')
+    expect(inside('/home/sam/p', '/etc/passwd')).toBe('/home/sam/p/etc/passwd')
+    expect(inside('/home/sam/p', '')).toBe('/home/sam/p')
+  })
+
+  it('quotes anything for the shell', () => {
+    expect(sh(`it's "x" $(rm -rf /)`)).toBe(`'it'\\''s "x" $(rm -rf /)'`)
+  })
+
+  it('reads git’s status: branch, upstream, ahead/behind, changes and renames', () => {
+    const z = ['## main...origin/main [ahead 2, behind 1]', ' M src/app.ts', '?? notes with spaces.md', 'R  new.ts', 'old.ts', 'A  added.ts', ''].join('\0')
+    expect(parseStatus(z)).toEqual({
+      branch: 'main',
+      upstream: 'origin/main',
+      ahead: 2,
+      behind: 1,
+      files: [
+        { path: 'src/app.ts', x: ' ', y: 'M' },
+        { path: 'notes with spaces.md', x: '?', y: '?' },
+        { path: 'new.ts', x: 'R', y: ' ', from: 'old.ts' },
+        { path: 'added.ts', x: 'A', y: ' ' },
+      ],
+    })
+    expect(parseStatus('## No commits yet on main\0')).toMatchObject({ branch: 'main', upstream: null })
+  })
+
+  it('finds the repository’s web page from its remote', () => {
+    expect(webOf('git@github.com:sam/site.git')).toBe('https://github.com/sam/site')
+    expect(webOf('https://github.com/sam/site.git')).toBe('https://github.com/sam/site')
+    expect(webOf('https://token@gitlab.com/sam/group/site')).toBe('https://gitlab.com/sam/group/site')
+    expect(webOf('/srv/git/site.git')).toBeNull()
+  })
+
+  it('adds its SessionStart hook to Claude’s local settings, once, keeping the rest', () => {
+    const first = withHook('{"permissions":{"allow":["Bash(ls)"]}}', 'curl http://127.0.0.1:8787/mcp/context')
+    const again = JSON.parse(withHook(first, 'curl http://127.0.0.1:8787/mcp/context -v'))
+    expect(again.permissions.allow).toEqual(['Bash(ls)'])
+    expect(again.hooks.SessionStart).toHaveLength(1)
+    expect(again.hooks.SessionStart[0].hooks[0].command).toContain('-v')
+    expect(JSON.parse(withHook('not json', 'x/mcp/context')).hooks.SessionStart).toHaveLength(1)
+  })
+})
+
+describe('the workspace on the server', () => {
+  const TOKEN = 'test-token-0123456789abcdef'
+  let app: App
+  let base: string
+  let dir: string
+  const FOLDER = 'folderprojwork01'
+
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnotes-proj-'))
+    const p = terminalPaths(dir)
+    fs.mkdirSync(p.dir, { recursive: true })
+    const host = utils.generateKeyPairSync('ed25519')
+    fs.writeFileSync(p.key, utils.generateKeyPairSync('ed25519').private)
+    fs.writeFileSync(p.hostKey, host.public)
+    fs.writeFileSync(p.password, hashPassword('the terminal password'))
+    app = createApp(loadConfig({ RECON_TOKEN: TOKEN, RECON_DATA_DIR: dir, RECON_AUTO_HANDWRITING: 'false', RECON_TERMINAL: 'true', RECON_TERMINAL_USER: 'sam', RECON_TERMINAL_PORT: '1' }), { backups: false })
+    await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', () => r()))
+    base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+  })
+  afterAll(async () => {
+    await app.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const call = (method: string, p: string, body?: unknown, headers: Record<string, string> = {}) =>
+    fetch(base + p, { method, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https', ...headers }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({
+      status: r.status,
+      body: await r.json(),
+    }))
+
+  it('stays locked without the terminal’s password; an unlock opens it, and locking closes it again', async () => {
+    expect((await call('GET', '/api/projects')).status).toBe(423)
+    expect((await call('GET', '/api/projects', undefined, { 'X-Terminal-Unlock': 'made-up' })).status).toBe(423)
+    expect((await call('POST', '/api/terminal/unlock', { password: 'wrong' })).status).toBe(401)
+    const u = await call('POST', '/api/terminal/unlock', { password: 'the terminal password' })
+    expect(u.body.token).toBeTruthy()
+    // the files are reached over SSH as the user: here there is no SSH server, so it fails – but it got past the lock
+    expect((await call('GET', '/api/projects', undefined, { 'X-Terminal-Unlock': u.body.token })).status).not.toBe(423)
+    // not over plain http
+    expect((await call('GET', '/api/projects', undefined, { 'X-Terminal-Unlock': u.body.token, 'X-Forwarded-Proto': 'http' })).status).toBe(423)
+    await call('POST', '/api/terminal/lock', undefined, { 'X-Terminal-Unlock': u.body.token })
+    expect((await call('GET', '/api/projects', undefined, { 'X-Terminal-Unlock': u.body.token })).status).toBe(423)
+  })
+
+  it('hands Claude, as a session starts, the project’s context, memory and to-dos – for its own key only', async () => {
+    const para = (t: string) => {
+      const p = new Y.XmlElement('paragraph')
+      p.insert(0, [new Y.XmlText(t)])
+      return p
+    }
+    await app.sync.change(WORKSPACE_DOC, (ws) => {
+      createFolder(ws, { id: FOLDER, name: 'Website' })
+      createNote(ws, { id: 'noteprojctx00001', title: 'How we work', folderId: FOLDER })
+      createNote(ws, { id: 'noteprojmem00001', title: 'Website – memory', folderId: FOLDER })
+      createNote(ws, { id: 'noteprojtodo0001', title: 'Todo', folderId: FOLDER })
+      updateNote(ws, 'noteprojctx00001', { tags: ['ai-context'] })
+    })
+    await app.sync.change(noteDocName('noteprojctx00001'), (d) => getContent(d).insert(0, [para('How we work'), para('Tests before pushing.')]))
+    await app.sync.change(noteDocName('noteprojmem00001'), (d) => getContent(d).insert(0, [para('Website – memory'), para('2026-12-10: the login fix needed a cache bust.')]))
+    const item = new Y.XmlElement('taskItem')
+    item.setAttribute('aiId', 'aitaskproj0001')
+    item.setAttribute('aiStatus', 'ready')
+    item.insert(0, [para('Make the footer sticky')])
+    const list = new Y.XmlElement('taskList')
+    list.insert(0, [item])
+    await app.sync.change(noteDocName('noteprojtodo0001'), (d) => getContent(d).insert(0, [para('Todo'), list]))
+    // a project, as create() leaves it (its folder on disk is made over SSH, which a test can't reach)
+    const made = (await call('POST', '/api/agent-keys', { name: 'Claude – Website', folders: [FOLDER], tasks: true, write: true })).body
+    const { key, token } = made as { key: { id: string }; token: string }
+    app.store.setSetting('projects', [{ id: 'proj000000000001', name: 'Website', dir: '/home/sam/projects/website', folderId: FOLDER, memoryNoteId: 'noteprojmem00001', keyId: key.id, createdAt: Date.now() }])
+    const ctx = await fetch(`${base}/mcp/context`, { headers: { Authorization: `Bearer ${token}` } })
+    expect(ctx.status).toBe(200)
+    const text = await ctx.text()
+    expect(text).toContain('the project “Website”')
+    expect(text).toContain('Tests before pushing.')
+    expect(text).toContain('the login fix needed a cache bust')
+    expect(text).toContain('append_to_note')
+    expect(text).toContain('noteprojtodo0001:aitaskproj0001 – Make the footer sticky')
+    // another app's key isn't a project's; no key, nothing
+    const other = (await call('POST', '/api/agent-keys', { name: 'Other', all: true })).body.token as string
+    expect((await fetch(`${base}/mcp/context`, { headers: { Authorization: `Bearer ${other}` } })).status).toBe(404)
+    expect((await fetch(`${base}/mcp/context`)).status).toBe(401)
+  })
+})

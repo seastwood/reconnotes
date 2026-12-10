@@ -79,3 +79,5 @@ The first time, `claude` asks you to sign in.
 
 - **A new password or another user:** run the setup again.
 - **Off:** set `RECON_TERMINAL=false` in `/etc/reconnotes.env` and restart the server. To also remove the key, delete the line ending in `reconnotes-terminal` from the user's `~/.ssh/authorized_keys`.
+
+Next: [[Workspace]] puts your projects' code, terminals that keep running and notes on one screen, with Claude connected to your notes.

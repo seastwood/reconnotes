@@ -39,6 +39,8 @@ import { serveShare } from './shareServer'
 import { AgentKeys, KEY_PERMISSIONS } from './agentKeys'
 import { BUILD, UpdateCheck } from './updates'
 import { Terminal, TerminalError } from './terminal'
+import { UserSsh } from './userSsh'
+import { ProjectError, Projects } from './projects'
 import { serveMcp } from './mcp'
 import type { YourAi } from './yourAi'
 import { importNotes, unpack } from './importNotes'
@@ -121,6 +123,10 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const tasks = new Tasks(store, sync)
   const agentKeys = new AgentKeys(store)
   const updates = new UpdateCheck(config.updateCheck)
+  // the terminal's user, for the workspace's files, git and Claude (userSsh.ts, projects.ts)
+  const userSsh = new UserSsh(config)
+  const localHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host
+  const projects = new Projects({ store, sync, keys: agentKeys, ssh: userSsh, mcpUrl: `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${config.port}/mcp` })
   // a shell on the server in the app: off unless the server's configuration switches it on (terminal.ts)
   const terminal = new Terminal(
     config,
@@ -148,14 +154,84 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   // which version this server runs, and how far behind GitHub it is
   route('GET', '/api/server/update', async (_req, res, _p, url) => json(res, 200, await updates.status(url.searchParams.has('refresh'))))
   route('GET', '/api/terminal', (req, res) => json(res, 200, terminal.status(req)))
+  // a ticket for one terminal session: with the password, or the workspace's unlock (then it may be a project's tab)
   route('POST', '/api/terminal/open', async (req, res) => {
-    const b = (await readJson(req)) as { password?: string }
-    try {
-      json(res, 200, { ticket: terminal.open(req, callers.get(req), String(b.password ?? '')) })
-    } catch (e) {
-      if (!(e instanceof TerminalError)) throw e
-      json(res, e.status, { error: e.message })
-    }
+    const b = (await readJson(req)) as { password?: string; unlock?: string; project?: string; session?: string }
+    const unlock = String(req.headers['x-terminal-unlock'] ?? b.unlock ?? '')
+    const tab = b.project ? projects.terminalCommand(String(b.project), b.session) : null
+    json(res, 200, { ticket: terminal.open(req, callers.get(req), unlock ? { unlock } : { password: String(b.password ?? '') }, tab?.command ?? null, tab?.name ?? null), session: tab?.name ?? null })
+  })
+  route('POST', '/api/terminal/unlock', async (req, res) => {
+    const b = await readJson<{ password?: string }>(req)
+    json(res, 200, terminal.unlock(req, callers.get(req), String(b.password ?? '')))
+  })
+  route('POST', '/api/terminal/lock', (req, res) => {
+    terminal.lock(String(req.headers['x-terminal-unlock'] ?? ''))
+    json(res, 200, { ok: true })
+  })
+
+  // --- the workspace: projects, their files, git and terminal tabs (projects.ts), all behind the terminal's unlock
+  const unlocked = (req: http.IncomingMessage) => {
+    if (!terminal.user) throw new HttpError(409, 'The terminal isn’t set up on the server: the workspace works through it (Settings › Sync › Terminal).')
+    if (!terminal.checkUnlock(req, String(req.headers['x-terminal-unlock'] ?? ''))) throw new HttpError(423, 'Locked: enter the terminal’s password.')
+  }
+  const path_ = (url: URL) => url.searchParams.get('path') ?? ''
+  route('GET', '/api/projects', async (req, res) => {
+    unlocked(req)
+    json(res, 200, { projects: projects.list(), user: terminal.user, tmux: await projects.hasTmux(), ...(await projects.suggestions()) })
+  })
+  route('POST', '/api/projects', async (req, res) => {
+    unlocked(req)
+    const b = await readJson<{ name?: string; dir?: string; clone?: string; folderId?: string | null }>(req)
+    json(res, 201, await projects.create(b))
+  })
+  route('PATCH', `/api/projects/${ID}`, async (req, res, [id]) => {
+    unlocked(req)
+    json(res, 200, { project: projects.update(id, await readJson(req)) })
+  })
+  route('DELETE', `/api/projects/${ID}`, (req, res, [id]) => {
+    unlocked(req)
+    projects.remove(id)
+    json(res, 200, { ok: true })
+  })
+  route('POST', `/api/projects/${ID}/claude`, async (req, res, [id]) => {
+    unlocked(req)
+    json(res, 200, { messages: await projects.connectClaude(id) })
+  })
+  route('GET', `/api/projects/${ID}/files`, async (req, res, [id], url) => {
+    unlocked(req)
+    json(res, 200, { entries: await projects.files(id, path_(url)) })
+  })
+  route('GET', `/api/projects/${ID}/all-files`, async (req, res, [id]) => {
+    unlocked(req)
+    json(res, 200, { paths: await projects.allFiles(id) })
+  })
+  route('GET', `/api/projects/${ID}/file`, async (req, res, [id], url) => {
+    unlocked(req)
+    json(res, 200, await projects.read(id, path_(url)))
+  })
+  route('PUT', `/api/projects/${ID}/file`, async (req, res, [id], url) => {
+    unlocked(req)
+    const b = await readJson<{ content?: string; mtime?: number | null }>(req)
+    if (typeof b.content !== 'string') throw new HttpError(400, 'Send the file’s content.')
+    json(res, 200, await projects.write(id, path_(url), b.content, typeof b.mtime === 'number' ? b.mtime : null))
+  })
+  route('GET', `/api/projects/${ID}/git`, async (req, res, [id]) => {
+    unlocked(req)
+    json(res, 200, await projects.git(id))
+  })
+  route('GET', `/api/projects/${ID}/diff`, async (req, res, [id], url) => {
+    unlocked(req)
+    json(res, 200, { diff: await projects.diff(id, path_(url)) })
+  })
+  route('GET', `/api/projects/${ID}/sessions`, async (req, res, [id]) => {
+    unlocked(req)
+    json(res, 200, { sessions: await projects.sessions(id) })
+  })
+  route('DELETE', `/api/projects/${ID}/sessions/([a-z0-9-]{1,80})`, async (req, res, [id, name]) => {
+    unlocked(req)
+    await projects.killSession(id, name)
+    json(res, 200, { ok: true })
   })
   route('GET', '/api/auth/check', (req, res) => json(res, 200, { ok: true, caller: callers.get(req) }))
 
@@ -1291,7 +1367,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
         return res.end(req.method === 'HEAD' ? undefined : tasks.ics(noteFilter(sync), origin(req)))
       }
       // AI apps (MCP), with keys of their own
-      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: BUILD.commit ? `${VERSION}+${BUILD.commit.slice(0, 7)}` : VERSION, notifier, yourAi, updates }, req, res, url))) return
+      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: BUILD.commit ? `${VERSION}+${BUILD.commit.slice(0, 7)}` : VERSION, notifier, yourAi, updates, projectContext: (key) => projects.context(key) }, req, res, url))) return
       if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url)
       for (const [method, re, handler] of routes) {
         const m = re.exec(url.pathname)
@@ -1302,7 +1378,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       throw new HttpError(404, 'not found')
     } catch (err) {
       const status =
-        err instanceof HttpError
+        err instanceof HttpError || err instanceof ProjectError || err instanceof TerminalError
           ? err.status
           : err instanceof AgentValidationError
             ? 400
@@ -1349,6 +1425,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     for (const ws of wss.clients) ws.terminate()
     wss.close()
     terminal.close()
+    userSsh.close()
     server.closeAllConnections()
     secure?.closeAllConnections()
   }
