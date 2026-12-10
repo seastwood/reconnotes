@@ -6,6 +6,26 @@ export const openTerminal = () => window.dispatchEvent(new Event('reconnotes:ter
 /** Open the workspace (projects: code, terminals and notes) from anywhere: App.tsx listens. */
 export const openWorkspace = () => window.dispatchEvent(new Event('reconnotes:workspace'))
 
+/** A to-do an AI is working on, to watch in the workspace: the agent key that claimed it (aiKey) and its name. */
+export interface WatchRequest {
+  key: string | null
+  by: string
+}
+let pendingWatch: WatchRequest | null = null
+/** Open the workspace on the work of the AI that claimed a to-do: its project, and the automation's terminal if one is running. */
+export function watchAiWork(w: WatchRequest) {
+  pendingWatch = w
+  openWorkspace()
+  // already open (or hidden): it takes the request now; just mounted: it takes it when it starts
+  window.dispatchEvent(new Event('reconnotes:watch-ai'))
+}
+/** Workspace.tsx: the waiting request, once. */
+export function takeWatch(): WatchRequest | null {
+  const w = pendingWatch
+  pendingWatch = null
+  return w
+}
+
 const HIDE = 'reconnotes.hideWorkspace'
 const read = () => {
   try {

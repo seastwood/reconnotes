@@ -42,6 +42,9 @@ function exec(cmd: string, args: string[], opts: { cwd?: string; input?: string;
     const timer = setTimeout(() => (child.kill('SIGKILL'), (out += '\n(it took too long and was stopped)')), opts.timeoutMs ?? TIMEOUT)
     child.on('error', (e) => (clearTimeout(timer), resolve({ code: 127, out: e.message })))
     child.on('close', (code) => (clearTimeout(timer), resolve({ code: code ?? 1, out })))
+    // a command that exits before reading its input makes the write fail (EPIPE):
+    // that's already reported by 'close' – unhandled, it would take the server down
+    child.stdin.on('error', () => {})
     child.stdin.end(opts.input ?? '')
   })
 }

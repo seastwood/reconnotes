@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { Bot, FileCode, FileDiff, FolderTree, GitBranch, ListChecks, Zap, Lock, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
+import { Bot, Columns2, FileCode, FileDiff, FolderTree, GitBranch, ListChecks, Zap, Lock, Maximize2, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
 import { api } from '../../lib/api'
 import { Setup, usable, type WorkspaceCheck } from './Setup'
 import { useMedia } from '../../lib/media'
-import { useStore } from '../../lib/store'
+import { safeLocalGet, safeLocalSet, useStore } from '../../lib/store'
 import { useWorkspace } from '../../lib/workspace'
 import { lock, rememberedWithFaceId, unlock, unlockState, unlockWithFaceId, wapi, type Project, type Session } from '../../lib/workspaceApi'
 import { biometricName } from '../../lib/biometric'
@@ -11,7 +11,8 @@ import { TermSession, type TermHandle } from './TermSession'
 import { FileTree } from './FileTree'
 import { DiffTab, GitPanel } from './GitPanel'
 import { NotesPanel } from './NotesPanel'
-import { AutomationsPanel } from './AutomationsPanel'
+import { AutomationsPanel, type AutomationList } from './AutomationsPanel'
+import { takeWatch, type WatchRequest } from '../../lib/terminal'
 
 const CodeTab = lazy(() => import('./CodeTab').then((m) => ({ default: m.CodeTab })))
 
@@ -51,9 +52,33 @@ function savedTabs(): { tabsBy: Record<string, Tab[]>; activeBy: Record<string, 
 const uid = () => Math.random().toString(36).slice(2, 10)
 const base = (p: string) => p.split('/').pop() || p
 
-export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; onClose: () => void; onOpenNote: (id: string) => void }) {
+type Props = {
+  hidden: boolean
+  /** beside the notes (big screens), not over them */
+  docked?: boolean
+  /** big screens: put it beside the notes, or back over them */
+  onDock?: (docked: boolean) => void
+  onClose: () => void
+  onOpenNote: (id: string) => void
+}
+
+export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote }: Props) {
   const token = useStore(unlockState, (s) => s.token)
   const phone = useMedia('(max-width: 899px)')
+  const overlayClass = `ws-overlay${phone ? ' ws-phone' : ''}${docked ? ' ws-docked' : ''}`
+  /** the top bar's buttons on the right: beside/over the notes, and close */
+  const topEnd = (
+    <>
+      {onDock && (
+        <button className="icon" onClick={() => onDock(!docked)} aria-label={docked ? 'Over the notes' : 'Beside the notes'} title={docked ? 'Full screen (over the notes)' : 'Side by side with your notes'}>
+          {docked ? <Maximize2 size={17} /> : <Columns2 size={17} />}
+        </button>
+      )}
+      <button className="icon" onClick={onClose} aria-label="Close the workspace" title="Close (terminal sessions keep running on the server; Ctrl+` opens it again)">
+        <X size={19} />
+      </button>
+    </>
+  )
   const touch = useMedia('(pointer: coarse)')
   const ws = useWorkspace()
   const [projects, setProjects] = useState<Project[] | null>(null)
@@ -116,6 +141,42 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
     if (current) localStorage.setItem(LAST, current)
   }, [current])
 
+  // "Watch it work" on a to-do an AI is working on: its project (the one whose key claimed it), then the automation's terminal
+  const [watch, setWatch] = useState<WatchRequest | null>(null)
+  useEffect(() => {
+    const on = () => {
+      const w = takeWatch()
+      if (w) setWatch(w)
+    }
+    on() // asked for before this opened
+    window.addEventListener('reconnotes:watch-ai', on)
+    return () => window.removeEventListener('reconnotes:watch-ai', on)
+  }, [])
+  useEffect(() => {
+    if (!watch || !token || !projects) return
+    const p = watch.key ? projects.find((x) => x.keyId === watch.key) : undefined
+    if (!p) {
+      setWatch(null)
+      setNotice([`${watch.by} isn’t working from one of your workspace projects (it’s an AI app of its own), so there’s nothing here to watch. Its progress shows on the to-do.`])
+      return
+    }
+    // switch first; this runs again once the project's tabs are the current ones
+    if (current !== p.id) return setCurrent(p.id)
+    setWatch(null)
+    void api<AutomationList>('GET', '/api/automations').then(
+      (r) => {
+        const a = r.automations.find((x) => x.projectId === p.id && x.running)
+        if (a) return openWatched(a.session)
+        // claimed by Claude in one of its terminals, or by a run that just ended
+        setSide('auto')
+        if (phone) setView('auto')
+        setNotice([`No automation of ${p.name} is running now: ${watch.by} may be working in one of its terminal tabs, or just finished. Its runs are under Auto.`])
+      },
+      (e: Error) => setNotice([`❌ ${e.message}`]),
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watch, token, projects, current])
+
   const project = projects?.find((p) => p.id === current) ?? null
   const tabs = (current && tabsBy[current]) || []
   const active = (current && activeBy[current]) || null
@@ -135,6 +196,12 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
     if (current) setActiveBy((m) => ({ ...m, [current]: t.id }))
     if (t.kind === 'term' && current) lastTerm.current[current] = t.id
     if (phone) setView('tabs')
+  }
+  /** an automation's terminal (its tmux session): its tab, or a new one */
+  const openWatched = (session: string) => {
+    const open = tabs.find((t) => t.kind === 'term' && t.session === session)
+    if (open) activate(open.id)
+    else openTab({ id: uid(), kind: 'term', session, label: session })
   }
   const openTerm = (label?: string) => {
     const used = new Set(tabs.filter((t) => t.kind === 'term').map((t) => (t as { label: string }).label))
@@ -209,13 +276,12 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
   if (!check || !usable(check)) {
     if (hidden) return null
     return (
-      <div className="ws-overlay" role="dialog" aria-label="Workspace">
+      <div className={overlayClass} role="dialog" aria-label="Workspace">
+        {docked && <DockResizer />}
         <div className="ws-top">
           <span className="ws-title">Workspace</span>
           <span className="ws-grow" />
-          <button className="icon" onClick={onClose} aria-label="Close">
-            <X size={19} />
-          </button>
+          {topEnd}
         </div>
         <div className="ws-scroll">
           {checkError ? (
@@ -232,7 +298,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
       </div>
     )
   }
-  if (!token) return hidden ? null : <Unlock onClose={onClose} extras={<Setup compact check={check} onRecheck={() => void loadCheck()} onOpenGuide={openGuide} />} />
+  if (!token) return hidden ? null : <Unlock className={overlayClass} docked={docked} topEnd={topEnd} extras={<Setup compact check={check} onRecheck={() => void loadCheck()} onOpenGuide={openGuide} />} />
 
   const sideBody = (which: Side) =>
     !project ? null : which === 'files' ? (
@@ -242,11 +308,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
     ) : which === 'auto' ? (
       <AutomationsPanel
         project={project.id}
-        onWatch={(session) => {
-          const open = tabs.find((t) => t.kind === 'term' && t.session === session)
-          if (open) activate(open.id)
-          else openTab({ id: uid(), kind: 'term', session, label: session })
-        }}
+        onWatch={openWatched}
       />
     ) : (
       <NotesPanel project={project} onOpenNote={openNote} onSendToClaude={toClaude} />
@@ -261,7 +323,8 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
   const shownSide: Side = phone ? (view === 'tabs' ? side : view) : side
 
   return (
-    <div className={`ws-overlay${phone ? ' ws-phone' : ''}`} style={{ display: hidden ? 'none' : undefined }} role="dialog" aria-label="Workspace">
+    <div className={overlayClass} style={{ display: hidden ? 'none' : undefined }} role="dialog" aria-label="Workspace">
+      {docked && <DockResizer />}
       <div className="ws-top">
         <select className="ws-project" value={current ?? ''} onChange={(e) => (e.target.value === '__new' ? setNewOpen(true) : setCurrent(e.target.value))} aria-label="Project">
           {!projects?.length && <option value="">No projects yet</option>}
@@ -305,9 +368,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
         <button className="icon" onClick={() => void lock()} aria-label="Lock" title="Lock (asks for the password again)">
           <Lock size={17} />
         </button>
-        <button className="icon" onClick={onClose} aria-label="Close the workspace" title="Close (terminal sessions keep running on the server)">
-          <X size={19} />
-        </button>
+        {topEnd}
       </div>
       {notice && (
         <div className="ws-notice">
@@ -461,7 +522,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
 }
 
 /** The terminal's password, for the workspace (it works through the terminal on the server). */
-function Unlock({ onClose, extras }: { onClose: () => void; extras?: React.ReactNode }) {
+function Unlock({ className, docked, topEnd, extras }: { className: string; docked: boolean; topEnd: React.ReactNode; extras?: React.ReactNode }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -476,13 +537,12 @@ function Unlock({ onClose, extras }: { onClose: () => void; extras?: React.React
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   return (
-    <div className="ws-overlay" role="dialog" aria-label="Workspace">
+    <div className={className} role="dialog" aria-label="Workspace">
+      {docked && <DockResizer />}
       <div className="ws-top">
         <span className="ws-title">Workspace</span>
         <span className="ws-grow" />
-        <button className="icon" onClick={onClose} aria-label="Close">
-          <X size={19} />
-        </button>
+        {topEnd}
       </div>
       <form
         className="terminal-login"
@@ -595,5 +655,55 @@ function NewProject({
         </button>
       </div>
     </form>
+  )
+}
+
+/**
+ * Beside the notes: its width, dragged at its left edge (double-click: half the
+ * screen again), kept on this device. The notes keep at least 420px.
+ */
+const DOCK_KEY = 'reconnotes.workspaceDockWidth'
+function setDockWidth(w: number | null) {
+  if (w == null) document.documentElement.style.removeProperty('--ws-dock-w')
+  else document.documentElement.style.setProperty('--ws-dock-w', `${w}px`)
+}
+function DockResizer() {
+  useEffect(() => {
+    const w = safeLocalGet<{ v: number | null }>(DOCK_KEY, { v: null }).v
+    setDockWidth(typeof w === 'number' ? Math.min(w, window.innerWidth - 420) : null)
+  }, [])
+  const start = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const handle = e.currentTarget
+    handle.setPointerCapture(e.pointerId)
+    let w: number | null = null
+    document.body.classList.add('col-resizing')
+    const move = (ev: PointerEvent) => {
+      w = Math.round(Math.max(360, Math.min(window.innerWidth - 420, window.innerWidth - ev.clientX)))
+      setDockWidth(w)
+    }
+    const up = () => {
+      handle.removeEventListener('pointermove', move)
+      handle.removeEventListener('pointerup', up)
+      handle.removeEventListener('pointercancel', up)
+      document.body.classList.remove('col-resizing')
+      if (w != null) safeLocalSet(DOCK_KEY, { v: w })
+      // terminals fit themselves to the new size
+      window.dispatchEvent(new Event('resize'))
+    }
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', up)
+    handle.addEventListener('pointercancel', up)
+  }
+  return (
+    <div
+      className="ws-dock-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Drag to resize the workspace"
+      onPointerDown={start}
+      onDoubleClick={() => (setDockWidth(null), safeLocalSet(DOCK_KEY, { v: null }), window.dispatchEvent(new Event('resize')))}
+    />
   )
 }

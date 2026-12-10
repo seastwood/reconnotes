@@ -70,7 +70,7 @@ import {
   LockOpen,
   CircleCheck,
   RotateCcw,
-  Tag, Box } from 'lucide-react'
+  Tag, Box, Archive } from 'lucide-react'
 import { setNoteReadOnly, type ReadOnlyState } from '../lib/readOnly'
 import { getNotes, readNote, updateNote } from '@reconnotes/core'
 import { useUndoManager, useUndoState } from './undo'
@@ -78,7 +78,8 @@ import { checklistInfo, setChecklistKind, uncheckAll } from './checklistKind'
 import { HIGHLIGHTS, TEXT_COLORS, highlight, highlightColor, lastHighlight, setTextColor, textColor } from './colors'
 import { insertFiles } from './nodes'
 import { copyNoteMarkdown, exportNoteMarkdown } from '../lib/noteBundle'
-import { handAllToAi } from './aiTask'
+import { handAllToAi, startNow } from './aiTask'
+import { putAwayFinished } from '../lib/putAway'
 import { useYourAi } from '../lib/aiApps'
 import { checkForUpdates } from '../lib/webImport'
 import { RecordingError, setRecordingTarget, startRecording, stopRecording, useRecorderSaving, useRecording } from '../lib/recorder'
@@ -223,6 +224,17 @@ export function applyStyle(editor: Editor, key: StyleKey) {
     case 'quote':
       return c.toggleBlockquote().run()
   }
+}
+
+/** Has the note done or dropped AI to-dos to put away? */
+function hasFinishedAi(doc: PMNode): boolean {
+  let found = false
+  doc.descendants((n) => {
+    if (found) return false
+    if (n.type.name === 'taskItem' && (n.attrs.aiStatus === 'done' || n.attrs.aiStatus === 'dropped')) found = true
+    return !found
+  })
+  return found
 }
 
 export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, onTogglePanels, fullScreen, onFind, onLinkNote: linkNote, onHistory, onShareLink, onShareWith, onPrint, readOnly: ro }: Props) {
@@ -635,6 +647,9 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
       <button className="tb hide-sm" onClick={() => cameraRef.current?.click()} aria-label="Take photo" title="Take photo">
         <Camera size={20} />
       </button>
+      <button className="tb hide-sm" onClick={() => insertModel3d(editor)} aria-label="3D model" title="3D model (describe it and your AI designs it)">
+        <Box size={20} />
+      </button>
       <AudioRecorder editor={editor} noteId={noteId} onError={setError} />
       <button className="tb" onClick={() => fileRef.current?.click()} aria-label="Attach file" title="Attach file">
         <Paperclip size={20} />
@@ -830,10 +845,16 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
                 onClick={() => {
                   setMenu(null)
                   const n = handAllToAi(editor)
-                  showToast(n ? `${n} to-do${n === 1 ? ' is' : 's are'} ready for AI` : 'No open to-dos to hand to AI (checklists you tick through stay yours)')
+                  if (n) showActionToast(`${n} to-do${n === 1 ? ' is' : 's are'} ready for AI`, 'Start now', () => void startNow())
+                  else showToast('No open to-dos to hand to AI (checklists you tick through stay yours)')
                 }}
               >
                 <Bot size={16} /> Hand open to-dos to AI
+              </button>
+            )}
+            {!readOnly && hasFinishedAi(editor.state.doc) && (
+              <button onClick={() => (setMenu(null), void putAwayFinished(noteId))} title="Moves done and dropped AI to-dos to “Finished AI prompts” (a note per day); a line with links stays here">
+                <Archive size={16} /> Put away finished AI to-dos
               </button>
             )}
             {!readOnly && yourAi && (

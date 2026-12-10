@@ -7,6 +7,7 @@ import * as Y from 'yjs'
 import { createNote, getContent, noteDocName, type NoteData } from '@reconnotes/core'
 import { useWorkspace, workspaceDoc } from '../lib/workspace'
 import { sync } from '../lib/sync'
+import { FooterList } from '../components/FooterList'
 
 /**
  * Links between notes
@@ -234,14 +235,13 @@ export function LinkedFrom({ noteId, onOpen }: { noteId: string; onOpen: (id: st
   const from = ws.notes.filter((n) => !n.trashedAt && n.id !== noteId && n.links.includes(noteId))
   if (!from.length) return null
   return (
-    <aside className="linked-from">
-      <h4>Linked from</h4>
+    <FooterList id="linked-from" title="Linked from">
       {from.map((n) => (
         <button key={n.id} onClick={() => onOpen(n.id)}>
           <FileText size={14} /> <span>{(n.title || 'Untitled').replace(/\s+/g, ' ')}</span>
         </button>
       ))}
-    </aside>
+    </FooterList>
   )
 }
 

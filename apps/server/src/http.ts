@@ -333,6 +333,11 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     automations.remove(id)
     json(res, 200, { ok: true })
   })
+  // a to-do just marked Ready for AI: look now instead of at the next minute. No unlock: it starts only what would start by itself a moment later.
+  route('POST', '/api/automations/check', async (_req, res) => {
+    const started = await automations.tick()
+    json(res, 200, { started, running: automations.busyOnReady() })
+  })
   route('POST', `/api/automations/${ID}/run`, async (req, res, [id]) => {
     unlocked(req)
     automations.get(id)

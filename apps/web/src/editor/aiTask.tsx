@@ -5,10 +5,15 @@ import type { Editor } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { Bot, Cpu, RotateCcw, Send, X } from 'lucide-react'
-import { AI_ATTRS, YOUR_AI, newId, type AiStatus } from '@reconnotes/core'
+import { Archive, Bot, Cpu, Eye, Play, RotateCcw, Send, X } from 'lucide-react'
+import { AI_ATTRS, FINISHED_FOLDER, PUT_AWAY_MARK, YOUR_AI, newId, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
 import { useYourAi } from '../lib/aiApps'
+import { api } from '../lib/api'
+import { showToast } from '../lib/toast'
+import { watchAiWork } from '../lib/terminal'
+import { isSyncConfigured } from '../lib/settings'
+import { putAwayFinished } from '../lib/putAway'
 
 /**
  * To-dos for AI (see core/aiTasks.ts)
@@ -31,7 +36,7 @@ export const AiTaskItem = TaskItem.extend({
     return { ...this.parent?.(), ...extra }
   },
   addProseMirrorPlugins() {
-    return [...(this.parent?.() ?? []), pillPlugin()]
+    return [...(this.parent?.() ?? []), pillPlugin(), repliesPlugin(), putAwayLinePlugin()]
   },
 })
 
@@ -107,6 +112,126 @@ function pillPlugin() {
       apply: (tr, old) => (tr.docChanged ? pills(tr.doc) : old),
     },
     props: { decorations: (state) => pillKey.getState(state) },
+  })
+}
+
+/**
+ * The lines under an AI's to-do (its ✅ result, ❓ question, 🚫 reason, your 💬 answers) can run long: each shows two
+ * lines, and opens in full when you tap it or put the cursor in it (a read-only note: a tap opens and closes it).
+ */
+const REPLY = /^(✅|❓|💬|🚫)/
+const repliesKey = new PluginKey<{ opened: Set<string>; decos: DecorationSet }>('aiReplies')
+
+function replies(doc: PMNode, sel: { from: number; to: number }, opened: Set<string>): DecorationSet {
+  const decos: Decoration[] = []
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'taskItem') return true
+    const aiId = node.attrs.aiId as string | null
+    if (!aiId) return true
+    node.forEach((child, offset, i) => {
+      if (i === 0 || child.type.name !== 'paragraph' || !REPLY.test(child.textContent.trim())) return
+      const from = pos + 1 + offset
+      const to = from + child.nodeSize
+      const inside = sel.from < to && sel.to > from
+      const open = inside || opened.has(`${aiId}:${i}`)
+      decos.push(Decoration.node(from, to, { class: open ? 'ai-reply open' : 'ai-reply', 'data-ai-reply': `${aiId}:${i}` }))
+    })
+    return true
+  })
+  return DecorationSet.create(doc, decos)
+}
+
+function repliesPlugin() {
+  return new Plugin<{ opened: Set<string>; decos: DecorationSet }>({
+    key: repliesKey,
+    state: {
+      init: (_, state) => ({ opened: new Set(), decos: replies(state.doc, state.selection, new Set()) }),
+      apply: (tr, old, _, state) => {
+        const toggle = tr.getMeta(repliesKey) as string | undefined
+        if (!toggle && !tr.docChanged && !tr.selectionSet) return old
+        let opened = old.opened
+        if (toggle) {
+          opened = new Set(opened)
+          if (opened.has(toggle)) opened.delete(toggle)
+          else opened.add(toggle)
+        }
+        return { opened, decos: replies(state.doc, state.selection, opened) }
+      },
+    },
+    props: {
+      decorations: (state) => repliesKey.getState(state)?.decos,
+      // a read-only note has no cursor to open it: a tap does (links in it still work)
+      handleClick: (view, _pos, e) => {
+        if (view.editable || (e.target as HTMLElement).closest('a')) return false
+        const key = (e.target as HTMLElement).closest<HTMLElement>('[data-ai-reply]')?.dataset.aiReply
+        if (!key) return false
+        view.dispatch(view.state.tr.setMeta(repliesKey, key))
+        return true
+      },
+    },
+  })
+}
+
+/**
+ * The "📦 Put away: …" line left where finished AI to-dos were put away (lib/putAway.ts): an × at its end removes
+ * the line (the put-away notes stay in their folder).
+ */
+const putAwayKey = new PluginKey<DecorationSet>('aiPutAway')
+
+function putAwayLines(doc: PMNode): DecorationSet {
+  const decos: Decoration[] = []
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'paragraph') return true
+    if (!node.textContent.startsWith(PUT_AWAY_MARK)) return false
+    let links = false
+    node.forEach((c) => (links ||= c.type.name === 'noteLink'))
+    if (!links) return false
+    decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'ai-put-away' }))
+    decos.push(
+      Decoration.widget(
+        pos + node.nodeSize - 1,
+        (view) => {
+          const b = document.createElement('button')
+          b.type = 'button'
+          b.className = 'ai-put-away-remove'
+          b.contentEditable = 'false'
+          b.textContent = '×'
+          b.title = `Remove this line (the to-dos stay in “${FINISHED_FOLDER}”)`
+          b.setAttribute('aria-label', 'Remove this line')
+          b.addEventListener('mousedown', (e) => e.preventDefault())
+          b.addEventListener('click', (e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            if (!view.editable) return
+            // where the line is now (the note may have changed since it was drawn)
+            const at = view.posAtDOM(b, 0)
+            const $at = view.state.doc.resolve(at)
+            for (let d = $at.depth; d > 0; d--) {
+              const n = $at.node(d)
+              if (n.type.name === 'paragraph' && n.textContent.startsWith(PUT_AWAY_MARK)) {
+                view.dispatch(view.state.tr.delete($at.before(d), $at.after(d)))
+                return
+              }
+            }
+          })
+          return b
+        },
+        { side: 1, ignoreSelection: true, key: `putaway:${pos}` },
+      ),
+    )
+    return false
+  })
+  return DecorationSet.create(doc, decos)
+}
+
+function putAwayLinePlugin() {
+  return new Plugin<DecorationSet>({
+    key: putAwayKey,
+    state: {
+      init: (_, state) => putAwayLines(state.doc),
+      apply: (tr, old) => (tr.docChanged ? putAwayLines(tr.doc) : old),
+    },
+    props: { decorations: (state) => putAwayKey.getState(state) },
   })
 }
 
@@ -203,8 +328,20 @@ export function handAllToAi(editor: Editor, yourAi = false): number {
   return n
 }
 
+/** Start the automations waiting for Ready for AI to-dos now, instead of at their next look (once a minute). */
+export async function startNow() {
+  try {
+    const r = await api<{ started: string[]; running: string[] }>('POST', '/api/automations/check')
+    if (r.started.length) showToast(`Started: ${r.started.join(', ')}`)
+    else if (r.running.length) showToast(`Already running: ${r.running.join(', ')} – it picks this up when it gets to it, or on its next run`)
+    else showToast('No automation is waiting for it: make one in the Workspace (Auto), or let a connected AI app pick it up')
+  } catch (e) {
+    showToast(`Couldn’t start it: ${(e as Error).message}`)
+  }
+}
+
 /** The menu of a tapped pill. */
-export function AiPillMenu({ editor }: { editor: Editor }) {
+export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string }) {
   const [open, setOpen] = useState<{ aiId: string; rect: DOMRect } | null>(null)
   // answering a question: a dialog of its own (a menu closes when the keyboard scrolls the page)
   const [answering, setAnswering] = useState<{ aiId: string; question: string; by: string } | null>(null)
@@ -233,6 +370,13 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
   const status = a.aiStatus as AiStatus
   const close = () => setOpen(null)
   const editable = editor.isEditable
+  let finished = 0
+  editor.state.doc.descendants((n) => {
+    if (n.type.name !== 'taskItem' || !n.attrs.aiId) return true
+    if (n.attrs.aiStatus !== 'done' && n.attrs.aiStatus !== 'dropped') return true
+    finished++
+    return false // what's inside it goes with it
+  })
   const act = (patch: Record<string, unknown>) => {
     patchItem(editor, open.aiId, patch)
     close()
@@ -252,6 +396,16 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
             </button>
           </>
         )}
+        {status === 'working' && l.cls === 'working' && a.aiFor !== YOUR_AI && isSyncConfigured() && (
+          <button onClick={() => (close(), watchAiWork({ key: (a.aiKey as string | null) ?? null, by: by(a) }))}>
+            <Eye size={16} /> Watch it work
+          </button>
+        )}
+        {l.cls === 'ready' && a.aiFor !== YOUR_AI && (
+          <button onClick={() => (close(), void startNow())}>
+            <Play size={16} /> Start now
+          </button>
+        )}
         {editable && (status === 'done' || status === 'dropped' || l.cls === 'ready') && status !== 'ready' && (
           <button onClick={() => act(readyAgain(a))}>
             <RotateCcw size={16} /> Ready for AI again
@@ -265,6 +419,16 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
         {editable && yourAi && (status === 'ready' || l.cls === 'ready' || status === 'question' || status === 'dropped') && (
           <button onClick={() => act({ ...readyAgain(a), aiFor: a.aiFor === YOUR_AI ? null : YOUR_AI })}>
             {a.aiFor === YOUR_AI ? <Bot size={16} /> : <Cpu size={16} />} {a.aiFor === YOUR_AI ? 'Give it to AI apps instead' : 'Give it to your AI'}
+          </button>
+        )}
+        {editable && (status === 'done' || status === 'dropped') && (
+          <button onClick={() => (close(), void putAwayFinished(noteId, [open.aiId]))} title={`Moves it, with everything under it, to “${FINISHED_FOLDER}”; a link stays here`}>
+            <Archive size={16} /> Put it away
+          </button>
+        )}
+        {editable && (status === 'done' || status === 'dropped') && finished > 1 && (
+          <button onClick={() => (close(), void putAwayFinished(noteId))} title={`Moves every done or dropped AI to-do in this note to “${FINISHED_FOLDER}”`}>
+            <Archive size={16} /> Put away all {finished} finished
           </button>
         )}
         {editable && (
@@ -301,7 +465,7 @@ function AnswerDialog({ question, by, onClose, onSend }: { question: string; by:
       >
         <h2>{by} asks</h2>
         {question && <p className="ai-answer-q">{question}</p>}
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder="Your answer…" aria-label="Your answer" autoFocus />
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} wrap="soft" placeholder="Your answer…" aria-label="Your answer" autoFocus />
         <div className="row">
           <button type="submit" className="primary" disabled={!text.trim()}>
             <Send size={15} /> Send

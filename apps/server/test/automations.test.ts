@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Automations, claudeCommand, runScript, sessionLabel } from '../src/automations'
 
-function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = []) {
+function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = [], gate?: Promise<void>) {
   const settings = new Map<string, unknown>()
   const commands: string[] = []
   const alerts: string[] = []
@@ -14,7 +14,7 @@ function make(ready: string[][] = [], engines: { id: string; name: string; model
     store: { getSetting: (k: string) => settings.get(k) ?? null, setSetting: (k: string, v: unknown) => settings.set(k, v) } as never,
     sync: {} as never,
     keys: {} as never,
-    ssh: { exec: async (c: string) => (commands.push(c), { code: 0, stdout: 'Done: 1 to-do.', stderr: '' }) } as never,
+    ssh: { exec: async (c: string) => (commands.push(c), await gate, { code: 0, stdout: 'Done: 1 to-do.', stderr: '' }) } as never,
     projects: { get: (id: string) => ({ id, name: 'Site', dir: '/home/sam/projects/site' }) } as never,
     notifier: { alert: (n: { title: string }) => alerts.push(n.title) } as never,
     ready: () => true,
@@ -75,6 +75,21 @@ describe('automations', () => {
     await settle()
     expect(commands).toHaveLength(2)
     expect(a.runs()[0]).toMatchObject({ ok: true, why: '1 to-do marked Ready for AI', output: 'Done: 1 to-do.' })
+  })
+
+  it('says what it started, so “Start now” on a to-do can tell you', async () => {
+    let finish = () => {}
+    const { a, setReady } = make([], [], new Promise<void>((r) => (finish = r)))
+    a.create({ projectId: 'p1', onReady: true, name: 'Ready to-dos' })
+    expect(await a.tick()).toEqual([])
+    setReady(['n1:t1'])
+    expect(await a.tick()).toEqual(['Ready to-dos'])
+    // running: not started twice, and said to be busy
+    expect(await a.tick()).toEqual([])
+    expect(a.busyOnReady()).toEqual(['Ready to-dos'])
+    finish()
+    await settle()
+    expect(a.busyOnReady()).toEqual([])
   })
 
   it('runs on a timer, and not at all when switched off', async () => {

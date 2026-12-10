@@ -183,7 +183,7 @@ function Editor({
       </label>
       <label>
         What Claude does
-        <textarea rows={5} value={a.prompt ?? ''} onChange={(e) => set({ prompt: e.target.value })} />
+        <textarea rows={6} wrap="soft" value={a.prompt ?? ''} onChange={(e) => set({ prompt: e.target.value })} />
       </label>
       <fieldset>
         <legend>When</legend>

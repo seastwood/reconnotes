@@ -289,9 +289,10 @@ export class Automations {
     return out
   }
 
-  /** Every minute: start what's due. */
-  async tick(now = Date.now()) {
-    if (!this.ctx.ready()) return
+  /** Every minute (or now, when asked from a to-do's menu): start what's due. Returns the names of the automations started. */
+  async tick(now = Date.now()): Promise<string[]> {
+    const started: string[] = []
+    if (!this.ctx.ready()) return started
     for (const a of this.list()) {
       if (!a.enabled || this.running.has(a.id)) continue
       // its AI agent is gone or off: it waits (and its to-dos stay unseen) until one is chosen again
@@ -316,8 +317,17 @@ export class Automations {
       // busy: it waits for a later look (its to-dos aren't marked seen, so they still start it)
       if (why && this.running.size >= MAX_RUNNING) continue
       if (why && fresh.length) for (const t of fresh) this.seen.get(a.id)!.add(t)
-      if (why) void this.run(a.id, why).catch((e: Error) => log.warn(`automation “${a.name}”: ${e.message}`))
+      if (why) {
+        void this.run(a.id, why).catch((e: Error) => log.warn(`automation “${a.name}”: ${e.message}`))
+        started.push(a.name)
+      }
     }
+    return started
+  }
+
+  /** Names of the switched-on automations that start on Ready for AI and are running right now. */
+  busyOnReady(): string[] {
+    return this.list().filter((a) => a.enabled && a.onReady && a.running).map((a) => a.name)
   }
 
   /** Run it now (or because it's due). */

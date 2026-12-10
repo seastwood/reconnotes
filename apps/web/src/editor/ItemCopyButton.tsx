@@ -3,8 +3,8 @@ import { useEditorState, type Editor } from '@tiptap/react'
 import { Bot, Check, Copy } from 'lucide-react'
 import type * as Y from 'yjs'
 import { copyChecklistItem } from './checklistCopy'
-import { canHandToAi, handToAi } from './aiTask'
-import { showToast } from '../lib/toast'
+import { canHandToAi, handToAi, startNow } from './aiTask'
+import { showActionToast } from '../lib/toast'
 
 /**
  * A small Copy button next to the checklist item the cursor is in – a plain
@@ -128,7 +128,7 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => {
             handToAi(editor, shown.item)
-            showToast('Ready for AI: a connected AI app can pick it up (Settings › AI agents › AI apps)')
+            showActionToast('Ready for AI: an automation or a connected AI app picks it up within a minute', 'Start now', () => void startNow())
           }}
           aria-label="Ready for AI"
           title="Ready for AI – hand this to-do to an AI app"

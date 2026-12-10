@@ -20,7 +20,7 @@ import { InkToolbar } from '../drawing/InkToolbar'
 import { PencilPalette } from '../drawing/PencilPalette'
 import { inkUi } from '../drawing/toolState'
 import { AudioNode, FileNode, ImageNode, insertFiles } from './nodes'
-import { Model3dNode } from './model3d'
+import { Model3dNode, insertModel3d } from './model3d'
 import { VideoNode } from './video'
 import { UndoContext, createUndoManager } from './undo'
 import { EditorToolbar, STYLES, applyStyle } from './EditorToolbar'
@@ -271,6 +271,7 @@ export function NoteEditor({ noteId, doc, folderId, onOpenNote, onFollowLink = o
       { id: 'drawing', label: 'Add drawing', section: S, keywords: 'pen handwriting sketch ink', run: () => c().insertDrawing().run() },
       ...(scannerAvailable() ? [{ id: 'scan', label: 'Scan a document', section: S, keywords: 'camera paper pages', run: () => void scanIntoNote(editor, noteId) }] : []),
       { id: 'table', label: 'Insert table', section: S, keywords: 'grid rows columns', run: () => c().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
+      { id: 'model3d', label: 'Add 3D model', section: S, keywords: '3d print stl cad sculta object design', run: () => insertModel3d(editor) },
       { id: 'checklist', label: 'Checklist', section: S, keywords: 'todo task list', run: () => c().toggleTaskList().run() },
       { id: 'link', label: 'Link to another note', section: S, keywords: '[[ reference', run: () => openLinkPicker(null) },
       ...STYLES.map((st) => ({ id: `style-${st.key}`, label: `Style: ${st.label.replace(/^[^A-Za-z0-9]+/, '')}`, section: S, run: () => applyStyle(editor, st.key) })),
@@ -453,7 +454,7 @@ export function NoteEditor({ noteId, doc, folderId, onOpenNote, onFollowLink = o
             </div>
           </div>
           <ItemCopyButton editor={editor} doc={doc} />
-          <AiPillMenu editor={editor} />
+          <AiPillMenu editor={editor} noteId={noteId} />
           {tagChip && onOpenTag && (
             <button
               className="tag-chip-action"

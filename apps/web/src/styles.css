@@ -2495,6 +2495,32 @@ button.link {
 .linked-from button svg {
   flex: none;
 }
+/* the heading folds the list away; a long one shows its first few */
+.linked-from h4 .footer-list-toggle {
+  width: auto;
+  padding: 2px 0;
+  gap: 4px;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+.linked-from h4 .footer-list-toggle span {
+  flex: none;
+}
+.linked-from h4 .footer-list-toggle small {
+  margin-left: 4px;
+  font-weight: normal;
+  opacity: 0.8;
+}
+.linked-from.closed h4 {
+  margin-bottom: 0;
+}
+.linked-from .footer-list-more {
+  width: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
 /* a handwritten note's title can be a whole paragraph: one line of it */
 .linked-from button span {
   flex: 1;
@@ -7720,6 +7746,40 @@ button.ask-chat-title:disabled {
   overflow-x: auto;
 }
 
+/* the AI's lines under a to-do (✅ ❓ 💬 🚫): two lines until tapped or the cursor is in them (aiTask.tsx) */
+.ai-reply:not(.open) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+/* where finished AI to-dos were put away: a quiet line with links, and an × to remove it */
+.ai-put-away {
+  color: var(--muted);
+  font-size: 0.92em;
+}
+.ai-put-away-remove {
+  margin-left: 6px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+.ai-put-away-remove:hover {
+  background: var(--line);
+}
+.ProseMirror[contenteditable='false'] .ai-put-away-remove {
+  display: none;
+}
+
 /* to-dos handed to AI: a pill at the end of the item's line */
 .ai-pill {
   display: inline-flex;
@@ -8400,21 +8460,78 @@ button.ask-chat-title:disabled {
   display: flex;
   gap: 8px;
 }
+/* the way back into the workspace once it's been opened: bottom right, clear of the note's own pills */
 .ws-back-pill {
   position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
+  right: calc(16px + env(safe-area-inset-right));
   bottom: calc(16px + env(safe-area-inset-bottom));
   z-index: 180;
-  padding: 9px 16px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 3px 3px 4px;
   border-radius: 999px;
-  border: none;
   background: #16181d;
   color: #fff;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+.ws-back-pill button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: none;
+  background: none;
+  color: inherit;
   font: inherit;
   font-weight: 600;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+  padding: 7px 10px;
+  border-radius: 999px;
   cursor: pointer;
+}
+.ws-back-pill button.icon {
+  padding: 7px;
+  opacity: 0.65;
+}
+.ws-back-pill button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+/* phones: above the note's bottom bar and its "back" pill */
+.app.narrow .ws-back-pill,
+.ws-back-pill.above-link {
+  bottom: calc(72px + env(safe-area-inset-bottom));
+}
+.keyboard-open .ws-back-pill {
+  display: none;
+}
+
+/* big screens: the workspace beside the notes (the notes make room for it) */
+.app.ws-docked {
+  margin-right: var(--ws-dock-w, 50vw);
+}
+.ws-overlay.ws-docked {
+  /* part of the page now: the notes' dialogs open over it */
+  z-index: 95;
+  left: auto;
+  width: var(--ws-dock-w, 50vw);
+  border-left: 1px solid #000;
+  padding-left: 0;
+}
+.ws-docked .ws-side {
+  width: 240px;
+}
+.ws-dock-resizer {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 2;
+  touch-action: none;
+}
+.ws-dock-resizer:hover,
+body.col-resizing .ws-dock-resizer {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 /* phone: one pane at a time, chosen at the bottom */
@@ -8950,16 +9067,44 @@ button.ask-chat-title:disabled {
   overflow-wrap: anywhere;
 }
 .ai-answer textarea {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   box-sizing: border-box;
+  /* room to write a real answer, growing with what's typed (where the browser can) */
+  min-height: 9em;
+  max-height: 50vh;
+  field-sizing: content;
   font: inherit;
   font-size: 16px;
-  padding: 8px 10px;
+  line-height: 1.45;
+  padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--line);
-  background: var(--paper);
+  background: var(--bg);
   color: var(--text);
   resize: vertical;
+}
+/* long lines wrap at the box's edge (nothing scrolls sideways) */
+.ai-answer textarea,
+.ws-auto-edit textarea {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
+.ws-auto-edit textarea {
+  min-height: 8em;
+  max-height: 60vh;
+  field-sizing: content;
+  line-height: 1.45;
+}
+/* on a phone the answer dialog uses the whole width */
+@media (max-width: 600px) {
+  .dialog.ai-answer {
+    width: 100%;
+    padding: 8px 14px 14px;
+  }
 }
 .ai-answer .row {
   display: flex;

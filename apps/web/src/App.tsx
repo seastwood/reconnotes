@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, PanelLeft, X } from 'lucide-react'
+import { ArrowLeft, FolderCode, PanelLeft, X } from 'lucide-react'
 import { getNotes, readNote } from '@reconnotes/core'
 import { Sidebar, type View } from './components/Sidebar'
 import { NoteList } from './components/NoteList'
@@ -9,7 +9,7 @@ import { SETTINGS_TABS, type SettingsTab } from './components/settingsTabs'
 import type { MoveTarget } from './components/MoveDialog'
 import { NoteEditor } from './editor/Editor'
 import { useNoteDoc, useWorkspace, workspaceDoc } from './lib/workspace'
-import { settings, useSettings } from './lib/settings'
+import { isSyncConfigured, settings, useSettings } from './lib/settings'
 import { usePencilInteractions } from './drawing/PencilPalette'
 import { safeLocalGet, safeLocalSet, useStore } from './lib/store'
 import { ALL_NOTES, DOCK_MEDIA, askChat, browseChats, openAskChat, openChatRef, toggleAskChat } from './lib/askChat'
@@ -350,7 +350,33 @@ export function App() {
   }, [])
   // the workspace (projects: code, terminals and notes): open; hidden behind a note opened from it; or closed – still
   // there, so its terminal tabs stay connected and open again as they were
-  const [workspace, setWorkspace] = useState<'never' | 'open' | 'hidden' | 'closed'>('never')
+  const [workspace, setWorkspaceState] = useState<'never' | 'open' | 'hidden' | 'closed'>('never')
+  // once opened, a "Workspace" pill stays at the bottom so it's one tap away (until dismissed with its ×)
+  const [wsPillOff, setWsPillOff] = useState(false)
+  const setWorkspace = (w: 'open' | 'hidden' | 'closed') => {
+    setWorkspaceState(w)
+    if (w === 'open') setWsPillOff(false)
+  }
+  // big screens: the workspace can sit beside the notes instead of over them
+  const canDock = useMedia('(min-width: 1100px)')
+  const [dockPref, setDockPref] = useState(() => safeLocalGet<{ v: boolean }>('reconnotes.workspaceDocked', { v: false }).v)
+  const setDocked = (v: boolean) => (setDockPref(v), safeLocalSet('reconnotes.workspaceDocked', { v }))
+  const wsDocked = canDock && dockPref && workspace === 'open'
+  // Ctrl+` (like an editor's terminal): the workspace and back (caught first, so a terminal in it doesn't take it)
+  const workspaceRef = useRef(workspace)
+  workspaceRef.current = workspace
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.code !== 'Backquote' || !isSyncConfigured()) return
+      e.preventDefault()
+      e.stopPropagation()
+      setSettingsOpen(false)
+      setWorkspace(workspaceRef.current === 'open' ? 'closed' : 'open')
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   useEffect(() => {
     const open = () => (setSettingsOpen(false), setWorkspace('open'))
     window.addEventListener('reconnotes:workspace', open)
@@ -739,7 +765,7 @@ export function App() {
       { id: 'templates', label: 'Templates', section: G, run: () => a().showView({ kind: 'templates' }) },
       { id: 'trash', label: 'Recently Deleted', section: G, keywords: 'trash bin', run: () => a().showView({ kind: 'trash' }) },
       { id: 'tips', label: 'Show the tips again', section: 'App', keywords: 'help tour welcome how', run: () => setTourOpen(true) },
-      { id: 'workspace', label: 'Workspace: projects, code and terminals', section: 'App', keywords: 'project code files git terminal claude ide repository github', run: () => setWorkspace('open') },
+      { id: 'workspace', label: 'Workspace: projects, code and terminals', section: 'App', keywords: 'project code files git terminal claude ide repository github', shortcut: 'Ctrl+`', run: () => setWorkspace('open') },
       { id: 'terminal', label: 'Terminal on the server', section: 'App', keywords: 'shell ssh console command line claude bash', run: () => setTerminalOpen(true) },
       { id: 'settings', label: 'Settings', section: 'App', keywords: 'preferences server backups devices export import', run: () => setSettingsOpen(true) },
       ...SETTINGS_TABS.map((t) => ({ id: `settings-${t.id}`, label: `Settings › ${t.label}`, section: 'App', keywords: `preferences ${t.blurb}`, run: () => setSettingsOpen(t.id) })),
@@ -768,7 +794,7 @@ export function App() {
   }, [templatesKey, nav.view, openNoteMeta?.id, openNoteMeta?.pinned])
 
   return (
-    <div className={`app${narrow ? ' narrow' : ''}${wide ? ' wide' : ''}${!narrow && listExpanded && listVisible ? ' list-expanded' : ''}`} style={narrow ? undefined : columnWidths}>
+    <div className={`app${narrow ? ' narrow' : ''}${wide ? ' wide' : ''}${wsDocked ? ' ws-docked' : ''}${!narrow && listExpanded && listVisible ? ' list-expanded' : ''}`} style={narrow ? undefined : columnWidths}>
       <Panel
         show={sidebarVisible || peek === 'folders'}
         mode={narrow ? 'push' : overlay && !sidebarInline ? 'none' : 'side'}
@@ -888,13 +914,28 @@ export function App() {
       <Suspense fallback={null}>
         {workspace !== 'never' && (
           <Suspense fallback={null}>
-            <Workspace hidden={workspace !== 'open'} onClose={() => setWorkspace('closed')} onOpenNote={(id) => (setWorkspace('hidden'), openNote(id))} />
+            <Workspace
+              hidden={workspace !== 'open'}
+              docked={wsDocked}
+              onDock={canDock ? setDocked : undefined}
+              onClose={() => setWorkspace('closed')}
+              // beside the notes: the note opens next to it; over them: the workspace steps aside, a pill brings it back
+              onOpenNote={(id) => {
+                if (!wsDocked) setWorkspace('hidden')
+                openNote(id)
+              }}
+            />
           </Suspense>
         )}
-        {workspace === 'hidden' && (
-          <button className="ws-back-pill" onClick={() => setWorkspace('open')}>
-            ← Back to the workspace
-          </button>
+        {(workspace === 'hidden' || workspace === 'closed') && !wsPillOff && (
+          <div className={`ws-back-pill${backTo.length > 0 && nav.noteId && editorVisible ? ' above-link' : ''}`}>
+            <button className="ws-back-go" onClick={() => setWorkspace('open')} title="Open the workspace again (Ctrl+`)">
+              <FolderCode size={16} /> {workspace === 'hidden' ? 'Back to the workspace' : 'Workspace'}
+            </button>
+            <button className="icon" aria-label="Hide this button (the workspace is still in the folders list)" title="Hide" onClick={() => setWsPillOff(true)}>
+              <X size={14} />
+            </button>
+          </div>
         )}
         {terminalOpen && (
           <Suspense fallback={null}>

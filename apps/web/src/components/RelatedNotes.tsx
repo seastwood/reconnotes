@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Sparkles } from 'lucide-react'
 import { apiUrl, authHeaders, isSyncConfigured } from '../lib/settings'
 import { useFolderAccess } from '../lib/folderLock'
+import { FooterList } from './FooterList'
 
 interface Related {
   noteId: string
@@ -46,13 +47,12 @@ export function RelatedNotes({ noteId, onOpen }: { noteId: string; onOpen: (id: 
 
   if (!list.length) return null
   return (
-    <aside className="linked-from related-notes">
-      <h4>Related notes</h4>
+    <FooterList id="related" title="Related notes" className="related-notes">
       {list.map((n) => (
         <button key={n.noteId} onClick={() => onOpen(n.noteId)} title={n.passage}>
           <Sparkles size={14} /> <span>{(n.title || 'Untitled').replace(/\s+/g, ' ')}</span>
         </button>
       ))}
-    </aside>
+    </FooterList>
   )
 }
