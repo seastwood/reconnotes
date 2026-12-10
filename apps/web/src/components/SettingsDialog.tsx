@@ -11,6 +11,7 @@ import { OffsiteSection } from './OffsiteSection'
 import { ExportImportSection } from './ExportImportSection'
 import { DevicesSection } from './DevicesSection'
 import { AiAppsSection } from './AiAppsSection'
+import { ServerVersionSection } from './ServerVersionSection'
 import { NotificationsSection } from './NotificationsSection'
 import { CalendarDigestSection } from './CalendarDigestSection'
 import { notificationsSupported } from '../lib/notify'
@@ -110,6 +111,7 @@ export function SettingsDialog({ onClose, tab: initial }: { onClose: () => void;
         {tab === 'sync' && (
           <>
             <SyncServerSection />
+            {connected && <ServerVersionSection />}
             {connected && (
               <section>
                 <h3>Devices</h3>

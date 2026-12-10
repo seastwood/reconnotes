@@ -7824,3 +7824,15 @@ button.ask-chat-title:disabled {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* Settings › Sync › Server version: the update command */
+.server-update-command {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--line);
+  font-size: 13px;
+  user-select: all;
+  -webkit-user-select: all;
+}

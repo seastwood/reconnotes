@@ -20,7 +20,7 @@ An app whose key has **May work on tasks** ticked can also take those to-dos:
 
 - **claim_task**: takes a *Ready for AI* to-do. It shows *working* in the note at once, and no other app can take it. A claim lasts 30 minutes, and each update renews it. The app gets the to-do, the headings it sits under, the notes it links to, and your context notes for its folder.
 - **update_task**: a progress line under the to-do.
-- **complete_task**: ticks the to-do and writes a short summary under it. A longer result goes in its own note, *Result: …*, linked from the to-do. Result notes are kept in an **AI results** folder inside the to-do's folder (made the first time), so they don't crowd your notes.
+- **complete_task**: ticks the to-do and writes a short summary under it. A longer result goes in its own note, *Result: …*, linked from the to-do. Result notes are kept in an **AI results** folder inside the to-do's folder, so they don't crowd your notes. It's made with the folder's first result, and the result notes written there before move into it then.
 - **drop_task**: gives the to-do up and says why.
 - **ask_user**: writes a question under the to-do and waits for your answer.
 
@@ -28,6 +28,7 @@ An app whose key has **May add to notes and make new ones** ticked (off unless y
 
 - **create_note**: a new note from Markdown, in a folder it may see, marked *Written by* the app.
 - **append_to_note**: adds to the end of a note, or to the end of one of its sections (under a heading). Nothing already there changes.
+- **move_note**: moves a note to another folder it may see.
 
 Your devices get a notification when a task is done, dropped or has a question. Before an app writes in a note, Reconnotes saves a version, so *Versions* can always take it back. An app can't change or delete your text, delete notes, write in a read-only folder, or touch anything it wasn't given. A key with neither *May work on tasks* nor *May add to notes* is read only.
 

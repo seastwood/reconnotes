@@ -48,6 +48,7 @@ const TOOL_WORDS: Record<string, string> = {
   recent_changes: 'looked at what changed',
   create_note: 'made a note',
   append_to_note: 'added to a note',
+  move_note: 'moved a note',
   list_tasks: 'looked at tasks',
   claim_task: 'took a task',
   update_task: 'reported progress',
@@ -279,7 +280,7 @@ export function AiAppsSection() {
           </label>
           <label className="check ai-app-tasks">
             <input type="checkbox" checked={editing.write} onChange={(e) => setEditing({ ...editing, write: e.target.checked })} />
-            It may add to notes and make new ones in these folders, when you ask it to keep something (a version is saved first, so you can undo it)
+            It may add to notes, make new ones and move notes between these folders, when you ask it to (a version is saved before it changes a note, so you can undo it)
           </label>
           <div className="ai-app-sub">Tip: tag a note #ai-context to tell AI apps what to know first – where a project's code lives, how you like things done. It applies to its folder and the folders inside it.</div>
           {info?.available && (

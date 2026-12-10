@@ -37,6 +37,7 @@ import type { Caller, Devices } from './devices'
 import { Shares, type PersonRow, type ShareRow } from './shares'
 import { serveShare } from './shareServer'
 import { AgentKeys, KEY_PERMISSIONS } from './agentKeys'
+import { BUILD, UpdateCheck } from './updates'
 import { serveMcp } from './mcp'
 import type { YourAi } from './yourAi'
 import { importNotes, unpack } from './importNotes'
@@ -118,6 +119,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const shares = new Shares(store)
   const tasks = new Tasks(store, sync)
   const agentKeys = new AgentKeys(store)
+  const updates = new UpdateCheck(config.updateCheck)
   /** the address people reach this server at (for links in the calendar feed) */
   const origin = (req: http.IncomingMessage) => `${(req.headers['x-forwarded-proto'] as string | undefined) ?? 'http'}://${req.headers['x-forwarded-host'] ?? req.headers.host ?? 'localhost'}`
   const routes: [string, RegExp, Handler][] = []
@@ -136,6 +138,8 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     }),
   )
 
+  // which version this server runs, and how far behind GitHub it is
+  route('GET', '/api/server/update', async (_req, res, _p, url) => json(res, 200, await updates.status(url.searchParams.has('refresh'))))
   route('GET', '/api/auth/check', (req, res) => json(res, 200, { ok: true, caller: callers.get(req) }))
 
   // --- Devices (a key per device, switched off on its own when lost) ------
@@ -1270,7 +1274,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
         return res.end(req.method === 'HEAD' ? undefined : tasks.ics(noteFilter(sync), origin(req)))
       }
       // AI apps (MCP), with keys of their own
-      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: VERSION, notifier, yourAi }, req, res, url))) return
+      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: BUILD.commit ? `${VERSION}+${BUILD.commit.slice(0, 7)}` : VERSION, notifier, yourAi, updates }, req, res, url))) return
       if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url)
       for (const [method, re, handler] of routes) {
         const m = re.exec(url.pathname)

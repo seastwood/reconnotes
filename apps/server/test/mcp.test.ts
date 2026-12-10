@@ -440,3 +440,49 @@ describe('result notes', () => {
     expect(listFolders(app.sync.getDoc(WORKSPACE_DOC)!).filter((f) => f.parentId === F.home && f.name === 'AI results')).toHaveLength(1)
   })
 })
+
+describe('moving notes, and tidying results into their folder', () => {
+  it('a key allowed to write moves notes between the folders it sees', async () => {
+    const writer = (await api('POST', '/api/agent-keys', { name: 'Mover', folders: [F.work], write: true })).body.token
+    await addNote('notemcpmove00001', F.work, 'Move me')
+    expect(text(await tool(writer, 'move_note', { note: 'Move me', folder: 'Website' }))).toContain('Moved “Move me” to “Work / Website”')
+    expect(app.sync.noteMeta().get('notemcpmove00001')!.folderId).toBe(F.site)
+    expect((await tool(writer, 'move_note', { note: 'Move me', folder: 'Home' })).isError).toBe(true)
+    const reader = (await api('POST', '/api/agent-keys', { name: 'Reader', folders: [F.work] })).body.token
+    expect((await rpc(reader, 'tools/call', { name: 'move_note', arguments: { note: 'Move me', folder: 'Work' } })).body.error).toBeTruthy()
+  })
+
+  it('the first result in a folder takes the results written before beside it', async () => {
+    const tidyFolder = 'foldermcptidy001'
+    await app.sync.change(WORKSPACE_DOC, (ws) => void createFolder(ws, { id: tidyFolder, name: 'Tidy', parentId: F.work }))
+    // an old result, beside its to-do (as before "AI results" folders), and a note that only looks like one
+    await addNote('notemcpoldres001', tidyFolder, 'Result: Old job')
+    await addNote('notemcpnotres001', tidyFolder, 'Result: not linked from a to-do')
+    const item = (id: string, status: string, linkTo?: string) => {
+      const t = new Y.XmlElement('taskItem')
+      t.setAttribute('checked', (status === 'done') as unknown as string)
+      t.setAttribute('aiId', id)
+      t.setAttribute('aiStatus', status)
+      const p = new Y.XmlElement('paragraph')
+      p.insert(0, [new Y.XmlText(id)])
+      if (linkTo) {
+        const l = new Y.XmlElement('noteLink')
+        l.setAttribute('noteId', linkTo)
+        p.push([l])
+      }
+      t.insert(0, [p])
+      return t
+    }
+    const list = new Y.XmlElement('taskList')
+    list.insert(0, [item('aitaskold00001', 'done', 'notemcpoldres001'), item('aitasknew00001', 'ready')])
+    await addNote('notemcptidylist1', tidyFolder, 'Tidy list', [list])
+    const worker = (await api('POST', '/api/agent-keys', { name: 'Tidier', folders: [F.work], tasks: true })).body.token
+    await tool(worker, 'claim_task', { task: 'notemcptidylist1:aitasknew00001' })
+    await tool(worker, 'complete_task', { task: 'notemcptidylist1:aitasknew00001', summary: 'Done.', details: 'All of it.' })
+    const results = listFolders(app.sync.getDoc(WORKSPACE_DOC)!).find((f) => f.parentId === tidyFolder && f.name === 'AI results')!
+    const meta = app.sync.noteMeta()
+    expect(meta.get('notemcpoldres001')!.folderId).toBe(results.id)
+    expect(meta.get('notemcpnotres001')!.folderId).toBe(tidyFolder)
+    expect([...meta.values()].find((n) => n.title.startsWith('Result: aitasknew00001'))!.folderId).toBe(results.id)
+  })
+})

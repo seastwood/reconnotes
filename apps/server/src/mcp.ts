@@ -7,6 +7,7 @@ import {
   YOUR_AI,
   YOUR_AI_NAME,
   createNote,
+  moveNote,
   effectiveFolderId,
   findAiTasks,
   folderRules,
@@ -35,6 +36,7 @@ import { fitForAi } from './images'
 import { TaskError, changeTask, refreshMeta, writeOutcome } from './aiTaskWrite'
 import { markdownToNodes } from './importNotes'
 import { snapshotNow } from './versions'
+import { updateLine, type UpdateCheck } from './updates'
 import { CONTEXT_TAG, allContext, contextFor, contextMarkdown, headingTrail, linkedNotes } from './mcpContext'
 import type { YourAi } from './yourAi'
 import { log } from './log'
@@ -75,6 +77,8 @@ interface Ctx {
   notifier?: Notifier
   /** the AI on the user's own server, when it has one */
   yourAi?: YourAi
+  /** which version the server runs, and whether it's behind GitHub */
+  updates?: UpdateCheck
 }
 
 /** how long a claim holds without word from the agent */
@@ -445,6 +449,21 @@ const WRITE_TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
+  {
+    name: 'move_note',
+    title: 'Move a note',
+    description: 'Move a note to another folder this app may see (for example a result note into its folder’s “AI results” folder). The note itself is unchanged.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', description: 'The note’s id or title.' },
+        folder: { type: 'string', description: 'The folder to move it to: id, name or path.' },
+      },
+      required: ['note', 'folder'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ]
 
 /** The tools for the user's AI this app may use (each needs the user's leave, and an AI it may run on). */
@@ -714,6 +733,16 @@ async function callWriteTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, 
     await refreshMeta(ctx, id, true)
     return [{ type: 'text', text: `Made “${title}” (id: ${id}) in ${folderId ? `“${v.folders.get(folderId)?.path}”` : 'Notes (no folder)'}.` }]
   }
+  if (name === 'move_note') {
+    const n = findNote(v, args.note)
+    const to = findFolder(v, args.folder)
+    if (!to) throw new ToolError('Say which folder to move it to.')
+    if (noteReadOnly(n, v.rules).readOnly) throw new ToolError(`“${n.title || 'Untitled'}” is read only.`)
+    if (v.rules.get(to)?.readOnlyBy) throw new ToolError(`The folder “${v.folders.get(to)?.path}” is read only.`)
+    if (effectiveFolderId(n, v.liveFolders) === to) return [{ type: 'text', text: `“${n.title || 'Untitled'}” is already in “${v.folders.get(to)?.path}”.` }]
+    await ctx.sync.change(WORKSPACE_DOC, (ws) => moveNote(ws, n.id, to))
+    return [{ type: 'text', text: `Moved “${n.title || 'Untitled'}” to “${v.folders.get(to)?.path}”.` }]
+  }
   // append_to_note
   if (!md) throw new ToolError('Give the Markdown to add.')
   const n = findNote(v, args.note)
@@ -919,6 +948,9 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
 async function instructions(ctx: Ctx, key: AgentKeyRow): Promise<string> {
   const home = (await homeAiTools(ctx, key)).map((t) => t.name).filter((n) => n !== 'home_ai_result')
   const context = allContext(ctx.sync, viewFor(ctx.sync, key))
+  // the server's version: asked of GitHub at most hourly, and never holding up the connection long
+  const update = ctx.updates ? await Promise.race([ctx.updates.status().catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 1500))]) : null
+  const version = updateLine(update ?? ctx.updates?.cached() ?? null)
   return (
     'Reconnotes is the user’s notes app. Use these tools to find and read their notes: list_folders to see what is shared, list_notes and search_notes to find notes, read_note for a whole note with its pictures, recent_changes for what changed since you last looked. ' +
     'The user hands to-do items to AI by marking them “Ready for AI”; list_tasks shows them. ' +
@@ -926,14 +958,15 @@ async function instructions(ctx: Ctx, key: AgentKeyRow): Promise<string> {
       ? 'To work on one: claim_task (it gives the item, where it sits in its note and the user’s context for its folder), do the work, then complete_task (or drop_task, or ask_user when you need the user). Claim only what you will work on now; report progress with update_task on long tasks. '
       : 'This app can’t claim or finish tasks. ') +
     (key.write
-      ? 'You may add to notes (append_to_note) and make notes (create_note) when the user asks you to keep something; each change can be undone from the note’s history. '
+      ? 'You may add to notes (append_to_note), make notes (create_note) and move notes between folders (move_note) when the user asks you to; each change to a note can be undone from its history. '
       : 'Notes themselves are read only. ') +
     (home.length
       ? `The user also runs their own AI on the server (${home.join(', ')}): it costs none of your tokens, so give it lookups across many notes, routine text jobs and simple tasks, and check what matters. It is limited to ${ctx.yourAi!.appsSettings().perHour} requests an hour.`
       : '') +
     (context.length
       ? `\n\nWhat the user wants you to know (their notes tagged #${CONTEXT_TAG}; one in a folder applies to work in that folder; get_context gives them again):\n\n${contextMarkdown(context)}`
-      : `\n\nThe user can tag a note #${CONTEXT_TAG} to tell you what to know before working in its folder; get_context reads them.`)
+      : `\n\nThe user can tag a note #${CONTEXT_TAG} to tell you what to know before working in its folder; get_context reads them.`) +
+    (version ? `\n\n${version}` : '')
   ).trim()
 }
 

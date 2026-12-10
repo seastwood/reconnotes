@@ -1,5 +1,5 @@
 import * as Y from 'yjs'
-import { WORKSPACE_DOC, createFolder, createNote, extractNote, listFolders, findAiTasks, getContent, noteDocName, setAiAttrs, updateNote, type AiStatus, type AiTask, type NoteData } from '@reconnotes/core'
+import { WORKSPACE_DOC, createFolder, createNote, extractNote, listFolders, moveNote, findAiTasks, getContent, noteDocName, setAiAttrs, updateNote, type AiStatus, type AiTask, type NoteData } from '@reconnotes/core'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
 import type { Notifier } from './notify'
@@ -63,6 +63,29 @@ export function resultsFolder(ws: Y.Doc, folderId: string | null): string | null
   return found ? found.id : createFolder(ws, { name: RESULTS_FOLDER, parentId: folderId })
 }
 
+/**
+ * Result notes written before a folder had its "AI results" folder: into it.
+ * They're the "Result: …" notes the folder's AI to-dos link to, still beside them.
+ */
+export async function tidyResults(ctx: Pick<Ctx, 'sync'>, folderId: string | null, resultsId: string): Promise<number> {
+  const meta = ctx.sync.noteMeta()
+  const here = (n: NoteData | undefined): n is NoteData => Boolean(n && !n.trashedAt && (n.folderId ?? null) === folderId)
+  const move = new Set<string>()
+  const links = (el: Y.XmlElement, out: string[] = []) => {
+    if (el.nodeName === 'noteLink' && el.getAttribute('noteId')) out.push(el.getAttribute('noteId') as string)
+    for (const c of el.toArray()) if (c instanceof Y.XmlElement) links(c, out)
+    return out
+  }
+  for (const n of meta.values()) {
+    if (!here(n)) continue
+    const doc = ctx.sync.getDoc(noteDocName(n.id))
+    if (!doc) continue
+    for (const t of findAiTasks(doc)) for (const id of links(t.el)) if (here(meta.get(id)) && meta.get(id)!.title.startsWith('Result: ')) move.add(id)
+  }
+  if (move.size) await ctx.sync.change(WORKSPACE_DOC, (ws) => move.forEach((id) => moveNote(ws, id, resultsId)))
+  return move.size
+}
+
 /** A note's title, preview and tags in the list, after the server wrote in it (`edited`: and its time of last edit). */
 export async function refreshMeta(ctx: Pick<Ctx, 'sync'>, noteId: string, edited = false) {
   const d = ctx.sync.getDoc(noteDocName(noteId))
@@ -107,7 +130,16 @@ export async function writeOutcome(
   if (details) {
     const title = `Result: ${item}`.slice(0, 120)
     let id = ''
-    await ctx.sync.change(WORKSPACE_DOC, (ws) => void (id = createNote(ws, { title, folderId: resultsFolder(ws, note.folderId) })))
+    let results: string | null = null
+    let made = false
+    await ctx.sync.change(WORKSPACE_DOC, (ws) => {
+      const before = listFolders(ws).length
+      results = resultsFolder(ws, note.folderId)
+      made = listFolders(ws).length > before
+      id = createNote(ws, { title, folderId: results })
+    })
+    // the folder's first: the results written before it go in with it
+    if (made && results) await tidyResults(ctx, note.folderId ?? null, results)
     await ctx.sync.change(noteDocName(id), (doc) => {
       const head = markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })
       const body = markdownToNodes(`${details.slice(0, 200_000)}\n\n*Written by ${o.by} for* [[${note.title || 'Untitled'}]]`, {

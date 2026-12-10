@@ -48,6 +48,8 @@ export interface Config {
   backupDir: string
   backupIntervalHours: number
   backupKeep: number
+  /** compare this server's version with GitHub when asked (Settings, AI apps) */
+  updateCheck: boolean
   maxUploadBytes: number
 }
 
@@ -98,6 +100,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     backupDir: path.resolve(env.RECON_BACKUP_DIR ?? path.join(dataDir, 'backups')),
     backupIntervalHours: Number(env.RECON_BACKUP_INTERVAL_HOURS ?? 24),
     backupKeep: Number(env.RECON_BACKUP_KEEP ?? 14),
+    updateCheck: bool(env.RECON_UPDATE_CHECK, true),
     maxUploadBytes: Number(env.RECON_MAX_UPLOAD_MB ?? 200) * 1024 * 1024,
   }
 }

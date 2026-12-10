@@ -40,9 +40,18 @@ docker compose up -d
 ## Updating
 
 ```bash
-cd /opt/reconnotes && sudo git pull && sudo npm ci && sudo npm run build
-sudo systemctl restart reconnotes
+sudo reconnotes-update
 ```
+
+It gets the newest code of `main`, shows what's new, builds it, restarts the service and checks that it came back (with the log if it didn't). A server still on an old branch is moved to `main`. *Settings › Sync › Server version* shows which version the server runs and whether it's behind.
+
+The first time, the command doesn't exist yet. Run the script once and it sets the command up:
+
+```bash
+cd /opt/reconnotes && sudo git pull && sudo bash scripts/update.sh
+```
+
+The version check asks GitHub only when you open that setting (or an AI app connects), at most once an hour. `RECON_UPDATE_CHECK=false` switches it off.
 
 Your notes live in `/var/lib/reconnotes` (Docker: the `reconnotes-data` volume) and are untouched by updates.
 
