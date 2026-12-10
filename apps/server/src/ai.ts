@@ -693,7 +693,10 @@ ${partNotes.join('\n\n')}
         (knownOcrPrompt(agent.model) && !agent.prompt.trim()
           ? knownOcrPrompt(agent.model)!
           : opts.line
-            ? agent.prompt.trim() || LINE_PROMPT
+            ? // one line, whatever the agent's own prompt (usually written for a whole page) asks
+              agent.prompt.trim()
+              ? `${LINE_PROMPT}\n\nFollow these instructions too, where they apply to a single line – still only the line's words, as plain text:\n${agent.prompt.trim()}`
+              : LINE_PROMPT
             : this.withVocab(agent.prompt.trim() || (opts.photo ? PHOTO_PROMPT : HANDWRITING_PROMPT)) + standing(opts.photo ? 'pictures' : 'handwriting')) +
           (extra ? `\n\nAdditional instructions from the user: ${extra}` : ''),
         opts.photo ? SHORT_PHOTO_PROMPT : SHORT_HANDWRITING_PROMPT,
@@ -774,12 +777,11 @@ ${partNotes.join('\n\n')}
   private async readLines(backend: Backend, agent: AgentConfig, lines: PictureLine[]): Promise<string | null> {
     const texts: string[] = []
     for (const line of lines) {
-      const key = `v2|${agent.id}|${agent.model}|${agent.prompt}|${createHash('sha1').update(line.png).digest('hex')}`
+      const key = `v3|${agent.id}|${agent.model}|${agent.prompt}|${createHash('sha1').update(line.png).digest('hex')}`
       let text = this.lineCache.get(key)
       if (text === undefined) {
         text = await this.transcribeWith(backend, agent, line.png, { line: true })
-        this.lineCache.set(key, text)
-        if (this.lineCache.size > 5000) this.lineCache.delete(this.lineCache.keys().next().value!)
+        this.keepLine(key, text)
       }
       texts.push(text)
     }
@@ -792,6 +794,13 @@ ${partNotes.join('\n\n')}
 
   /** Recent line results, so unchanged lines aren't re-read every time a drawing changes. */
   private lineCache = new Map<string, string>()
+
+  /** Kept only when something was read: an empty reply (a model still loading, say) is asked again next time. */
+  private keepLine(key: string, text: string) {
+    if (!text.trim()) return
+    this.lineCache.set(key, text)
+    if (this.lineCache.size > 5000) this.lineCache.delete(this.lineCache.keys().next().value!)
+  }
 
   /**
    * Handwritten drawing → Markdown. Agents set to read "line by line" get
@@ -810,13 +819,12 @@ ${partNotes.join('\n\n')}
       if (readingMode(agent) === 'page' || lines.length < 2) return this.transcribeWith(backend, agent, page, opts)
       const texts: string[] = []
       for (const line of lines) {
-        const key = `v2|${agent.id}|${agent.model}|${agent.prompt}|${line.strokes.map((s) => s.id).join(',')}`
+        const key = `v3|${agent.id}|${agent.model}|${agent.prompt}|${line.strokes.map((s) => s.id).join(',')}`
         let text = this.lineCache.get(key)
         if (text === undefined) {
           const png = renderDrawingPng(line.strokes)
           text = png ? await this.transcribeWith(backend, agent, png, { line: true }) : ''
-          this.lineCache.set(key, text)
-          if (this.lineCache.size > 5000) this.lineCache.delete(this.lineCache.keys().next().value!)
+          this.keepLine(key, text)
         }
         texts.push(text)
       }

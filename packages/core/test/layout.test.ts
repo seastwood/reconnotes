@@ -88,6 +88,55 @@ describe('handwriting layout', () => {
   })
 })
 
+describe('mistakes it no longer makes', () => {
+  const line = (x: number, y: number, w: number, h = 4): Stroke => ({ id: `u${n++}`, tool: 'pen', color: '#000', size: 3, pts: [x, y, 0.5, x + w / 2, y + h / 2, 0.5, x + w, y + h, 0.5] })
+  const box = (x: number, y: number, w: number, h: number): Stroke => ({ id: `b${n++}`, tool: 'pen', color: '#000', size: 3, pts: [x, y, 0.5, x + w, y, 0.5, x + w, y + h, 0.5, x, y + h, 0.5, x, y, 0.5] })
+
+  it('doesn’t take the dot of an "i" starting a line for a bullet', () => {
+    // "ideas": the dot just left of and above the stem
+    const iDot: Stroke = { id: `i${n++}`, tool: 'pen', color: '#000', size: 3, pts: [96, 50, 0.5, 99, 52, 0.5] }
+    const lines = segmentLines([iDot, ...word(100, 80, 5), ...word(70, 200, 6)])
+    expect(lines[0].bullet).toBe(false)
+    expect(lines[0].strokes.map((s) => s.id)).toContain(iDot.id)
+  })
+
+  it('still finds a real dot bullet', () => {
+    expect(segmentLines([dot(100, 80), ...word(140, 80, 5), ...word(70, 200, 6)])[0].bullet).toBe(true)
+  })
+
+  it('leaves underlines, boxes and sketches out of the lines of text', () => {
+    const lines = segmentLines([...word(70, 60, 8), line(60, 125, 400), ...word(70, 200, 6), box(600, 150, 300, 260)])
+    expect(lines).toHaveLength(2)
+    expect(lines.every((l) => l.strokes.every((s) => s.id.startsWith('s')))).toBe(true)
+  })
+
+  it('keeps text that only starts like a bullet', () => {
+    const plain = [{ bullet: false, level: 0 }]
+    expect(linesToMarkdown(plain, ['**Agenda**'])).toBe('**Agenda**')
+    expect(linesToMarkdown(plain, ['...and then'])).toBe('...and then')
+    expect(linesToMarkdown(plain, ['-5°C overnight'])).toBe('-5°C overnight')
+    expect(linesToMarkdown(plain, ['- milk'])).toBe('- milk')
+    expect(linesToMarkdown(plain, ['• eggs'])).toBe('- eggs')
+    expect(linesToMarkdown(plain, ['-bread'])).toBe('- bread')
+  })
+
+  it('joins a list item that runs onto the next line instead of making a sub-item', () => {
+    // - Standardized task boards for all
+    //   teams in Q4
+    const strokes = [dash(70, 60), ...word(120, 60, 14), ...word(120, 150, 6), dash(70, 260), ...word(120, 260, 5)]
+    const lines = segmentLines(strokes)
+    expect(lines.map((l) => [l.bullet, !!l.wraps])).toEqual([
+      [true, false],
+      [false, true],
+      [true, false],
+    ])
+    expect(linesToMarkdown(lines, ['Standardized task boards for all', 'teams in Q4', 'Next'])).toBe('- Standardized task boards for all teams in Q4\n- Next')
+    // a short item, and the line under it a thing of its own: a sub-item, as before
+    const short = segmentLines([dash(70, 60), ...word(120, 60, 4), ...word(160, 150, 4), ...word(70, 240, 14)])
+    expect(linesToMarkdown(short, ['Fruit', 'Apples', 'Something else written across'])).toBe('- Fruit\n  - Apples\n\nSomething else written across')
+  })
+})
+
 describe('lines that are only a bullet mark', () => {
   it('skips them instead of producing an empty list item', () => {
     const lines = [

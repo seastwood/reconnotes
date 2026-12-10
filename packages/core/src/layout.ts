@@ -23,6 +23,10 @@ export interface InkLine {
   /** outline depth, 0 = leftmost */
   level: number
   bounds: Rect
+  /** a plain line starting where the list item above's words start: maybe that item running on (see linesToMarkdown) */
+  wraps?: boolean
+  /** the line runs (nearly) to the right edge of the writing, as a line that wraps does */
+  full?: boolean
 }
 
 interface Item {
@@ -45,6 +49,8 @@ export interface BoxLine {
   bullet: boolean
   level: number
   bounds: Rect
+  wraps?: boolean
+  full?: boolean
 }
 
 function inkBounds(s: Stroke): Rect {
@@ -80,8 +86,24 @@ function letterHeight(items: Item[]): number {
   return median(hs.filter((h) => h >= m * 0.5)) || m || 30
 }
 
-export function segmentLines(strokes: Stroke[]): InkLine[] {
+/**
+ * Ink that isn't writing: an underline or rule (flat and long), a box, an arrow or a sketch (much
+ * taller than a letter). Left out of text lines: read as a line it's junk ("____"), and drawn into
+ * a line's picture it hides the words.
+ */
+export function shapeStrokes(strokes: Stroke[]): Set<string> {
   const usable = strokes.filter((s) => s.tool !== 'highlighter' && s.pts.length >= 3)
+  const boxes = usable.map((s) => ({ id: s.id, b: inkBounds(s) }))
+  const out = new Set<string>()
+  if (boxes.length < 2) return out
+  const h = letterHeight(boxes.map(({ id, b }) => ({ id, b, cy: b.y + b.h / 2 })))
+  for (const { id, b } of boxes) if (b.h > 2.5 * h || (b.h < 0.3 * h && b.w > 3.5 * h)) out.add(id)
+  return out
+}
+
+export function segmentLines(strokes: Stroke[]): InkLine[] {
+  const shapes = shapeStrokes(strokes)
+  const usable = strokes.filter((s) => s.tool !== 'highlighter' && s.pts.length >= 3 && !shapes.has(s.id))
   const byId = new Map(usable.map((s) => [s.id, s]))
   return segmentBoxes(usable.map((s) => ({ id: s.id, box: inkBounds(s) }))).map((l) => ({
     strokes: l.ids.map((id) => byId.get(id)!),
@@ -89,6 +111,8 @@ export function segmentLines(strokes: Stroke[]): InkLine[] {
     bullet: l.bullet,
     level: l.level,
     bounds: l.bounds,
+    wraps: l.wraps,
+    full: l.full,
   }))
 }
 
@@ -198,7 +222,10 @@ export function segmentBoxes(boxes: InkBox[]): BoxLine[] {
         // • . – small, narrow, and followed by a clear space (unlike a letter such as "a" or "o")
         const dot = Math.max(f.b.w, f.b.h) < 0.7 * h && Math.min(f.b.w, f.b.h) < 0.45 * h && ratio > 0.25 && ratio < 4 && gap >= 0.4 * h
         const separate = next.b.x >= f.b.x + f.b.w - 0.05 * h
-        if ((dash || dot) && separate) {
+        // at the height of the words, not above them: the dot of an "i" or "j" (or an accent)
+        // starting the line sits higher than the letter after it starts
+        const level = f.cy >= next.b.y - 0.1 * h && f.cy >= median(byX.slice(1).map((i) => i.cy)) - 0.4 * h
+        if ((dash || dot) && separate && level) {
           bullet = true
           byX.shift()
           markerX = f.b.x
@@ -210,13 +237,32 @@ export function segmentBoxes(boxes: InkBox[]): BoxLine[] {
 
   // 4. Indentation → outline levels.
   const levels = outlineLevels(lines.map((l) => ({ x: l.markerX, bullet: l.bullet, h: l.h })))
-  return lines.map((l, i) => ({
-    ids: l.items.map((it) => it.id),
-    allIds: l.all.map((it) => it.id),
-    bullet: l.bullet,
-    level: levels[i],
-    bounds: l.bounds,
-  }))
+  // A plain line just under a list item, starting where that item's words start, may be the item
+  // running on ("- Standardized task boards for all / teams in Q4") rather than a sub-item.
+  const left = Math.min(...lines.map((l) => l.bounds.x))
+  const right = Math.max(...lines.map((l) => l.bounds.x + l.bounds.w))
+  const full = (l: (typeof lines)[number]) => l.bounds.x + l.bounds.w >= left + 0.8 * (right - left)
+  let item: (typeof lines)[number] | null = null
+  return lines.map((l, i) => {
+    const prev = i > 0 ? lines[i - 1] : null
+    const wraps =
+      !l.bullet &&
+      item !== null &&
+      prev !== null &&
+      Math.abs(l.bounds.x - item.bounds.x) < 0.6 * l.h &&
+      l.bounds.y - (prev.bounds.y + prev.bounds.h) < 1.2 * l.h
+    if (l.bullet) item = l
+    else if (!wraps) item = null
+    return {
+      ids: l.items.map((it) => it.id),
+      allIds: l.all.map((it) => it.id),
+      bullet: l.bullet,
+      level: levels[i],
+      bounds: l.bounds,
+      wraps,
+      full: prev !== null && full(prev),
+    }
+  })
 }
 
 /**
@@ -240,17 +286,26 @@ export function outlineLevels(lines: { x: number; bullet: boolean; h: number }[]
   })
 }
 
-const BULLET_TEXT = /^\s*(?:[-–—•·*~.]|\[\s?\]|\[x\])\s*/i
+// A bullet the OCR read: • or ·; a dash or ~ before a space or a word ("-5°C" keeps its minus);
+// * or . only before a space ("**bold**", "...and then" stay); a box to tick.
+const BULLET_TEXT = /^\s*(?:[•·▪◦]\s*|[-–—~](?:\s+|$|(?=\p{L}))|[*.](?:\s+|$)|\[\s?\]\s*|\[x\]\s*)/iu
 
 /**
  * Assemble recognised lines into Markdown. `texts[i]` is the text read from
  * `lines[i]`. Indented lines become nested list items.
  */
-export function linesToMarkdown(lines: { bullet: boolean; level: number }[], texts: string[]): string {
+export function linesToMarkdown(lines: { bullet: boolean; level: number; wraps?: boolean; full?: boolean }[], texts: string[]): string {
   const out: string[] = []
+  // the list item just written (where a line that runs on goes)
+  let item = -1
   lines.forEach((l, i) => {
     let t = (texts[i] ?? '').replace(/\s*\n\s*/g, ' ').trim()
     if (!t) return
+    // the item above running on: the line above was full, or this one carries on mid-sentence
+    if (l.wraps && item === out.length - 1 && item >= 0 && !BULLET_TEXT.test(t) && (l.full || /^\p{Ll}/u.test(t))) {
+      out[item] += ` ${t}`
+      return
+    }
     let bullet = l.bullet
     // the OCR may have read the bullet mark itself
     const checkbox = /^\s*\[(x| )?\]\s*/i.exec(t)
@@ -259,11 +314,14 @@ export function linesToMarkdown(lines: { bullet: boolean; level: number }[], tex
       t = t.replace(BULLET_TEXT, '').trim()
     }
     if (!t) return // the line was only a bullet mark
-    const item = checkbox ? `[${checkbox[1]?.toLowerCase() === 'x' ? 'x' : ' '}] ${t}` : t
-    if (bullet || l.level > 0) out.push(`${'  '.repeat(l.level)}- ${item}`)
-    else {
+    const entry = checkbox ? `[${checkbox[1]?.toLowerCase() === 'x' ? 'x' : ' '}] ${t}` : t
+    if (bullet || l.level > 0) {
+      out.push(`${'  '.repeat(l.level)}- ${entry}`)
+      item = out.length - 1
+    } else {
       if (out.length && /^\s*- /.test(out[out.length - 1])) out.push('')
-      out.push(item, '')
+      out.push(entry, '')
+      item = -1
     }
   })
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()

@@ -103,7 +103,8 @@ export async function recognizeDrawingOnDevice(strokes: Stroke[]): Promise<strin
   const lines = segmentLines(strokes)
   if (!lines.length) return ''
   if (lines.length === 1) {
-    const png = renderStrokesForRecognition(strokes)
+    // (its words and bullet – not an underline or sketch beside them)
+    const png = renderStrokesForRecognition(lines[0].allStrokes)
     return png ? joinLeftToRight(await recognize(png)) : ''
   }
   const texts: string[] = []
