@@ -80,7 +80,9 @@ Each automation has a prompt (by default: work on the Ready for AI to-dos) and a
 - **Notes, and edit the project's files:** no commands.
 - **Anything:** commands too, such as tests and git. Only use this for a project you trust it with.
 
-Every run is listed with its output, and your devices are notified when one finishes. Switch any automation off, or delete it, in the Auto tab or in *Settings › Sync › Terminal*. Switching one off or deleting it needs no password. Switching one on or editing it happens in the workspace.
+Every run happens in a terminal tab of its own, named `auto-…`. Use **Watch** (or **Its terminal** afterwards) to follow Claude's steps as they happen, or to read what it did. The tab stays open after the run until the next one starts. Every run is also listed with its output, and your devices are notified when one finishes.
+
+With **Get the latest from git first** (on for new automations), each run pulls before it starts, so Claude works on the newest code. It only pulls when that needs no merge; otherwise it says so and works on what's there. The Git tab's ⤓ button does the same by hand. Switch any automation off, or delete it, in the Auto tab or in *Settings › Sync › Terminal*. Switching one off or deleting it needs no password. Switching one on or editing it happens in the workspace.
 
 ## Claude Code on your own AI
 

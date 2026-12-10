@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ExternalLink, GitBranch, GitPullRequest, RotateCw } from 'lucide-react'
+import { ArrowDownToLine, ExternalLink, GitBranch, GitPullRequest, RotateCw } from 'lucide-react'
 import { q, wapi, type GitStatus } from '../../lib/workspaceApi'
 
 /** What git says about the project: its branch, what changed (each opens as a diff), and links to its page and pull request. */
@@ -7,6 +7,19 @@ export function GitPanel({ project, onDiff, refreshKey }: { project: string; onD
   const [s, setS] = useState<GitStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<string | null>(null)
+  /** Get what's new from the remote (fast-forward only: never a merge). */
+  const pull = async () => {
+    setBusy(true)
+    setSaid(null)
+    try {
+      setSaid((await wapi<{ said: string }>('POST', `/api/projects/${project}/pull`)).said)
+    } catch (e) {
+      setSaid(`❌ ${(e as Error).message}`)
+    }
+    setBusy(false)
+    void load()
+  }
   const load = async () => {
     setBusy(true)
     try {
@@ -38,12 +51,18 @@ export function GitPanel({ project, onDiff, refreshKey }: { project: string; onD
             </small>
           ) : null}
         </span>
+        {s?.git && s.upstream && (
+          <button className="icon" onClick={() => void pull()} disabled={busy} title="Get the latest (git pull: only when it needs no merge)" aria-label="Get the latest">
+            <ArrowDownToLine size={14} />
+          </button>
+        )}
         <button className="icon" onClick={() => void load()} disabled={busy} title="Look again">
           <RotateCw size={14} />
         </button>
       </div>
       <div className="ws-side-body">
         {error && <p className="ws-tree-note">❌ {error}</p>}
+        {said && <p className="ws-tree-note">{said}</p>}
         {s && !s.git && <p className="ws-tree-note">This folder isn’t a git repository. Run git init in a terminal tab, or clone one as a new project.</p>}
         {s?.git && (
           <>

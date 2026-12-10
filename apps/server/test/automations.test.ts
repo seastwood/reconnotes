@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { Automations, claudeCommand } from '../src/automations'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { Automations, claudeCommand, runScript, sessionLabel } from '../src/automations'
 
 function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = []) {
   const settings = new Map<string, unknown>()
@@ -92,5 +96,37 @@ describe('automations', () => {
     const { a } = make()
     expect(() => a.create({ projectId: 'p1', onReady: false, everyMinutes: null })).toThrow(/when it runs/)
     expect(a.create({ projectId: 'p1', onReady: false, everyMinutes: 1 }).everyMinutes).toBe(5)
+  })
+
+  const hasTmux = spawnSync('bash', ['-c', 'command -v tmux']).status === 0
+  it.skipIf(hasTmux)('shows Claude’s steps as they happen, and ends as Claude did', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnotes-run-'))
+    const bin = path.join(dir, 'bin')
+    fs.mkdirSync(bin)
+    // a stand-in for claude -p --output-format stream-json
+    fs.writeFileSync(
+      path.join(bin, 'claude'),
+      `#!/bin/bash
+echo '{"type":"system","subtype":"init","model":"opus","claude_code_version":"9.0"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Looking at the to-dos."},{"type":"tool_use","name":"mcp__reconnotes__list_tasks","input":{}}]}}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"no such note"}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Done: 1 to-do."}'
+exit 4
+`,
+      { mode: 0o755 },
+    )
+    const script = runScript({ dir, command: claudeCommand('go', 'notes'), session: 'rn-site-auto-x', pull: true, title: 'Work – a test' })
+    const r = spawnSync('bash', ['-c', script], { env: { ...process.env, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin` }, encoding: 'utf8' })
+    expect(r.status).toBe(4)
+    expect(r.stdout).toContain('▶ Work – a test')
+    expect(r.stdout).toContain('Claude Code 9.0 · opus')
+    expect(r.stdout).toContain('→ reconnotes: list_tasks')
+    expect(r.stdout).toContain('✗ no such note')
+    expect(r.stdout.trim().split('\n').pop()).toBe('✓ Done: 1 to-do.')
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('names the terminal tab each automation runs in', () => {
+    expect(sessionLabel('Work on Ready for AI to-dos!')).toBe('auto-work-on-ready-for-ai-to-dos')
   })
 })

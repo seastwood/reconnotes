@@ -4,7 +4,7 @@ import type { Editor } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { Bot, Cpu, RotateCcw, X } from 'lucide-react'
+import { Bot, Cpu, RotateCcw, Send, X } from 'lucide-react'
 import { AI_ATTRS, YOUR_AI, newId, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
 import { useYourAi } from '../lib/aiApps'
@@ -34,6 +34,8 @@ export const AiTaskItem = TaskItem.extend({
   },
 })
 
+const by = (a: Record<string, unknown>) => (a.aiBy as string | null) ?? 'AI'
+
 const label = (a: Record<string, unknown>, now = Date.now()): { text: string; cls: string; title: string } => {
   const status = a.aiStatus as AiStatus
   const by = (a.aiBy as string | null) ?? 'AI'
@@ -52,7 +54,7 @@ const label = (a: Record<string, unknown>, now = Date.now()): { text: string; cl
     case 'dropped':
       return { text: `Dropped · ${by}`, cls: 'dropped', title: `${by} dropped it – the reason is under it` }
     case 'question':
-      return { text: `${by} asks`, cls: 'question', title: `${by} has a question – answer under it, then make it ready again` }
+      return { text: `${by} asks – answer`, cls: 'question', title: `${by} has a question – tap to answer` }
   }
   return { text: 'AI', cls: '', title: '' }
 }
@@ -132,6 +134,39 @@ const readyAgain = (attrs: Record<string, unknown>) => ({
   checked: false,
 })
 
+/** The AI's question on this item (the last ❓ line under it). */
+function questionOf(editor: Editor, aiId: string): string {
+  let q = ''
+  editor.state.doc.descendants((n) => {
+    if (n.type.name === 'taskItem' && n.attrs.aiId === aiId) {
+      n.forEach((c) => {
+        const t = c.textContent.trim()
+        if (t.startsWith('❓')) q = t.replace(/^❓\s*/, '')
+      })
+      return false
+    }
+    return true
+  })
+  return q
+}
+
+/** Answer the AI's question: the answer goes under it (the AI reads it when it claims the item again), and it's ready for AI again. */
+function answerItem(editor: Editor, aiId: string, answer: string) {
+  const { state } = editor
+  let found = -1
+  state.doc.descendants((n, pos) => {
+    if (found >= 0) return false
+    if (n.type.name === 'taskItem' && n.attrs.aiId === aiId) found = pos
+    return true
+  })
+  if (found < 0) return
+  const node = state.doc.nodeAt(found)!
+  const para = state.schema.nodes.paragraph.create(null, state.schema.text(`💬 Answer: ${answer}`))
+  const tr = state.tr.insert(found + node.nodeSize - 1, para)
+  tr.setNodeMarkup(found, undefined, { ...node.attrs, ...readyAgain(node.attrs) })
+  editor.view.dispatch(tr)
+}
+
 /** Is this item a to-do (not in a checklist you tick through), and not handed to AI yet? */
 export function canHandToAi(editor: Editor, itemPos: number): boolean {
   const $p = editor.state.doc.resolve(itemPos)
@@ -170,6 +205,7 @@ export function handAllToAi(editor: Editor, yourAi = false): number {
 /** The menu of a tapped pill. */
 export function AiPillMenu({ editor }: { editor: Editor }) {
   const [open, setOpen] = useState<{ aiId: string; rect: DOMRect } | null>(null)
+  const [answer, setAnswer] = useState('')
   const yourAi = useYourAi()
   const anchor = useRef<HTMLSpanElement>(null)
   useEffect(() => {
@@ -192,7 +228,7 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
   const a = attrs as Record<string, unknown>
   const l = label(a)
   const status = a.aiStatus as AiStatus
-  const close = () => setOpen(null)
+  const close = () => (setOpen(null), setAnswer(''))
   const editable = editor.isEditable
   const act = (patch: Record<string, unknown>) => {
     patchItem(editor, open.aiId, patch)
@@ -204,9 +240,24 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
       <Popover anchorRef={anchor} align="left" onClose={close} keepFocus>
         <div className="menu-label">{l.title}</div>
         {editable && status === 'question' && (
-          <button onClick={() => act(readyAgain(a))}>
-            <RotateCcw size={16} /> Answered – ready for AI again
-          </button>
+          <form
+            className="ai-answer"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!answer.trim()) return
+              answerItem(editor, open.aiId, answer.trim())
+              close()
+            }}
+          >
+            {questionOf(editor, open.aiId) && <p className="ai-answer-q">❓ {questionOf(editor, open.aiId)}</p>}
+            <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} rows={3} placeholder="Your answer…" aria-label="Your answer" autoFocus />
+            <button type="submit" className="primary" disabled={!answer.trim()}>
+              <Send size={15} /> Send – {by(a)} picks it up again
+            </button>
+            <button type="button" onClick={() => act(readyAgain(a))}>
+              <RotateCcw size={16} /> Answered in the note – ready for AI again
+            </button>
+          </form>
         )}
         {editable && (status === 'done' || status === 'dropped' || l.cls === 'ready') && status !== 'ready' && (
           <button onClick={() => act(readyAgain(a))}>

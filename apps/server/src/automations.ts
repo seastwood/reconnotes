@@ -6,6 +6,7 @@ import type { Projects } from './projects'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
 import { viewFor } from './mcp'
+import { PULL } from './projects'
 import { sh, type UserSsh } from './userSsh'
 import { log } from './log'
 
@@ -52,6 +53,8 @@ export interface Automation {
   permission: Permission
   /** 'claude' (Anthropic), or the id of one of your own AI agents (Ollama) that Claude Code runs on */
   engine: string
+  /** get the latest from git first (fast-forward only) */
+  pull: boolean
   enabled: boolean
   createdAt: number
   lastRun: number | null
@@ -100,6 +103,78 @@ export function claudeCommand(prompt: string, permission: Permission, engine: En
   return engine ? `${engineEnv(engine)}claude --model ${sh(engine.model)} -p ${sh(prompt)} ${flags}` : `claude -p ${sh(prompt)} ${flags}`
 }
 
+/** The terminal tab an automation runs in (its tmux session's label in the project). */
+export const sessionLabel = (name: string) =>
+  `auto-${name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 30)}`.replace(/-$/, '')
+
+/** Claude Code's steps as it goes (its stream-json), readable: what it says, the tools it uses, how it ended. */
+const FORMATTER = `const rl = require('readline').createInterface({ input: process.stdin })
+const short = (v, n = 160) => { let s = typeof v === 'string' ? v : JSON.stringify(v); s = String(s).replace(/\\s+/g, ' '); return s.length > n ? s.slice(0, n) + '…' : s }
+rl.on('line', (l) => {
+  let m
+  try { m = JSON.parse(l) } catch { console.log(l); return }
+  if (m.type === 'system' && m.subtype === 'init') console.log('Claude Code ' + (m.claude_code_version || '') + (m.model ? ' · ' + m.model : ''))
+  else if (m.type === 'assistant') for (const c of (m.message && m.message.content) || []) {
+    if (c.type === 'text' && c.text.trim()) console.log('\\n' + c.text.trim())
+    else if (c.type === 'tool_use') { const i = c.input || {}; console.log('→ ' + String(c.name).replace(/^mcp__reconnotes__/, 'reconnotes: ') + ' ' + short(i.command || i.file_path || i.path || i.pattern || i.query || i.task || i)) }
+  }
+  else if (m.type === 'user') for (const c of (m.message && m.message.content) || []) {
+    if (c.type === 'tool_result' && c.is_error) console.log('  ✗ ' + short(Array.isArray(c.content) ? c.content.map((x) => x.text || '').join(' ') : c.content, 300))
+  }
+  else if (m.type === 'result') console.log('\\n' + (m.is_error ? '✗ ' : '✓ ') + (m.result || m.subtype || ''))
+})
+`
+
+/**
+ * The shell script that runs an automation: in the project's folder, in a tmux session of its own
+ * (killed and made afresh each run; it stays open afterwards to read), waiting for it to end. Claude
+ * Code's steps are shown as they happen where node is there to format them. Without tmux: just run.
+ * Prints what it showed; exits as Claude did.
+ */
+export function runScript(o: { dir: string; command: string; session: string; pull: boolean; title: string }): string {
+  const inner = [
+    'd="$1"',
+    `cd ${sh(o.dir)} || exit 3`,
+    `echo ${sh(`▶ ${o.title}`)} | tee -a "$d/out"`,
+    o.pull
+      ? `if git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then if ${PULL} | tail -n 3 | tee -a "$d/out"; [ "\${PIPESTATUS[0]}" = 0 ]; then :; else echo '⚠ Couldn’t get the latest from git (changes here?): working on what’s here.' | tee -a "$d/out"; fi; fi`
+      : '',
+    'if command -v node >/dev/null 2>&1; then',
+    `  ${o.command} --output-format stream-json --verbose </dev/null 2>&1 | node "$d/fmt.js" | tee -a "$d/out"; code=\${PIPESTATUS[0]}`,
+    'else',
+    `  ${o.command} </dev/null 2>&1 | tee -a "$d/out"; code=\${PIPESTATUS[0]}`,
+    'fi',
+    'echo "$code" > "$d/code"',
+    `[ "$2" = tmux ] && { echo; echo '— Finished (it ran by itself). This tab stays open to read: close it when you’re done.'; exec "\${SHELL:-bash}" -l; }`,
+    'exit 0',
+  ]
+    .filter(Boolean)
+    .join('\n')
+  const s = sh(o.session)
+  const exact = sh(`=${o.session}`)
+  return [
+    `cd ${sh(o.dir)} || { echo ${sh(`${o.dir} doesn’t exist any more.`)} >&2; exit 3; }`,
+    `command -v claude >/dev/null || { echo 'Claude Code isn’t installed for this user.' >&2; exit 127; }`,
+    'd=$(mktemp -d) || exit 1',
+    `printf '%s' ${sh(inner)} > "$d/run.sh"`,
+    `printf '%s' ${sh(FORMATTER)} > "$d/fmt.js"`,
+    'if command -v tmux >/dev/null 2>&1; then',
+    `  tmux kill-session -t ${exact} 2>/dev/null`,
+    `  tmux new-session -d -s ${s} -c ${sh(o.dir)} -x 200 -y 50 "bash $d/run.sh $d tmux"`,
+    `  while [ ! -f "$d/code" ] && tmux has-session -t ${exact} 2>/dev/null; do sleep 2; done`,
+    'else',
+    '  bash "$d/run.sh" "$d" >/dev/null',
+    'fi',
+    'cat "$d/out" 2>/dev/null',
+    `[ -f "$d/code" ] || echo 'It was stopped before it finished (its terminal was closed).'`,
+    'c=$(cat "$d/code" 2>/dev/null || echo 1); rm -rf "$d"; exit "$c"',
+  ].join('\n')
+}
+
 export class Automations {
   private running = new Map<string, AutomationRun>()
   /** to-dos each automation was already started for */
@@ -131,13 +206,14 @@ export class Automations {
     this.timer = null
   }
 
-  list(projectId?: string): (Automation & { running: boolean })[] {
+  list(projectId?: string): (Automation & { running: boolean; session: string })[] {
     const all = this.ctx.store.getSetting<Automation[]>(SETTING) ?? []
-    return all.filter((a) => !projectId || a.projectId === projectId).map((a) => ({ ...a, running: this.running.has(a.id) }))
+    // (made before "pull" existed: as it was)
+    return all.filter((a) => !projectId || a.projectId === projectId).map((a) => ({ ...a, pull: a.pull ?? false, running: this.running.has(a.id), session: sessionLabel(a.name) }))
   }
 
   private save(list: Automation[]) {
-    this.ctx.store.setSetting(SETTING, list.map(({ running: _r, ...a }: Automation & { running?: boolean }) => a))
+    this.ctx.store.setSetting(SETTING, list.map(({ running: _r, session: _s, ...a }: Automation & { running?: boolean; session?: string }) => a))
   }
 
   get(id: string): Automation {
@@ -164,7 +240,8 @@ export class Automations {
     const engine = String(o.engine ?? base?.engine ?? 'claude')
     // checked when it's chosen – never when switching off or editing something else (its agent may be gone)
     if (o.engine !== undefined && engine !== 'claude' && !this.ctx.engines?.().some((e) => e.id === engine)) throw new AutomationError(400, 'That AI agent isn’t one of yours that Claude Code can run on (an Ollama agent).')
-    return { projectId, name: String(o.name ?? base?.name ?? '').trim().slice(0, 80) || 'Work on Ready for AI to-dos', prompt, onReady, everyMinutes, permission, engine, enabled: o.enabled ?? base?.enabled ?? true }
+    const pull = o.pull ?? base?.pull ?? true
+    return { projectId, name: String(o.name ?? base?.name ?? '').trim().slice(0, 80) || 'Work on Ready for AI to-dos', prompt, onReady, everyMinutes, permission, engine, pull: pull === true, enabled: o.enabled ?? base?.enabled ?? true }
   }
 
   create(o: Partial<Automation>): Automation {
@@ -254,8 +331,10 @@ export class Automations {
     this.running.set(id, run)
     this.save(this.list().map((x) => (x.id === id ? { ...x, lastRun: run.at } : x)))
     log.info(`automation “${a.name}” (${p.name}): ${why}`)
+    // in a terminal tab of its own (tmux), to watch live or read afterwards from the Workspace
+    const session = this.ctx.projects.sessionName?.(p.id, sessionLabel(a.name)) ?? sessionLabel(a.name)
     try {
-      const r = await this.ctx.ssh.exec(`cd ${sh(p.dir)} && command -v claude >/dev/null || { echo 'Claude Code isn’t installed for this user.' >&2; exit 127; }; ${claudeCommand(a.prompt, a.permission, engine)} </dev/null`, {
+      const r = await this.ctx.ssh.exec(runScript({ dir: p.dir, command: claudeCommand(a.prompt, a.permission, engine), session, pull: a.pull, title: `${a.name} – ${why}` }), {
         timeoutMs: RUN_TIMEOUT,
       })
       run.ok = r.code === 0
@@ -263,6 +342,8 @@ export class Automations {
     } catch (e) {
       run.ok = false
       run.output = (e as Error).message
+      // (timed out: it stops too)
+      await this.ctx.ssh.exec(`tmux kill-session -t ${sh(`=${session}`)} 2>/dev/null; true`).catch(() => {})
     }
     run.ended = Date.now()
     if (run.output.length > MAX_OUTPUT) run.output = '…' + run.output.slice(-MAX_OUTPUT)

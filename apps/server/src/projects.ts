@@ -77,6 +77,9 @@ export class ProjectError extends Error {
   }
 }
 
+/** git pull that can't hang or merge: fast-forward only, no password prompts, a minute at most. */
+export const PULL = `GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="\${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" timeout 60 git pull --ff-only 2>&1`
+
 const slug = (s: string) =>
   s
     .toLowerCase()
@@ -469,6 +472,21 @@ export class Projects {
 
   async hasTmux(): Promise<boolean> {
     return (await this.ctx.ssh.exec('command -v tmux >/dev/null')).code === 0
+  }
+
+  /** The full tmux session name of a tab's label in this project (as terminalCommand names it). */
+  sessionName(id: string, label: string): string {
+    return this.prefix(this.get(id)) + (slug(label) || '1')
+  }
+
+  /** Get what's new from the project's remote: only a fast-forward (never a merge), and never asking for a password. */
+  async pull(id: string): Promise<string> {
+    const p = this.get(id)
+    const r = await this.ctx.ssh.exec(`cd ${sh(p.dir)} || exit 3; ${PULL}`, { timeoutMs: 90_000 })
+    if (r.code === 3) throw new ProjectError(404, `${p.dir} doesn’t exist any more.`)
+    const said = (r.stdout + r.stderr).trim()
+    if (r.code !== 0) throw new ProjectError(409, said.includes('no tracking') || said.includes('no upstream') ? 'This branch isn’t linked to a remote branch, so there’s nothing to get.' : `Couldn’t get the latest: ${said.split('\n').slice(-3).join(' ').slice(0, 400) || 'git failed'}`)
+    return said.split('\n').pop() || 'Up to date.'
   }
 
   /** The command a terminal tab runs: the project's tmux session (made if new), or a shell in its folder without tmux. */

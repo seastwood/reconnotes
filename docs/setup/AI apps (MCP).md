@@ -61,7 +61,7 @@ These jobs show in **Jobs** and take their turn there, so they never run beside 
 - Click the robot beside a to-do to mark it **Ready for AI**, or use *⋯ › Hand open to-dos to AI* for every open to-do in the note.
 - Then tell Claude: "take the Ready for AI tasks in *Website bugs*". It claims them one by one, works, and reports back in the note.
 - **Or give it to your own AI**: click the tag › *Give it to your AI*, or use *⋯ › Hand open to-dos to your AI*. Your server picks it up at once and works on it through *Jobs*. It ticks the to-do with a summary and a result note, asks you a question, or drops it if it can't be done in text. AI apps leave these to-dos alone. If your AI's server is asleep, the to-do waits and it tries again by itself.
-- Click a to-do's coloured tag to answer a question, hand it back, or take it back from AI.
+- Click a to-do's coloured tag to hand it back or take it back from AI. When AI asks a question, the tag says *asks – answer*: click it, type your answer and **Send**. The answer goes under the question, and the to-do is ready for AI again, so the AI (or an automation) picks it up with your answer.
 - A folder's ⋯ menu lists the AI apps that can read it, and a robot on the folder means it's shared with one.
 
 ## Connect an app

@@ -8666,7 +8666,61 @@ button.ask-chat-title:disabled {
   display: flex;
   gap: 8px;
 }
+/* the form fits the pane, however narrow: nothing runs off the right edge */
+.ws-auto,
+.ws-auto-edit,
+.ws-phone .ws-side {
+  min-width: 0;
+  max-width: 100%;
+}
+.ws-auto-edit {
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+.ws-auto-edit input:not([type='checkbox']):not([type='radio']),
+.ws-auto-edit select,
+.ws-auto-edit textarea {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.ws-auto-edit input:not([type='checkbox']):not([type='radio']),
+.ws-auto-edit select {
+  background: #1d2026;
+  border: 1px solid #353a43;
+  border-radius: 7px;
+  padding: 6px 8px;
+  color: #e6e6e6;
+  font: inherit;
+}
+.ws-auto-edit fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+}
+.ws-auto-edit .ws-check {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ws-auto-edit .ws-check > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ws-auto-edit .ws-check > input {
+  flex: none;
+  margin-top: 3px;
+}
+.ws-auto-edit .ws-check select {
+  width: auto;
+  flex: 0 1 auto;
+}
+.ws-auto-edit small {
+  overflow-wrap: anywhere;
+}
 .ws-phone .ws-auto-edit textarea,
+.ws-phone .ws-auto-edit input:not([type='checkbox']):not([type='radio']),
 .ws-phone .ws-auto-edit select {
   font-size: 16px;
 }
@@ -8879,4 +8933,36 @@ button.ask-chat-title:disabled {
 }
 .check-row input {
   margin-top: 3px;
+}
+
+/* answering an AI's question (its pill's menu) */
+.ai-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 8px 8px;
+  width: min(340px, 86vw);
+  box-sizing: border-box;
+}
+.ai-answer-q {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-answer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 16px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: inherit;
+  resize: vertical;
+}
+.ai-answer button {
+  justify-content: flex-start;
 }

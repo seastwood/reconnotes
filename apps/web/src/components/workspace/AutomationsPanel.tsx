@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Pencil, Play, Plus, RotateCw, Trash2, Zap } from 'lucide-react'
+import { Pencil, Play, Plus, RotateCw, SquareTerminal, Trash2, Zap } from 'lucide-react'
 import { api } from '../../lib/api'
 import { wapi } from '../../lib/workspaceApi'
 
@@ -23,6 +23,10 @@ export interface Automation {
   enabled: boolean
   lastRun: number | null
   running: boolean
+  /** its terminal tab (tmux session) in the project */
+  session: string
+  /** get the latest from git before each run */
+  pull: boolean
 }
 export interface AutomationRun {
   id: string
@@ -55,7 +59,7 @@ export const ago = (t: number) => {
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleDateString()
 }
 
-export function AutomationsPanel({ project }: { project: string }) {
+export function AutomationsPanel({ project, onWatch }: { project: string; onWatch: (session: string) => void }) {
   const [data, setData] = useState<AutomationList | null>(null)
   const [editing, setEditing] = useState<Partial<Automation> | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -83,7 +87,7 @@ export function AutomationsPanel({ project }: { project: string }) {
         </button>
       </div>
       <div className="ws-side-body">
-        <p className="ws-tree-note">Claude, run on the server by itself in this project. It runs only when there’s something to do, and your devices are told when it finishes.</p>
+        <p className="ws-tree-note">Claude, run on the server by itself in this project. It runs only when there’s something to do, in a terminal of its own you can watch, and your devices are told when it finishes.</p>
         {error && <p className="ws-tree-note">❌ {error}</p>}
         {mine.map((a) => {
           const runs = data!.runs.filter((r) => r.automationId === a.id).slice(0, 5)
@@ -105,6 +109,11 @@ export function AutomationsPanel({ project }: { project: string }) {
                 <button onClick={() => void act(wapi('POST', `/api/automations/${a.id}/run`))} disabled={a.running}>
                   <Play size={13} /> Run now
                 </button>
+                {(a.running || runs.length > 0) && (
+                  <button onClick={() => onWatch(a.session)} title="Its terminal: watch it work, or read what it did">
+                    <SquareTerminal size={13} /> {a.running ? 'Watch' : 'Its terminal'}
+                  </button>
+                )}
                 <button onClick={() => setEditing(a)}>
                   <Pencil size={13} /> Edit
                 </button>
@@ -128,7 +137,7 @@ export function AutomationsPanel({ project }: { project: string }) {
           )
         })}
         <div className="ws-quick">
-          <button onClick={() => setEditing({ projectId: project, onReady: true, everyMinutes: null, permission: 'edit', enabled: true })}>
+          <button onClick={() => setEditing({ projectId: project, onReady: true, everyMinutes: null, permission: 'edit', pull: true, enabled: true })}>
             <Plus size={14} /> {mine.length ? 'Another automation' : 'Work on Ready for AI to-dos by itself'}
           </button>
         </div>
@@ -179,7 +188,8 @@ function Editor({
       <fieldset>
         <legend>When</legend>
         <label className="ws-check">
-          <input type="checkbox" checked={a.onReady ?? true} onChange={(e) => set({ onReady: e.target.checked })} /> When a to-do in the project’s notes is marked Ready for AI
+          <input type="checkbox" checked={a.onReady ?? true} onChange={(e) => set({ onReady: e.target.checked })} />
+          <span>When a to-do in the project’s notes is marked Ready for AI</span>
         </label>
         <label className="ws-check">
           <input type="checkbox" checked={timer} onChange={(e) => setTimer(e.target.checked)} /> Every
@@ -203,6 +213,13 @@ function Editor({
           ))}
         </select>
         {!engines.length && <small>Your own AI can run Claude Code too: add an Ollama agent (Ollama 0.14 or newer) in Settings › AI agents.</small>}
+      </label>
+      <label className="ws-check">
+        <input type="checkbox" checked={a.pull ?? true} onChange={(e) => set({ pull: e.target.checked })} />
+        <span>
+          Get the latest from git first
+          <small> – so it works on the newest code (only when that needs no merge)</small>
+        </span>
       </label>
       <fieldset>
         <legend>What it may do without asking</legend>

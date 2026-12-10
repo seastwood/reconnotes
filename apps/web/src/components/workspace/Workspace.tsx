@@ -240,7 +240,14 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
     ) : which === 'git' ? (
       <GitPanel project={project.id} refreshKey={gitKey} onDiff={(p) => openTab({ id: uid(), kind: 'diff', path: p })} />
     ) : which === 'auto' ? (
-      <AutomationsPanel project={project.id} />
+      <AutomationsPanel
+        project={project.id}
+        onWatch={(session) => {
+          const open = tabs.find((t) => t.kind === 'term' && t.session === session)
+          if (open) activate(open.id)
+          else openTab({ id: uid(), kind: 'term', session, label: session })
+        }}
+      />
     ) : (
       <NotesPanel project={project} onOpenNote={openNote} onSendToClaude={toClaude} />
     )

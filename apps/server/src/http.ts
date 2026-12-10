@@ -245,6 +245,10 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     unlocked(req)
     json(res, 200, await projects.git(id))
   })
+  route('POST', `/api/projects/${ID}/pull`, async (req, res, [id]) => {
+    unlocked(req)
+    json(res, 200, { said: await projects.pull(id) })
+  })
   route('GET', `/api/projects/${ID}/diff`, async (req, res, [id], url) => {
     unlocked(req)
     json(res, 200, { diff: await projects.diff(id, path_(url)) })
