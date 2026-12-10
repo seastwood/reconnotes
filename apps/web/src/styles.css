@@ -1258,6 +1258,12 @@ button.text {
 .note-content ul[data-type='taskList'] li > div {
   flex: 1;
   min-width: 0;
+  /* a margin kept free on the right for the item's Copy button (ItemCopyButton.tsx) */
+  padding-right: 34px;
+}
+/* (once: a list inside an item is already inside that margin) */
+.note-content ul[data-type='taskList'] ul[data-type='taskList'] li > div {
+  padding-right: 0;
 }
 .note-content ul[data-type='taskList'] input[type='checkbox'] {
   appearance: none;

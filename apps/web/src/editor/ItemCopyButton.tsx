@@ -9,8 +9,9 @@ import { showToast } from '../lib/toast'
 /**
  * A small Copy button next to the checklist item the cursor is in – a plain
  * tap, which iOS always lets copy (pressing and holding the checkbox does too,
- * where it can). It sits after the item's text, or at the right edge just
- * under it when the line is full, so it's never over what you're reading.
+ * where it can). It sits at the right edge, level with the item's first line,
+ * in a margin checklists keep free – so it doesn't move as you type and is
+ * never over what you're reading or editing.
  */
 export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | null }) {
   const at = useEditorState({
@@ -103,29 +104,27 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
     const view = editor.view
     // (kept for a tap after the note lost focus: only while it still points at that item's text)
     if (shown.end > view.state.doc.content.size || view.state.doc.resolve(shown.item).parent.type.name !== 'taskItem') return null
-    let end: { right: number; top: number; bottom: number } = view.coordsAtPos(shown.end)
-    // past an AI pill at the end of the line, not over it
-    const li = view.nodeDOM(shown.item - 1) as HTMLElement | null
-    const pill = li?.querySelector?.(':scope > div > :first-child .ai-pill')?.getBoundingClientRect()
-    if (pill && Math.abs(pill.top + pill.height / 2 - (end.top + end.bottom) / 2) < pill.height) end = { ...end, right: Math.max(end.right, pill.right) }
+    // level with the item's first line, in the margin checklists keep free on the right
+    // (styles.css: ul[data-type='taskList'] li > div): it stays put while you type, never over the text
+    const first = view.coordsAtPos(shown.item + 1)
     const box = view.dom.getBoundingClientRect()
     const pad = parseFloat(getComputedStyle(view.dom).paddingRight) || 0
-    const right = box.right - Math.max(0, pad - 30)
-    const size = shown.ai ? 28 * 2 + 4 : 28
-    pos = end.right + 6 + size <= right ? { left: end.right + 6, top: (end.top + end.bottom) / 2 - size / 2 } : { left: right - size, top: end.bottom + 2 }
+    const right = box.right - pad
+    const height = shown.ai ? 28 * 2 + 4 : 28
+    pos = { left: right - 28, top: (first.top + first.bottom) / 2 - 14 }
     // never over the toolbar above the note (or past its bottom): the item is scrolled out of sight
     const scroller = view.dom.closest('.editor-scroll')?.getBoundingClientRect()
-    if (scroller && (pos.top < scroller.top || pos.top + size > scroller.bottom)) return null
+    if (scroller && (pos.top < scroller.top || pos.top + height > scroller.bottom)) return null
   } catch {
     return null
   }
-  const copyLeft = shown.ai ? pos.left + 32 : pos.left
+  // Copy level with the line; Ready for AI, when offered, just under it in the same margin
   return (
     <>
       {shown.ai && (
         <button
           className="item-copy item-ai"
-          style={{ left: pos.left, top: pos.top }}
+          style={{ left: pos.left, top: pos.top + 32 }}
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => {
             handToAi(editor, shown.item)
@@ -140,7 +139,7 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
       <button
         ref={button}
         className={copied ? 'item-copy copied' : 'item-copy'}
-        style={{ left: copyLeft, top: pos.top }}
+        style={{ left: pos.left, top: pos.top }}
         // keep the cursor (and the keyboard) where they are
         onPointerDown={(e) => e.preventDefault()}
         onClick={() => copy(shown.item)}
