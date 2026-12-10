@@ -6,8 +6,8 @@ import { isSyncConfigured } from '../lib/settings'
 import { Node, mergeAttributes, type Editor } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, useEditorState, type ReactNodeViewProps } from '@tiptap/react'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { AudioLines, Copy, Eye, FileText, Loader2, Mic, MoreHorizontal, Pencil, PenLine, RotateCcw, RotateCw, ScanText, Scissors, Share, SpellCheck, TextQuote, Trash2, Users, X } from 'lucide-react'
-import { copyBlock } from './blockClipboard'
+import { AudioLines, Check, Copy, Eye, FileText, Loader2, Mic, MoreHorizontal, Pencil, PenLine, RotateCcw, RotateCw, ScanText, Scissors, Share, SpellCheck, TextQuote, Trash2, Users, X } from 'lucide-react'
+import { copyBlock, primePictureCopy } from './blockClipboard'
 import { convertImage, transcribeAudio } from '../lib/ai'
 import { attendeeCount, attendeeNames, getContent, getNotes, noteGroup, getTranscripts, newId, noteToMarkdown, parseSpeakerNames, parseSpeakers, readNote, speakerName, speakerNamesKey, speakersKey, wordsKey, type Stroke } from '@reconnotes/core'
 import * as Y from 'yjs'
@@ -255,18 +255,29 @@ function ImageView({ node, selected, updateAttributes, editor, getPos }: ReactNo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, markingUp])
 
+  // selected: its file made ready, so ⌘C copies the picture itself
+  useEffect(() => {
+    if (selected && node.attrs.attachmentId) primePictureCopy(node.attrs.attachmentId as string)
+  }, [selected, node.attrs.attachmentId])
+
   const width = node.attrs.width as number | null
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault()
     e.stopPropagation()
     // The frame hugs the image, so the handle always sits on its corner.
     const frame = e.currentTarget.closest('.image-frame') as HTMLElement
+    // a picture given a size sits beside the next one when both fit: its node's box is that size
+    const box = (frame.closest('.node-image') as HTMLElement | null) ?? frame
     const startX = e.clientX
     const startW = frame.getBoundingClientRect().width
-    // the block the frame sits in is exactly the text column's width
-    const parentW = (frame.parentElement as HTMLElement).clientWidth
+    // the text column's width
+    const col = box.parentElement as HTMLElement
+    const pad = parseFloat(getComputedStyle(col).paddingLeft) + parseFloat(getComputedStyle(col).paddingRight)
+    const parentW = col.clientWidth - (box === frame ? 0 : pad)
     const move = (ev: PointerEvent) => {
-      frame.style.width = `${Math.max(60, Math.min(parentW, startW + ev.clientX - startX))}px`
+      const w = `${Math.max(60, Math.min(parentW, startW + ev.clientX - startX))}px`
+      if (box === frame) frame.style.width = w
+      else (box.style.width = w), (frame.style.width = '100%')
     }
     const up = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', move)
@@ -282,7 +293,7 @@ function ImageView({ node, selected, updateAttributes, editor, getPos }: ReactNo
       {url && broken ? (
         <div className="attachment-placeholder">This picture can’t be shown{node.attrs.alt ? `: ${node.attrs.alt}` : ''}</div>
       ) : url ? (
-        <div className="image-frame" style={width ? { width: `${width}%` } : undefined} onPointerDownCapture={onPenDown}>
+        <div className="image-frame" style={width ? { width: '100%' } : undefined} onPointerDownCapture={onPenDown}>
           <img
             src={url}
             alt={node.attrs.alt ?? ''}
@@ -367,17 +378,46 @@ export const ImageNode = Node.create({
     // Touches on the picture's own controls are theirs alone: the editor
     // mustn't turn them into selecting the picture (which can swallow the tap).
     return ReactNodeViewRenderer(ImageView, {
+      // sized: as wide as that, beside the pictures next to it when they fit (see .node-image[data-sized])
+      attrs: ({ node }): Record<string, string> => (node.attrs.width ? { 'data-sized': '', style: `width: ${node.attrs.width}%` } : { style: '' }),
       stopEvent: ({ event }) => event.target instanceof Element && Boolean(event.target.closest('.image-actions, .image-resize, .drawing-canvas.overlay.open, .drawing-canvas.overlay.replay')),
     })
   },
 })
 
+function RecordingCopyButton({ editor, getPos, doc }: { editor: Editor; getPos: () => number | undefined; doc: Y.Doc }) {
+  const [copied, copy] = useCopied(() => copyBlock(editor, getPos(), doc))
+  return (
+    <button className="block-copy" {...tap(copy)} title="Copy this recording (paste it in any note)" aria-label={copied ? 'Copied' : 'Copy recording'}>
+      {copied ? <Check size={15} /> : <Copy size={15} />}
+    </button>
+  )
+}
+
+/** A Copy button's tick: shown for a moment once it has copied. */
+function useCopied(run: () => Promise<boolean>): [boolean, () => void] {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  return [
+    copied,
+    () =>
+      void run().then((ok) => {
+        if (!ok) return
+        setCopied(true)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => setCopied(false), 1500)
+      }),
+  ]
+}
+
 /** Copy / Cut for a picture, recording or file: to paste it in another note. */
 export function BlockCopyButtons({ editor, getPos, doc, what }: { editor: Editor; getPos: () => number | undefined; doc: Y.Doc; what: string }) {
+  const [copied, copy] = useCopied(() => copyBlock(editor, getPos(), doc))
   return (
     <>
-      <button className="block-copy" {...tap(() => void copyBlock(editor, getPos(), doc))} title={`Copy this ${what} (paste it in any note)`} aria-label={`Copy ${what}`}>
-        <Copy size={15} />
+      <button className="block-copy" {...tap(copy)} title={`Copy this ${what} (paste it in any note)`} aria-label={copied ? 'Copied' : `Copy ${what}`}>
+        {copied ? <Check size={15} /> : <Copy size={15} />}
       </button>
       <button className="block-copy" {...tap(() => void copyBlock(editor, getPos(), doc, true))} title={`Cut this ${what} – to move it to another note`} aria-label={`Cut ${what}`}>
         <Scissors size={15} />
@@ -813,11 +853,7 @@ function AudioView({ node, editor, getPos }: ReactNodeViewProps) {
             {busy ? <Loader2 size={15} className="spin" /> : <AudioLines size={15} />} {busy ? 'Transcribing…' : 'Transcribe'}
           </button>
         )}
-        {editor.isEditable && ctx && (
-          <button className="block-copy" {...tap(() => void copyBlock(editor, getPos(), ctx.doc))} title="Copy this recording (paste it in any note)" aria-label="Copy recording">
-            <Copy size={15} />
-          </button>
-        )}
+        {editor.isEditable && ctx && <RecordingCopyButton editor={editor} getPos={getPos} doc={ctx.doc} />}
         {ctx && (
           <AudioMenu
             editor={editor}

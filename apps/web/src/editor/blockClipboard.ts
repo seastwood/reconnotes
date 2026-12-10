@@ -105,7 +105,7 @@ function clipboardContent(view: EditorView, slice: Slice, doc: Y.Doc): { html: s
 }
 
 /** Put HTML + text on the system clipboard from a button (not a copy event). */
-async function writeClipboard(html: string, text: string): Promise<boolean> {
+async function writeTextClipboard(html: string, text: string): Promise<boolean> {
   // a copy event we fill ourselves works everywhere, inside the tap
   let done = false
   const onCopy = (e: ClipboardEvent) => {
@@ -181,6 +181,28 @@ function picturesIn(slice: Slice): string[] {
   return ids
 }
 
+/**
+ * Pictures ready to copy, as data: addresses – made when one is selected, so ⌘C (a copy event,
+ * which can't wait for a file to load) puts the picture itself in the HTML, not just its name.
+ */
+const ready = new Map<string, string>()
+export function primePictureCopy(id: string) {
+  if (ready.has(id)) return
+  void attachmentBlob(id)
+    .then(async (b) => {
+      if (!b || !b.type.startsWith('image/') || b.size > 8_000_000) return
+      ready.set(id, `data:${b.type};base64,${await toBase64(b)}`)
+      // the last few only: they're big
+      while (ready.size > 6) ready.delete(ready.keys().next().value!)
+    })
+    .catch(() => {})
+}
+const withReadyPictures = (html: string) => {
+  let out = html
+  for (const [id, src] of ready) out = out.split(`data-attachment-id="${id}"`).join(`data-attachment-id="${id}" src="${src}"`)
+  return out
+}
+
 /** The HTML with each picture's file inside it (other apps can't fetch ours). */
 async function inlinePictures(html: string, blobs: Map<string, Blob>): Promise<string> {
   let out = html
@@ -194,8 +216,11 @@ async function inlinePictures(html: string, blobs: Map<string, Blob>): Promise<s
  * pictures for other apps. Call it straight from a tap / release: browsers
  * only allow the clipboard then. Resolves to whether it worked.
  */
-export function copyRich(view: EditorView, slice: Slice, doc: Y.Doc): Promise<boolean> {
+export function copyRich(view: EditorView, slice: Slice, doc: Y.Doc, fallback = true): Promise<boolean> {
   const { html, text } = clipboardContent(view, slice, doc)
+  // nothing but pictures: no "[image]" text – apps that take text first would paste that instead of the picture
+  const onlyPictures = !text.replace(/\[image\]/g, '').trim()
+  const writeClipboard = (h: string, t: string) => (fallback ? writeTextClipboard(h, t) : Promise.resolve(false))
   const ids = picturesIn(slice)
   const blobs = async () => {
     const m = new Map<string, Blob>()
@@ -210,7 +235,7 @@ export function copyRich(view: EditorView, slice: Slice, doc: Y.Doc): Promise<bo
     return (async () => {
       const m = await blobs()
       const images = await Promise.all([...m.values()].map(async (b) => ({ data: await toBase64(b), mime: b.type })))
-      await NativeClipboard.write({ text, html: await inlinePictures(html, m), images })
+      await NativeClipboard.write({ text: onlyPictures ? '' : text, html: await inlinePictures(html, m), images })
       return true
     })().catch(() => writeClipboard(html, text))
   if (!ids.length || typeof ClipboardItem === 'undefined') return writeClipboard(html, text)
@@ -218,7 +243,7 @@ export function copyRich(view: EditorView, slice: Slice, doc: Y.Doc): Promise<bo
   const loaded = blobs()
   try {
     const item = new ClipboardItem({
-      'text/plain': new Blob([text], { type: 'text/plain' }),
+      ...(onlyPictures ? {} : { 'text/plain': new Blob([text], { type: 'text/plain' }) }),
       'text/html': loaded.then(async (m) => new Blob([await inlinePictures(html, m)], { type: 'text/html' })),
       'image/png': loaded.then((m) => {
         const first = [...m.values()][0]
@@ -273,20 +298,27 @@ function pastePayload(view: EditorView, p: Payload, doc: Y.Doc): boolean {
 }
 
 /** Copy or cut the block (drawing, picture, recording, file) at a position – the blocks' own Copy / Cut buttons. */
-export async function copyBlock(editor: Editor, pos: number | undefined, doc: Y.Doc, cut = false) {
-  if (typeof pos !== 'number') return
-  const node = editor.state.doc.nodeAt(pos)
-  if (!node) return
-  const slice = new Slice(editor.state.doc.slice(pos, pos + node.nodeSize).content, 0, 0)
-  const { html, text } = clipboardContent(editor.view, slice, doc)
-  const ok = await writeClipboard(html, text)
-  if (!ok) return showToast('Couldn’t copy – try selecting it and using Copy')
+export function copyBlock(editor: Editor, pos: number | undefined, doc: Y.Doc, cut = false) {
+  return copyBlockIn(editor.view, pos, doc, cut)
+}
+
+/** Resolves to whether it was copied. */
+async function copyBlockIn(view: EditorView, pos: number | undefined, doc: Y.Doc, cut = false): Promise<boolean> {
+  if (typeof pos !== 'number') return false
+  const node = view.state.doc.nodeAt(pos)
+  if (!node) return false
+  const slice = new Slice(view.state.doc.slice(pos, pos + node.nodeSize).content, 0, 0)
+  const { html, text } = clipboardContent(view, slice, doc)
+  // a picture as the picture too, for other apps
+  const ok = await (node.type.name === 'image' ? copyRich(view, slice, doc) : writeTextClipboard(html, text))
+  if (!ok) return showToast('Couldn’t copy – try selecting it and using Copy'), false
   const what = node.type.name === 'drawing' ? 'Handwriting' : node.type.name === 'image' ? 'Picture' : node.type.name === 'audio' ? 'Recording' : 'File'
   if (cut) {
-    const tr = editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)).deleteSelection()
-    editor.view.dispatch(tr)
+    const tr = view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)).deleteSelection()
+    view.dispatch(tr)
   }
   showToast(`${what} ${cut ? 'cut' : 'copied'} – paste it in any note`)
+  return true
 }
 
 export const BlockClipboard = Extension.create<{ doc: Y.Doc | null }>({
@@ -302,9 +334,13 @@ export const BlockClipboard = Extension.create<{ doc: Y.Doc | null }>({
       const slice = sel.content()
       if (!hasAtoms(slice)) return false // plain text: the usual copy
       const { html, text } = clipboardContent(view, slice, doc)
-      e.clipboardData.setData('text/html', html)
-      e.clipboardData.setData('text/plain', text)
+      const pictures = picturesIn(slice)
+      // the pictures inside the HTML where they're ready; nothing but pictures: no "[image]" text
+      e.clipboardData.setData('text/html', pictures.length ? withReadyPictures(html) : html)
+      if (!pictures.length || text.replace(/\[image\]/g, '').trim()) e.clipboardData.setData('text/plain', text)
       e.preventDefault()
+      // with pictures: the pictures themselves too (⌘C on a picture pastes the picture in other apps, not "[image]")
+      if (pictures.length && (nativeClipboard() || (typeof ClipboardItem !== 'undefined' && Boolean(navigator.clipboard)))) void copyRich(view, slice, doc, false)
       if (cut) view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta('uiEvent', 'cut'))
       return true
     }
@@ -314,6 +350,24 @@ export const BlockClipboard = Extension.create<{ doc: Y.Doc | null }>({
           handleDOMEvents: {
             copy: (view, e) => copy(view, e, false),
             cut: (view, e) => copy(view, e, true),
+          },
+          // ⌘C / ⌘X on a selected picture (or text with pictures): what its Copy / Cut button does, straight from the key press –
+          // Safari (and the app) drop a picture added to the copy event, so nothing got copied
+          handleKeyDown: (view, e) => {
+            const sel = view.state.selection
+            if (!doc || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || !/^[cx]$/i.test(e.key)) return false
+            const cut = e.key.toLowerCase() === 'x' && view.editable
+            if (sel instanceof NodeSelection && sel.node.type.name === 'image') {
+              e.preventDefault()
+              void copyBlockIn(view, sel.from, doc, cut)
+              return true
+            }
+            // text and pictures together: all of it – the text, and the pictures in their places
+            if (sel.empty || !picturesIn(sel.content()).length) return false
+            e.preventDefault()
+            void copyRich(view, sel.content(), doc)
+            if (cut) view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta('uiEvent', 'cut'))
+            return true
           },
           handlePaste: (view, e) => {
             const html = e.clipboardData?.getData('text/html') ?? ''

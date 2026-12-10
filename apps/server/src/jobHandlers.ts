@@ -34,7 +34,8 @@ import type { Config } from './config'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
 import { Ai, compileMarker, isAiImage, keepCompileExtras, renderDrawingPng, type CompilePart } from './ai'
-import { askGeneral, askNotes } from './ask'
+import { askGeneral, askNotes, noteContext } from './ask'
+import { makeOverview, needsOverview } from './overview'
 import { tidyNote } from './tidy'
 import { recipeFromPhotos } from './photoRecipe'
 import { PAGE_KINDS, guessKind, notesFromPhotos, readForGuess, type PhotoKind } from './photoPages'
@@ -87,6 +88,7 @@ export const JOB_KINDS: Record<string, string> = {
   'suggest-title': 'Suggest a title and tags',
   'ai-task': 'To-do for your AI',
   'mcp-ai': 'An AI app asked your AI',
+  overview: 'Overview of a long note (for Ask)',
 }
 
 type Parent = Y.XmlFragment | Y.XmlElement
@@ -260,6 +262,7 @@ const FIRST_TASK: Record<string, AiTask | null> = {
   'recipe-photos': 'images',
   'photo-pages': 'images',
   'suggest-title': 'compile',
+  overview: 'compile',
 }
 
 /** a voice heard for less than this (seconds, or share of all the talk) isn't one of the meeting's main voices */
@@ -585,6 +588,12 @@ export function registerJobHandlers(config: Config, store: Store, sync: SyncEngi
     return { result: { text: tidied, cleaned: tidied !== text } }
   })
 
+  // "Anything" in a note's chat: the AI's own answer, with the note and the rules it points to in its references
+  const generalAbout = (input: Record<string, unknown>, question: string) => {
+    const scope = scopeFromInput(input)
+    return scope.notes?.length === 1 ? noteContext(store, sync, scope.notes[0], question, scope, historyFromInput(input.history)) : ''
+  }
+
   jobs.register('ask', async (job) => {
     const tzOffset = Number(job.input.tzOffset)
     const when = { tzOffset: Number.isFinite(tzOffset) && Math.abs(tzOffset) <= 14 * 60 ? tzOffset : undefined }
@@ -598,7 +607,7 @@ export function registerJobHandlers(config: Config, store: Store, sync: SyncEngi
     }
     const r: Awaited<ReturnType<typeof askNotes>> & { general?: boolean } =
       job.input.mode === 'general'
-        ? await askGeneral(ai, question, when, historyFromInput(job.input.history))
+        ? await askGeneral(ai, question, when, historyFromInput(job.input.history), generalAbout(job.input, question))
         : await askNotes(store, sync, ai, question, sync.meaning, when, scopeFromInput(job.input), historyFromInput(job.input.history))
     // kept as a conversation (to read again, or carry on, from "Ask about this note")
     saveTurn(store, job.id, job.input, {
@@ -897,6 +906,14 @@ The request again: ${request}`
     const full = extractNote(doc, store.attachmentTexts(ex.attachments))
     const made = await meaning.indexNote(noteId, full.title, full.text)
     return { result: { noteId, passages: made } }
+  })
+
+  // a long note's overview, for Ask's big picture (see overview.ts)
+  jobs.register('overview', async (job) => {
+    const noteId = String(job.input.noteId)
+    if (!needsOverview(store, sync, noteId)) return { result: { skipped: true } }
+    const r = await makeOverview(store, sync, ai, noteId)
+    return r ? { result: { noteId, text: r.text }, agent: r.agent } : { result: { skipped: true } }
   })
 
   jobs.register('benchmark', async () => {

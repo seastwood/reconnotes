@@ -1309,6 +1309,14 @@ button.text {
   max-width: 100%;
   vertical-align: top;
 }
+/* a picture made smaller sits beside the next one, when both fit in the line */
+.ProseMirror > .node-image[data-sized] {
+  display: inline-block;
+  vertical-align: top;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding-right: 8px;
+}
 .image-frame img {
   width: 100%;
   max-width: 100%;
@@ -2007,6 +2015,9 @@ button.link {
   gap: 5px;
   margin-top: 6px;
   font-size: 13px;
+}
+.ask-save + .ask-save {
+  margin-left: 14px;
 }
 
 /* ------------------------------------------------------------ AI agents */
@@ -3703,6 +3714,44 @@ a.button {
 }
 .panel-editor {
   flex: 1;
+}
+/* computer: drag a column's right edge to make it wider (ColumnResizer) */
+.panel-sidebar,
+.panel-list {
+  position: relative;
+}
+.col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 8px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+.col-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 120ms;
+}
+.col-resizer:hover::after,
+body.col-resizing .col-resizer::after {
+  background: var(--accent);
+}
+body.col-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+@media (pointer: coarse) and (hover: none) {
+  .col-resizer {
+    display: none;
+  }
 }
 .panel-sidebar {
   --pw: var(--sidebar-w);

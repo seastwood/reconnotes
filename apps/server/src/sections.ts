@@ -199,12 +199,26 @@ function findableLines(text: string): string[] {
 /** The line Ask adds to a referenced rule cut to its part – not the note's own words. */
 export const ASKS_NOTE = /^\(Only “[^”]*” of [A-Z]{1,3}\d{1,4} applies here/
 
-/** findableLines, each table cell with its row's first cell ("+10 Pts") – what it's in the table for. */
+/**
+ * findableLines, each table cell with its row's first cell and that column's heading ("PENALTY: +10 Pts")
+ * – what it's in the table for. Without the heading "+10 Pts" reads like points scored, not a penalty.
+ */
 function labelledLines(text: string): { raw: string; label?: string }[] {
+  let heading: string | null = null
+  let inTable = false
   return text.split('\n').flatMap((l) => {
-    if (!/^\s*\|/.test(l)) return [{ raw: l }]
+    if (!/^\s*\|/.test(l)) {
+      inTable = false
+      return [{ raw: l }]
+    }
     const cells = l.split('|').filter((c) => c.trim() && !/^[\s:-]+$/.test(c))
-    const label = cells.length > 1 ? plainLine(cells[0]) : ''
+    // a table's first row is its headings
+    if (!inTable) {
+      inTable = true
+      heading = cells.length > 1 ? plainLine(cells[0]) : null
+    }
+    const first = cells.length > 1 ? plainLine(cells[0]) : ''
+    const label = first && heading && heading !== first && heading.length <= 30 ? `${heading}: ${first}` : first
     return cells.flatMap((c, i) =>
       // a list in a cell ("- one - two"): each item is a paragraph of its own in the note
       c.split(/\s+-\s+(?=[\p{Lu}(\d])|<br\s*\/?>/u).map((raw) => ({ raw, ...(i > 0 && label && label.length <= 40 ? { label } : {}) })),
@@ -389,4 +403,36 @@ const MEASURE = /(\d+(?:\.\d+)?)\s*-?\s*(”|"|''|in\b\.?|inch(?:es)?|ft\b|feet|
 const unitOf = (u: string) => {
   const l = u.toLowerCase().replace(/\.$/, '')
   return /^(”|"|''|in|inch|inches)$/.test(l) ? 'in' : /^(ft|feet|foot)$/.test(l) ? 'ft' : /^(lb|lbs|pound|pounds)$/.test(l) ? 'lb' : /^(s|sec|second|seconds)$/.test(l) ? 's' : /^(pt|pts|point|points)$/.test(l) ? 'pt' : l
+}
+
+/**
+ * A note's outline from its sections: its parts, with their subparts, those read marked ★ –
+ * the big picture a few passages don't give (a penalty table, a definitions appendix, an FAQ).
+ */
+export function outline(sections: Section[], readPaths: Set<string>, limit = 1400): string {
+  const paths = sections.map((x) => x.path).filter((p) => p.length)
+  if (!paths.length) return ''
+  // the levels every section shares ("Contents"): left out
+  let skip = 0
+  while (paths.every((p) => p.length > skip + 1 && p[skip] === paths[0][skip])) skip++
+  const tops = new Map<string, { read: boolean; subs: Map<string, boolean> }>()
+  for (const p of paths) {
+    const [a, b] = p.slice(skip)
+    if (!a) continue
+    const top = tops.get(a) ?? { read: false, subs: new Map<string, boolean>() }
+    tops.set(a, top)
+    const here = readPaths.has(p.join(' › '))
+    if (b) top.subs.set(b, (top.subs.get(b) ?? false) || here)
+    else top.read ||= here
+  }
+  let out = ''
+  for (const [a, { read, subs }] of tops) {
+    const line = `- ${a}${read ? ' ★' : ''}${subs.size ? `: ${[...subs].map(([b, r]) => `${b}${r ? ' ★' : ''}`).join(' · ')}` : ''}\n`
+    if (out.length + line.length > limit) {
+      out += '- …\n'
+      break
+    }
+    out += line
+  }
+  return out.trim()
 }

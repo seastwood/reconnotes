@@ -4,10 +4,12 @@ import type { SyncEngine } from './sync'
 import type { Ai } from './ai'
 import type { MeaningIndex } from './semantic'
 import { annotateDates, describeDate, dueWindow, findDates, shortDate, startOfToday, timeRange, todayLabel } from './timeRange'
-import { aiSkips, noteFilter, type Scope } from './access'
+import { aiSkips, noteFilter, unlockedFilter, type Scope } from './access'
 import { askRefs } from './askHistory'
+import { documentOf } from './references'
+import { overviewOf } from './overview'
 import { reportPartial, reportProgress } from './jobs'
-import { RULE_ID, definesRule, claimMatch, findForClaim, findIn, keyLines, findTextOf, ruleIds, scoreSections, splitSections, type Section } from './sections'
+import { RULE_ID, definesRule, outline, claimMatch, findForClaim, findIn, keyLines, findTextOf, ruleIds, scoreSections, splitSections, type Section } from './sections'
 
 /**
  * Ask your notes
@@ -188,9 +190,14 @@ export async function askNotes(
     .slice(0, 25)
   // "Ask about this note": just those notes, as much of each as fits
   const pinned = (scope.notes ?? []).filter(usable).slice(0, 8)
-  // asked about one note: the notes it refers to ("as described in R402 of the FRC manual"), chosen for it
-  const canRead = noteFilter(sync, { unlocked: scope.unlocked })
-  const refs = pinned.length === 1 ? askRefs(store, pinned[0]).filter((id) => id !== pinned[0] && meta.get(id) && !meta.get(id)!.trashedAt && canRead(id)) : []
+  // asked about one note: the notes it refers to ("as described in R402 of the FRC manual"), chosen for it –
+  // read even in a folder left out of search (you chose them); only a lock keeps them out
+  const canRead = unlockedFilter(sync, scope.unlocked)
+  const readable = (id: string) => id !== pinned[0] && Boolean(meta.get(id)) && !meta.get(id)!.trashedAt && canRead(id)
+  const chosenRefs = pinned.length === 1 ? askRefs(store, pinned[0]).filter(readable) : []
+  // the rest of each one's document (a manual split into chapters): read only for the rules the note points to
+  const siblings = new Set(chosenRefs.flatMap((id) => documentOf(store, id)).filter((id) => readable(id) && !chosenRefs.includes(id)))
+  const refs = [...chosenRefs, ...siblings]
   const isRef = new Set(refs)
   if (pinned.length) ids = [...pinned, ...refs]
   // a question about a time ("yesterday", "last week", "on 10/5"): the notes
@@ -215,6 +222,8 @@ export async function askNotes(
   let rest: Section[] = []
   /** every section of the notes asked about (a whole manual, for "Ask about this note") */
   let everySection: Section[] = []
+  /** …and every section before a referenced note was cut to the rules taken from it (its glossary, for terms) */
+  let wholeSections: Section[] = []
   /** the rules (and their parts) the main note takes from the notes it refers to */
   let onlyPointed: Map<string, string | null> | null = null
   let context = ''
@@ -256,23 +265,34 @@ export async function askNotes(
     for (const id of ids) {
       const doc = sync.getDoc(noteDocName(id))
       if (!doc) continue
-      const md = annotateDates(noteToMarkdown(doc, { attachmentText: true }), now, tz)
+      // an attached PDF (a manual) whole: it's read by sections, and R402 is far past the start
+      const md = annotateDates(noteToMarkdown(doc, { attachmentText: true, attachmentTextLimit: 2_000_000 }), now, tz)
       if (!md.trim()) continue
       if (md.length <= SMALL_NOTE) all.push({ noteId: id, path: [], text: md.trim(), index: 0 })
       else all.push(...splitSections(id, meta.get(id)!.title, md))
     }
     // the main note names what it takes from a referenced one ("as described in the “A. Padding” section of R402"):
     // only that is read from it – the rest of R402, and the referenced document's other rules, don't apply
+    wholeSections = [...all]
     if (refs.length) {
       const mainText = all.filter((x) => !isRef.has(x.noteId)).map((x) => x.text).join('\n')
+      // another chapter of a chosen reference: only where it defines a rule the note (or the question) names
+      if (siblings.size) {
+        const named = [...new Set([...[...mainText.matchAll(RULE_ID)].map((m) => m[0]), ...rules])]
+        all.splice(0, all.length, ...all.filter((x) => !siblings.has(x.noteId) || named.some((r) => definesRule(x.text, r))))
+      }
       const pointed = pointedRules(mainText, all.filter((x) => isRef.has(x.noteId)).map((x) => x.text))
       if (pointed.size) {
-        const narrowed: Section[] = []
-        for (const sec of all) {
-          if (!isRef.has(sec.noteId)) narrowed.push(sec)
-          else {
-            const text = onlyRules(sec.text, pointed)
-            if (text) narrowed.push({ ...sec, text })
+        const narrowed: Section[] = all.filter((sec) => !isRef.has(sec.noteId))
+        // each rule out of its whole note: a long section is read in pieces, and a rule can run on
+        // from one into the next ("R402 … consist of the following:" | "Padding – A minimum of…")
+        for (const id of new Set(all.filter((x) => isRef.has(x.noteId)).map((x) => x.noteId))) {
+          const secs = all.filter((x) => x.noteId === id).sort((a, b) => a.index - b.index)
+          const whole = secs.map((x) => x.text.replace(/^#{1,6}\s.*\(continued\)\s*\n+/, '')).join('\n\n')
+          for (const [r, part] of pointed) {
+            const at = secs.find((x) => definesRule(x.text, r))
+            const text = at ? onlyRules(whole, new Map([[r, part]])) : ''
+            if (at && text) narrowed.push({ ...at, text })
           }
         }
         all.splice(0, all.length, ...narrowed)
@@ -339,6 +359,38 @@ export async function askNotes(
   // the lines most about the question – asked about one note (a manual), from anywhere in
   // it, not only the parts read (a part not read becomes a source of its own, so it's cited)
   const keyed: { n: number; line: string }[] = []
+  /** the big picture: how the note is laid out (what was read marked), and the terms the key lines use, defined */
+  let bigPicture = ''
+  // the outline of the note asked about – or of the notes most read – with the parts read marked ★
+  const outlineFor = () => {
+    const counts = new Map<string, number>()
+    for (const x of sources) counts.set(x.noteId, (counts.get(x.noteId) ?? 0) + 1)
+    const ids = pinned.length ? pinned.slice(0, 1) : [...counts].filter(([, c]) => c >= 3).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([id]) => id)
+    return ids
+      .map((id) => {
+        const readPaths = new Set(sources.filter((x) => x.noteId === id && x.section).map((x) => x.section!))
+        const out = outline(everySection.filter((x) => x.noteId === id), readPaths)
+        const title = meta.get(id)?.title || 'Untitled'
+        // what the whole note is, written ahead (see overview.ts)
+        const ov = overviewOf(store, id)
+        return [ov ? `What "${title}" is (an overview of the whole note):\n${ov}` : '', out ? `How "${title}" is laid out (★ = the parts below):\n${out}` : ''].filter(Boolean).join('\n\n')
+      })
+      .filter(Boolean)
+      .join('\n\n')
+  }
+  // the CAPITALISED terms the key lines use ("ROBOT VOLUME"), as the notes define them – a glossary, a definitions list
+  const termsFor = () => {
+    const terms = [...new Set(keyed.slice(0, 6).flatMap((k) => [...k.line.matchAll(TERM)].map((m) => m[0].trim())))].filter((t) => !STOP_TERMS.has(t)).sort((a, b) => b.length - a.length)
+    const out: string[] = []
+    for (const t of terms) {
+      if (out.length >= 5) break
+      // a longer term already given covers this one ("ROBOT VOLUME" covers "ROBOT")
+      if (out.some((o) => o.startsWith(`- ${t} `) || o.slice(2, o.indexOf(':')).includes(t))) continue
+      const def = defineIn(wholeSections, t)
+      if (def && !context.includes(def.line.slice(0, 60))) out.push(`- ${t}: ${clip(def.line, 260)} (in "${shortTitle(meta.get(def.noteId)?.title ?? '')}")`)
+    }
+    return out.length ? `Terms these lines use, as your notes define them:\n${out.join('\n')}` : ''
+  }
   if (!range) {
     const pool = new Map(texts)
     const unread = new Map<number, Section>()
@@ -350,7 +402,12 @@ export async function askNotes(
     }
     const added = new Map<Section, number>()
     const noteOfN = (n: number) => (n < 0 ? unread.get(n)?.noteId : sources.find((x) => x.n === n)?.noteId)
-    for (const l of keyLines(pool, words, rules, 4, 0.9, (n) => (isRef.has(noteOfN(n) ?? '') ? 0.5 : 1))) {
+    // about this question: its own words and rules – a follow-up's lines aren't the last question's
+    // (one that names nothing – "and the second one?" – goes by the conversation's)
+    const ownRules = ruleIds(question)
+    const keyWords = ownWords.length ? ownWords : words
+    const keyRules = ownWords.length || ownRules.length ? ownRules : rules
+    for (const l of keyLines(pool, keyWords, keyRules, 4, 0.9, (n) => (isRef.has(noteOfN(n) ?? '') ? 0.5 : 1))) {
       const sec = unread.get(l.n)
       if (sec && !added.has(sec)) {
         add(sec.noteId, sec.text, sec)
@@ -368,15 +425,26 @@ export async function askNotes(
         for (const r of onlyPointed.keys()) {
           if (given.has(r) || !new RegExp(`\\b${r}\\b`).test(k.line)) continue
           let n = sources.find((x) => isRef.has(x.noteId) && definesRule(texts.get(x.n) ?? '', r))?.n
+          const def = n === undefined ? everySection.find((x) => isRef.has(x.noteId) && definesRule(x.text, r)) : undefined
+          if (n === undefined && !def) continue
+          // only when the question is about it: names the rule or the part, or most of its words are the rule's
+          // ("can the bumper perimeter have gaps?" isn't about R402's padding, though R12 points to it)
+          const part = onlyPointed.get(r)
+          const ruleText = norm(n !== undefined ? texts.get(n)! : def!.text)
+          const about =
+            keyRules.includes(r) ||
+            (part !== null && part !== undefined && keyWords.some((w) => norm(part).split(' ').some((p) => p.length > 2 && (p.startsWith(w) || w.startsWith(p))))) ||
+            keyWords.filter((w) => ruleText.includes(stem(w))).length >= Math.max(2, Math.ceil(keyWords.length * 0.6))
+          if (!about) continue
           if (n === undefined) {
-            const def = everySection.find((x) => isRef.has(x.noteId) && definesRule(x.text, r))
-            if (!def) continue
-            add(def.noteId, def.text.length > PER_NOTE ? excerpt(def.text, [r.toLowerCase(), ...words], PER_NOTE) : def.text, def)
+            add(def!.noteId, def!.text.length > PER_NOTE ? excerpt(def!.text, [r.toLowerCase(), ...words], PER_NOTE) : def!.text, def!)
             n = sources.length
           }
           const text = onlyRules(texts.get(n)!, new Map([[r, onlyPointed.get(r) ?? null]]))
           const line = text
             .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+            // a PDF's page footer caught mid-rule ("Section 8 ROBOT Construction Rules (R) V11 84 of 164")
+            .replace(/\s(?:Section \d+\b[^•\n]{1,60}?\s)?V\d+(?:\.\d+)?\s+\d+ of \d+(?=\s)/g, ' ')
             .replace(/^\s*[-*]\s+/gm, '• ')
             .replace(/\s+/g, ' ')
             .trim()
@@ -387,6 +455,33 @@ export async function askNotes(
         }
       }
     }
+    // a line pointing elsewhere in its note ("see section 6.1.7 ZONE SPECIFIC RESTRICTIONS"): that section too
+    const followed = new Set<string>()
+    for (const k of keyed.slice(0, 6)) {
+      const id = noteOfN(k.n)
+      if (!id) continue
+      for (const m of k.line.matchAll(SECTION_REF)) {
+        const num = m[1].replace(/\.$/, '')
+        if (followed.size >= 2 || followed.has(`${id}|${num}`) || context.length > TOTAL * 1.25) continue
+        const at = (x: Section) => x.noteId === id && (x.path.at(-1) ?? '').startsWith(`${num} `)
+        if (sources.some((x) => x.noteId === id && x.section && at({ noteId: id, path: x.section.split(' › '), text: '', index: 0 }))) continue
+        // the section (its first piece, or the piece most about the question)
+        const secs = everySection.filter(at)
+        let sec: Section | undefined = secs.find((x) => keyWords.some((w) => x.text.toLowerCase().includes(w))) ?? secs[0]
+        let text = sec ? excerpt(sec.text, keyWords, 1500) : ''
+        // not a heading (a PDF's plain line "6.1.7 ZONE SPECIFIC RESTRICTIONS"): from that line on
+        if (!sec) {
+          const starts = new RegExp(`(?:^|\\n)\\s*(?:\\*\\*)?${num.replace(/\./g, '\\.')}\\s+\\S`)
+          sec = everySection.find((x) => x.noteId === id && starts.test(x.text) && !k.line.includes(x.text.slice(0, 80)))
+          if (sec) text = sec.text.slice(starts.exec(sec.text)!.index).trim().slice(0, 1500)
+        }
+        if (!sec || !text) continue
+        followed.add(`${id}|${num}`)
+        add(sec.noteId, text, sec)
+        read.add(sec)
+      }
+    }
+    bigPicture = [outlineFor(), termsFor()].filter(Boolean).join('\n\n')
   }
   const key = (_context: string) => {
     const lines = keyed
@@ -394,6 +489,8 @@ export async function askNotes(
       ? `\n\nThe lines of the notes above most about the question – answer from these first, and give every value in them that answers it (each limit, with when it applies: e.g. one at the start and another during a match):\n${lines.map((l) => `[${l.n}] ${l.line}`).join('\n')}`
       : ''
   }
+  // the documents referred to, as the AI is told: those chosen, and the other chapters read from
+  const refsNamed = () => [...new Set([...chosenRefs, ...sources.map((x) => x.noteId).filter((id) => siblings.has(id))])]
   const promptFor = (context: string) => `Answer the question using only the notes below (my own notes). Lines starting with ✍️ are handwriting, 📷 text from pictures and 🎙️ recordings.
 
 - Start with the answer, not a restatement of the question. Then explain it: give every relevant detail the notes give – each value with its unit, and the conditions it applies under (for example one limit at the start and another during a match).
@@ -403,11 +500,13 @@ export async function askNotes(
 - After each fact or item, cite the note it came from like [1] or [2][3].
 - If the notes don't contain the answer, say so plainly – don't guess or use outside knowledge.${
     refs.length
-      ? `\n- "${meta.get(pinned[0])?.title || 'The main note'}" is the main document; ${refs.map((id) => `"${meta.get(id)?.title || 'Untitled'}"`).join(', ')} ${refs.length === 1 ? 'is' : 'are'} referred to by it. The main document decides: a referenced document's rule applies only where the main document points to it (e.g. "as described in R402"). Where the main document says something itself, or the two differ, give the main document's rule – not the referenced one's. When a fact comes from a referenced document, say so ("in the FRC manual…"). Where the main document points to a referenced rule for details ("constructed as described in R402"), give those details from it – each value with its unit.`
+      ? `\n- "${meta.get(pinned[0])?.title || 'The main note'}" is the main document; ${refsNamed().map((id) => `"${meta.get(id)?.title || 'Untitled'}"`).join(', ')} ${refsNamed().length === 1 ? 'is' : 'are'} referred to by it. The main document decides: a referenced document's rule applies only where the main document points to it (e.g. "as described in R402"). Where the main document says something itself, or the two differ, give the main document's rule – not the referenced one's. When a fact comes from a referenced document, say so ("in the FRC manual…"). Where the main document points to a referenced rule for details ("constructed as described in R402"), give those details from it – each value with its unit.`
       : ''
   }
 - Don't draw conclusions the notes don't state: a rule only allows or forbids what it says. When no line answers the question directly, say so, and give what the notes do say about it (including any exceptions, like gaps that are allowed).
 - Don't add details the notes don't say (dates, days, names, what happened at a meeting). Repeat items in the note's own words.
+- Before answering, work out what each line you use is – a requirement, a penalty, a definition, an exception, an example or a question and answer – from where it is in the note (its section) and what it says, and answer with that in mind. Where a line points to a section or uses a defined term given below, use what it points to.
+- Read a table's values with their column heading: "+10 Pts" under PENALTY is a penalty against the team that broke the rule, not points it earns.
 - Answer in the language of the question.
 
 Today is ${todayLabel(now, tz)}.${range && !pinned.length ? `\nThe question is about ${range.label}: the notes below are the ones written or edited then.` : ''}
@@ -418,12 +517,15 @@ ${
       : ''
   }${history.length ? 'Follow-up question' : 'Question'}: ${question}
 
-Notes:${context}${key(context)}
+Notes:${context}${key(context)}${bigPicture ? `\n\n${bigPicture}` : ''}
 
 ${history.length ? 'Follow-up question' : 'Question'} (again): ${question}`
 
   // the answer as it's written: the app shows it growing, with its citations linked
-  let { text: raw, agent } = await ai.ask(promptFor(context), (soFar) => reportPartial({ answer: listify(soFar), sources }))
+  // a question that needs reasoning, not a lookup: the AI thinks it through first (see needsReasoning)
+  const reason = needsReasoning(question)
+  if (reason) reportProgress('Thinking it through…')
+  let { text: raw, agent } = await ai.ask(promptFor(context), (soFar) => reportPartial({ answer: listify(soFar), sources }), { reason })
   // not in what was read: a second look, in the sections not read yet (a manual
   // can say "no taller than 18 in." where the question asked for "max height")
   if (NOT_FOUND.test(raw) && rest.length) {
@@ -437,9 +539,10 @@ ${history.length ? 'Follow-up question' : 'Question'} (again): ${question}`
       more++
     }
     if (more) {
+      // the first answer stays on screen while it looks (wiping it to write another looked like a restart)
       reportProgress('Not in the first part it read – looking further…')
-      reportPartial({ answer: '', sources })
-      const again = await ai.ask(promptFor(context), (soFar) => reportPartial({ answer: listify(soFar), sources }))
+      reportPartial({ answer: listify(raw), sources, looking: 'Not in the first part it read – looking further…' })
+      const again = await ai.ask(promptFor(context), undefined, { reason })
       // found it there: that answer; else the first one stands
       if (!NOT_FOUND.test(again.text)) ({ text: raw, agent } = again)
     }
@@ -463,6 +566,8 @@ ${history.length ? 'Follow-up question' : 'Question'} (again): ${question}`
     text = text.replace(new RegExp(`\\s*(?:\\b(?:in|from|of|see)\\s+)?(?:the\\s+)?["“'‘]${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["”'’](?:\\s+(?:note|manual|document))?`, 'g'), '')
   // a citation to a source that doesn't say it, when another one does: that one
   text = recite(text, texts, sources)
+  // …and by the figures it gives (2.25 in., 4 ½ in.), which another source has and the cited one hasn't
+  text = reciteByFigures(text, texts)
   // …and a short list item ("Walk dogs"), by which source has its words
   text = reciteByWords(text, texts)
   // a fact without a citation: cited to the source it came from
@@ -481,7 +586,9 @@ ${history.length ? 'Follow-up question' : 'Question'} (again): ${question}`
     const key = keyed
     // the best line gives figures (40”, 60”): only lines that give figures too
     const figures = /\d/.test(key[0]?.line ?? '')
-    const quote = key.filter((l) => (!figures || /\d/.test(l.line)) && !quoted(text, l.line)).slice(0, 4)
+    // a referenced rule's details the answer already gives (it cites them): not quoted again
+    const given = (l: { n: number; line: string }) => l.line.startsWith('(') && isRef.has(sources.find((x) => x.n === l.n)?.noteId ?? '') && new RegExp(`\\[${l.n}\\]`).test(text)
+    const quote = key.filter((l) => (!figures || /\d/.test(l.line)) && !quoted(text, l.line) && !given(l)).slice(0, 4)
     // a "no" when the most relevant rule says something is permitted: the answer may be wrong – say so
     if (yesNo && key[0] && saysNo(text) && PERMITS.test(key[0].line))
       text += `\n\n**Check this:** the answer says no, but the note’s most relevant line allows some of it (“${clip(sentencesOf(key[0].line).find((x) => PERMITS.test(x)) ?? key[0].line, 200)}”) [${key[0].n}].`
@@ -504,6 +611,41 @@ ${history.length ? 'Follow-up question' : 'Question'} (again): ${question}`
 }
 
 const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+/**
+ * A question that needs reasoning – a judgement from rules, a consequence, a comparison, a why – not
+ * a lookup ("what is the max height?"). Those get thinking time; lookups don't need it.
+ */
+export function needsReasoning(question: string): boolean {
+  const q = question.trim().toLowerCase()
+  // yes/no about what's allowed, or what follows: "can we…", "is it legal…", "would this…", "do I have to…"
+  if (/^(?:can|could|may|might|should|would|will|must|is it|are we|am i|are they|is (?:a|an|the|this|that|my|our)|do (?:we|i|they|you)|does (?:a|an|the|this|that|it|my|our)|did|have to|has to)\b/.test(q)) return true
+  // why, what if, consequences, comparisons, exceptions
+  if (/\b(?:why|how come|what (?:happens|if|would)|what's the difference|difference between|compare|compared|versus|vs\.?|better|worse|instead of|exception|loophole|allowed|legal|illegal|permitted|violat\w*|count(?:s)? as|still (?:count|legal|allowed)|if (?:we|i|they|our|my|a|an|the)\b|strategy|best way|should we)\b/.test(q)) return true
+  return false
+}
+
+/** "see section 6.1.7", "per Section 4.6", "(section 7.2 GENERAL ROBOT DESIGN)" – one section, not "Sections 5 and 6" */
+const SECTION_REF = /\b(?:see|per|in|under|refer to|described in|listed in)?\s*(?:section|§)\s*(\d+(?:\.\d+){0,3}\.?)(?!\s*(?:and|or|-|–|to)\s*\d)/gi
+
+/** A term a manual writes in capitals ("ROBOT VOLUME", "MATCH"): one to three words. */
+const TERM = /\b[A-Z][A-Z'’-]{2,}(?:\s+[A-Z][A-Z'’-]{1,}){0,2}\b/g
+const STOP_TERMS = new Set(['PENALTY', 'NOTE', 'NOTES', 'FAQ', 'TBD', 'AND', 'THE', 'FOR', 'NOT', 'YES', 'PTS', 'FRC', 'FIRST', 'USA', 'LED', 'CAN', 'PWM', 'USB', 'PDF'])
+
+/** Where a term is defined: a line that starts with it and then says what it is ("ROBOT VOLUME: …", "| MATCH | a 2:30 period … |"). */
+export function defineIn(sections: Section[], term: string): { noteId: string; line: string } | null {
+  const t = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const starts = new RegExp(`^\\s*(?:[-*]\\s+|#{1,6}\\s+|\\|\\s*)?(?:\\*\\*)?${t}s?(?:\\*\\*)?\\s*(?:[:–—|]|-\\s|\\(|\\s(?:is|are|means|refers to)\\s)`)
+  for (const sec of sections)
+    for (const raw of sec.text.split('\n')) {
+      if (!starts.test(raw)) continue
+      const line = raw.replace(/^\s*[-*|#\s]+/, '').replace(/\*\*/g, '').replace(/\s*\|\s*/g, ' – ').replace(/[\s–]+$/, '').trim()
+      // a definition says something: not a heading of the term alone
+      if (line.length >= term.length + 15 && line.length <= 600) return { noteId: sec.noteId, line }
+    }
+  return null
+}
+
 
 /**
  * The rules a main document takes from the documents it refers to – those it
@@ -538,17 +680,24 @@ export function onlyRules(text: string, pointed: Map<string, string | null>): st
       const name = label.replace(/^\(?[a-z][.)]\s*/, '')
       const lettered = (l: string) => /^\s*(?:[-*]\s+|\*\*)?\(?[A-Z][.)]\s/.test(l)
       const named = (l: string) => /^\s*[-*]\s+\**\p{Lu}[\p{L}]+(?:[ /&][\p{L}]+){0,3}\**\s*[–—:-]\s/u.exec(l)
+      // …or without the bullets too (a PDF's plain lines: "Padding – A minimum of…")
+      const plain = (l: string) => /^\s*\**\p{Lu}[\p{L}]+(?:[ /&][\p{L}]+){0,3}\**\s*[–—]\s/u.exec(l)
       let partAt = lettered
       let from = block.findIndex((l) => lettered(l) && l.toLowerCase().replace(/\*/g, '').includes(label))
       if (from < 0) {
         partAt = (l) => Boolean(named(l))
         from = block.findIndex((l) => named(l)?.[0].replace(/[-*\s–—:]+/g, ' ').trim().toLowerCase() === name)
       }
+      if (from < 0) {
+        partAt = (l) => Boolean(plain(l))
+        from = block.findIndex((l) => plain(l)?.[0].replace(/[-*\s–—:]+/g, ' ').trim().toLowerCase() === name)
+      }
       if (from > 0) {
         let to = from + 1
         while (to < block.length && !partAt(block[to])) to++
         const opening = block.slice(0, block.findIndex((l) => partAt(l)))
-        block = [...opening, ...block.slice(from, to), `(Only “${part}” of ${r} applies here – the main document points to that part alone.)`]
+        // (cut down already – read again for the lines most about the question: the note once)
+        block = [...opening, ...block.slice(from, to).filter((l) => !l.startsWith('(Only “')), `(Only “${part}” of ${r} applies here – the main document points to that part alone.)`]
       }
     }
     out.push(block.join('\n').trim())
@@ -701,6 +850,59 @@ function sentenceAround(answer: string, at: number, len: number): string {
   return answer.slice(start, end).replace(/\[\d+\]/g, ' ')
 }
 
+/** Every fraction character, as a number (½, ⅝, …). */
+const FRACTION: Record<string, number> = {
+  '½': 1 / 2, '⅓': 1 / 3, '⅔': 2 / 3, '¼': 1 / 4, '¾': 3 / 4, '⅕': 1 / 5, '⅖': 2 / 5, '⅗': 3 / 5, '⅘': 4 / 5, '⅙': 1 / 6, '⅚': 5 / 6,
+  '⅐': 1 / 7, '⅛': 1 / 8, '⅜': 3 / 8, '⅝': 5 / 8, '⅞': 7 / 8, '⅑': 1 / 9, '⅒': 1 / 10,
+}
+const FRACTION_CHARS = `[${Object.keys(FRACTION).join('')}]`
+/**
+ * The figures a text gives, as numbers – "2 ¼", "2¼", "2 1/4", "2-1/4", "2.25" and "2,25" alike, "3/4"
+ * and "⅝" on their own too. Not rule numbers (R12), citations ([1]), nor small whole numbers (1, 2) –
+ * they're everywhere. (Numbers, not units: "57 mm" isn't "2.25 in.")
+ */
+export function figuresIn(t: string): number[] {
+  const s = t
+    .replace(/\[\d+\]/g, ' ')
+    .replace(/\u2044/g, '/') // the fraction slash
+    // a whole number and a fraction character: "2 ¼", "2¼", "2-¼"
+    .replace(new RegExp(`(\\d+)[\\s-]*(${FRACTION_CHARS})`, 'g'), (_, a: string, f: string) => ` ${Number(a) + FRACTION[f]} `)
+    // a whole number and a typed fraction: "2 1/4", "2-1/4"
+    .replace(/(?<![\d/.])(\d+)[\s-]+(\d+)\/(\d+)(?![\d/])/g, (m, a: string, b: string, c: string) => (Number(c) > Number(b) ? ` ${Number(a) + Number(b) / Number(c)} ` : m))
+    // a typed fraction on its own: "3/4", "5/16" – a measurement's halves, quarters, … (not a date: 10/22)
+    .replace(/(?<![\d/.])(\d{1,2})\/(2|3|4|5|8|10|16|32|64)(?![\d/])/g, (m, b: string, c: string) => (Number(c) > Number(b) && Number(b) > 0 ? ` ${Number(b) / Number(c)} ` : m))
+    .replace(new RegExp(FRACTION_CHARS, 'g'), (f) => ` ${FRACTION[f]} `)
+  const out: number[] = []
+  // (a comma before one or two digits is a decimal one – "2,25"; "1,500" is fifteen hundred)
+  for (const m of s.matchAll(/(?<![\p{L}\d.\-/])(?:\d{1,3}(?:,\d{3})+(?![\d,])|\d+(?:\.\d+|,\d{1,2}(?!\d))?)(?![\d/])/gu)) {
+    const v = Number(/,\d{3}/.test(m[0]) ? m[0].replace(/,/g, '') : m[0].replace(',', '.'))
+    if (Number.isFinite(v) && (v % 1 !== 0 || v >= 3)) out.push(v)
+  }
+  return out
+}
+const hasFigure = (figs: number[], v: number) => figs.some((x) => Math.abs(x - v) < 0.01)
+
+/**
+ * A citation after figures its source doesn't give, when another source gives them all ("padding of
+ * 2.25 in. [1]" – the main note's [1] has no 2.25, the FRC manual's [12] has "2 ¼ in."): that source.
+ * The figures are those since the last citation, or the sentence's start.
+ */
+export function reciteByFigures(answer: string, texts: Map<number, string>): string {
+  const figs = new Map([...texts].map(([n, t]) => [n, figuresIn(t)]))
+  const ends = sentenceEnds(answer)
+  let last = 0
+  return answer.replace(/(?:\[\d+\])+/g, (group, at: number) => {
+    const start = Math.max(last, ...ends.filter((e) => e <= at))
+    last = at + group.length
+    const want = [...new Set(figuresIn(answer.slice(start, at)))]
+    if (!want.length) return group
+    const ns = [...group.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]))
+    if (ns.some((n) => want.some((v) => hasFigure(figs.get(n) ?? [], v)))) return group
+    const by = [...figs].find(([, f]) => want.every((v) => hasFigure(f, v)))
+    return by ? `[${by[0]}]` : group
+  })
+}
+
 /** Citations to a source that doesn't say what the sentence says, when another source plainly does: that one. */
 export function recite(answer: string, texts: Map<number, string>, sources: AskSource[] = []): string {
   return answer.replace(/(?:\[\d+\])+/g, (group, at: number) => {
@@ -732,8 +934,14 @@ export async function askGeneral(
   question: string,
   when: { tzOffset?: number; now?: number } = {},
   history: AskTurn[] = [],
+  /** asked in a note's chat: that note (the parts about the question) and what it points to in its references */
+  about = '',
 ): Promise<{ answer: string; sources: AskSource[]; general: true; agent: string }> {
-  const prompt = `You're a helpful assistant. Answer the request below from what you know – it isn't about any notes.
+  const prompt = `You're a helpful assistant. Answer the request below from what you know${
+    about
+      ? `. It's asked while reading the note below (with the rules it points to in the documents it refers to): use them where they answer it, and say when you go beyond them.\n\n${about}\n`
+      : ' – it isn\'t about any notes.'
+  }
 
 - Be practical and complete, without filler or chit-chat. Start with the answer.
 - Write in Markdown: short headings where they help, lists for things to get or do (a recipe: its ingredients as a list with amounts, then numbered steps), and "- [ ] " checklists for tasks.
@@ -744,6 +952,43 @@ Today is ${todayLabel(when.now ?? Date.now(), when.tzOffset ?? 0)}.
 ${history.length ? `The conversation so far (the request may refer to it):\n${history.map((h) => `Q: ${h.question}\nA: ${h.answer.slice(0, 3000)}`).join('\n\n')}\n\n` : ''}Request: ${question}`
   const { text, agent } = await ai.chat(prompt, (soFar) => reportPartial({ answer: soFar, sources: [], general: true }))
   return { answer: text, sources: [], general: true, agent }
+}
+
+/**
+ * What "Anything" is given when asked in a note's chat: the note's parts about the question, and
+ * the rules it (or the question) names, from the notes it refers to – the same ones "This note" reads.
+ */
+export function noteContext(store: Store, sync: SyncEngine, noteId: string, question: string, scope: Scope = {}, history: AskTurn[] = []): string {
+  const meta = sync.noteMeta()
+  const canRead = unlockedFilter(sync, scope.unlocked)
+  const ok = (id: string) => Boolean(meta.get(id)) && !meta.get(id)!.trashedAt && canRead(id)
+  if (!ok(noteId)) return ''
+  const textOf = (id: string) => {
+    const doc = sync.getDoc(noteDocName(id))
+    return doc ? noteToMarkdown(doc, { attachmentText: true, attachmentTextLimit: 2_000_000 }) : ''
+  }
+  const asked = [question, ...history.map((h) => h.question)].join(' ')
+  const words = asked
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}_]+/u)
+    .filter((w) => w.length >= 3 && !STOP.has(w))
+  const rules = ruleIds(asked)
+  const main = textOf(noteId)
+  let out = `=== "${meta.get(noteId)!.title || 'Untitled'}" (the note) ===\n${excerpt(main, [...words, ...rules.map((r) => r.toLowerCase())], PER_NOTE * 2)}`
+  const chosen = askRefs(store, noteId).filter((id) => id !== noteId && ok(id))
+  const refs = [...new Set([...chosen, ...chosen.flatMap((id) => documentOf(store, id))])].filter((id) => id !== noteId && ok(id))
+  if (refs.length) {
+    const texts = new Map(refs.map((id) => [id, textOf(id)]))
+    const pointed = pointedRules(main, [...texts.values()])
+    // a rule the question asks about that only a reference defines
+    for (const r of rules) if (!pointed.has(r) && [...texts.values()].some((t) => definesRule(t, r))) pointed.set(r, null)
+    for (const [r, part] of pointed) {
+      const id = refs.find((x) => definesRule(texts.get(x)!, r))
+      const text = id ? onlyRules(texts.get(id)!, new Map([[r, part]])) : ''
+      if (text && out.length < TOTAL) out += `\n\n=== ${r} in "${meta.get(id!)!.title || 'Untitled'}" (a document the note refers to) ===\n${text.slice(0, PER_NOTE)}`
+    }
+  }
+  return out.slice(0, TOTAL)
 }
 
 /** a sentence saying the notes don't say something ("no explicit rules are stated in the notes") */

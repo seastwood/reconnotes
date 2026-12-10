@@ -5,14 +5,15 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import * as Y from 'yjs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { WORKSPACE_DOC, createFolder, createNote, getContent, getNotes, noteDocName } from '@reconnotes/core'
+import { WORKSPACE_DOC, createFolder, createNote, updateFolder, getContent, getNotes, noteDocName } from '@reconnotes/core'
 import { annotateDates, findDates, timeRange } from '../src/timeRange'
 import { setAskRefs } from '../src/askHistory'
 import { findReferences, setIgnoredRef } from '../src/references'
 import { unwrapLink } from '../src/webImport'
 import { markdownToNodes } from '../src/importNotes'
 import { updateNote } from '@reconnotes/core'
-import { askNotes, namesIn, unciteAbsence, autoCite, citeByNumber, citeFinds, labelRefs, markInference, onlyRules, pointedRules, recite, reciteByWords, sectionItems } from '../src/ask'
+import { needsOverview, makeOverview, overviewInput } from '../src/overview'
+import { askNotes, needsReasoning, figuresIn, noteContext, namesIn, reciteByFigures, unciteAbsence, autoCite, citeByNumber, citeFinds, labelRefs, markInference, onlyRules, pointedRules, recite, reciteByWords, sectionItems } from '../src/ask'
 import { findIn, keyLines, scoreSections, splitSections } from '../src/sections'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
@@ -102,6 +103,10 @@ describe('dates in notes', () => {
     expect(annotateDates('Eat an Apple by 5/4/26', now, TZ)).toBe('Eat an Apple by 5/4/26 [Mon 4 May 2026, 156 days ago]')
     expect(annotateDates('Fill out paperwork by 10/22/26', now, TZ)).toBe('Fill out paperwork by 10/22/26 [Thu 22 Oct 2026, in 15 days]')
     expect(annotateDates('call back tomorrow, 10/8/2026', now, TZ)).toContain('[Thu 8 Oct 2026, tomorrow]')
+    // not a word that starts like a month, nor a section number's end
+    expect(annotateDates('## 3.7 AprilTag Distribution', now, TZ)).toBe('## 3.7 AprilTag Distribution')
+    expect(annotateDates('Marching band on 12 Marchington Rd', now, TZ)).toBe('Marching band on 12 Marchington Rd')
+    expect(annotateDates('due Sept. 5 or 4 May', now, TZ)).toBe('due Sept. 5 [Sat 5 Sep 2026, 32 days ago] or 4 May [Mon 4 May 2026, 156 days ago]')
   })
 })
 
@@ -647,6 +652,99 @@ describe('what the answer left out', () => {
   })
 })
 
+describe('a table cell beside the line that answers it', () => {
+  it('says what its row is under the column’s heading: a penalty, not points scored', () => {
+    const texts = new Map([
+      [1, 'R01. The ROBOT must start a MATCH inside the STARTING VOLUME of 36” long x 36” wide x 40” tall and not extend beyond the ROBOT VOLUME of 36” long x 36” wide x 60” tall during a MATCH.'],
+      [2, 'Table 4-2: Rule Violation Summary Chart\n\n| PENALTY | Example Violations |\n| --- | --- |\n| +5 Pts | - Pinning longer than 3 seconds |\n| +10 Pts | - Possession of too many GAME PIECES - Being taller than 60-inches - Two (2) ROBOTS trapping |'],
+    ])
+    const lines = keyLines(texts, ['max', 'height', 'robot'], [], 4, 0.9).map((l) => l.line)
+    expect(lines).toContain('PENALTY: +10 Pts – Being taller than 60-inches')
+  })
+})
+
+describe('the big picture', () => {
+  it('gives the note’s outline, follows “see section …”, and defines the terms the key lines use', async () => {
+    const mk = async (id: string, title: string, md: string) => {
+      await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id, title }))
+      await app.sync.change(noteDocName(id), (doc) => void getContent(doc).insert(0, markdownToNodes(md, { attach: () => null, noteFor: () => null })))
+    }
+    const filler = (t: string) => `${t} `.repeat(60)
+    await mk(
+      'bigpicmain0001',
+      'Cookie Chaos manual',
+      [
+        '# 1 INTRODUCTION', filler('The program trains students.'),
+        '# 4 MATCH PLAY', '## 4.6 RULE VIOLATIONS', '| PENALTY | Example Violations |', '| --- | --- |', '| +10 Pts | - Illegal contact in protected ZONES (see section 6.1.7 ZONE SPECIFIC RESTRICTIONS) - Being taller than 60-inches |',
+        '# 6 RULES', '## 6.1 CONDUCT', filler('Be gracious.'), '### 6.1.7 ZONE SPECIFIC RESTRICTIONS', 'G21. A ROBOT may not contact an opponent inside its SAFE ZONE.',
+        '# 7 ROBOT CONSTRUCTION RULES', '## 7.2 GENERAL ROBOT DESIGN', 'R01. The ROBOT must start inside the STARTING VOLUME and not extend beyond the ROBOT VOLUME of 36” x 36” x 60” tall during a MATCH.',
+        '# A Appendix', '## A.1 DEFINITIONS', '- STARTING VOLUME: the space a ROBOT must fit inside at the start of a MATCH, 36” x 36” x 40” tall.', '- SAFE ZONE – the taped area in front of each ALLIANCE’s station.',
+      ].join('\n\n'),
+    )
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'what is the max height of the robot?', null, {}, { notes: ['bigpicmain0001'] })
+    const p = prompts.at(-1)!
+    // the outline, the parts read marked
+    expect(p).toMatch(/How "Cookie Chaos manual" is laid out[^\n]*\n- 1 INTRODUCTION\n- 4 MATCH PLAY: 4.6 RULE VIOLATIONS ★/)
+    expect(p).toMatch(/- 7 ROBOT CONSTRUCTION RULES ★: 7.2 GENERAL ROBOT DESIGN ★/)
+    expect(p).toContain('- A Appendix: A.1 DEFINITIONS')
+    // what the penalty line points to
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'what is the penalty for illegal contact in protected zones?', null, {}, { notes: ['bigpicmain0001'] })
+    expect(prompts.at(-1)).toContain('G21. A ROBOT may not contact an opponent inside its SAFE ZONE.')
+  })
+  it('defines a term from the glossary of a manual the note refers to', async () => {
+    const mk = async (id: string, title: string, md: string) => {
+      await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id, title }))
+      await app.sync.change(noteDocName(id), (doc) => void getContent(doc).insert(0, markdownToNodes(md, { attach: () => null, noteFor: () => null })))
+    }
+    await mk('glossmain00001', 'Trials manual', 'R01. The ROBOT must fit in its ROBOT VOLUME of 36” x 36” x 60” tall during a MATCH.\n\nR12. BUMPERS are required, built as described in the “A. Padding” section of R402.')
+    await mk(
+      'glossfrc000001',
+      '2025 FRC Game Manual',
+      ['# 8 ROBOT Construction Rules', 'R402 *BUMPER construction. BUMPERS must consist of the following:', 'Padding – foam.', '# 12 Glossary', '| Term | Definition |', '| --- | --- |', '| ROBOT VOLUME | the space a ROBOT may occupy: its STARTING VOLUME, and what it may extend into during a MATCH |', '| MATCH | a 2 minute 40 second period of play |'].join('\n\n'),
+    )
+    setAskRefs(app.store, 'glossmain00001', ['glossfrc000001'])
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'what is the max height of the robot?', null, {}, { notes: ['glossmain00001'] })
+    const p = prompts.at(-1)!
+    expect(p).toContain('Terms these lines use, as your notes define them:')
+    expect(p).toContain('- ROBOT VOLUME: ROBOT VOLUME – the space a ROBOT may occupy')
+    expect(p).toContain('(in "2025 FRC Game Manual")')
+  })
+})
+
+describe('reasoning, and the big picture made ahead', () => {
+  it('thinks only for questions that need reasoning', () => {
+    for (const q of ['can the bumper perimeter have gaps in it?', 'Is it legal to extend 70 inches during endgame?', 'what happens if we cross the center line in auton?', 'why is the field so small?', 'what is the difference between the starting volume and robot volume?', 'Does a robot touching the counter count as possession?', 'would two robots trapping one be a penalty?'])
+      expect(needsReasoning(q), q).toBe(true)
+    for (const q of ['what is the max height of the robot?', 'what is the A. Padding section of R402?', 'how many points is a cookie worth?', 'list the game pieces', 'when is the next meeting?'])
+      expect(needsReasoning(q), q).toBe(false)
+  })
+  it('writes a long note’s overview in the background, and Ask gives it with the outline', async () => {
+    await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id: 'overviewnote01', title: 'Game manual' }))
+    const md = ['# 1 INTRODUCTION', 'The game is played by two alliances. '.repeat(40), '# 4 MATCH PLAY', '## 4.5 SCORING', 'Each cookie scores 5 points. '.repeat(40), '## 4.6 RULE VIOLATIONS', 'A penalty adds points to the other alliance. '.repeat(40), '# 7 ROBOT RULES', 'R01. The ROBOT must be no taller than 60 in. during a MATCH. '.repeat(40)].join('\n\n')
+    await app.sync.change(noteDocName('overviewnote01'), (doc) => void getContent(doc).insert(0, markdownToNodes(md, { attach: () => null, noteFor: () => null })))
+    expect(needsOverview(app.store, app.sync, 'overviewnote01')).toBe(true)
+    // what the AI is asked to sum up: the outline and each part's opening, not the whole note
+    const input = overviewInput('Game manual', md)
+    expect(input).toMatch(/^Outline:\n- 1 INTRODUCTION\n- 4 MATCH PLAY: 4.5 SCORING · 4.6 RULE VIOLATIONS\n- 7 ROBOT RULES/)
+    expect(input).toContain('[4 MATCH PLAY › 4.6 RULE VIOLATIONS] A penalty adds points to the other alliance.')
+    expect(input.length).toBeLessThan(md.length)
+    prompts.length = 0
+    const made = await makeOverview(app.store, app.sync, app.ai, 'overviewnote01')
+    expect(prompts.at(-1)).toContain('Write an overview of it for someone who will answer questions about it')
+    expect(made?.text).toBeTruthy()
+    // made for the note as it is: not again until it changes
+    expect(needsOverview(app.store, app.sync, 'overviewnote01')).toBe(false)
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'what is the max height of the robot?', null, {}, { notes: ['overviewnote01'] })
+    expect(prompts.at(-1)).toContain(`What "Game manual" is (an overview of the whole note):\n${made!.text}`)
+    // a short note gets none
+    expect(needsOverview(app.store, app.sync, 'followupmain01')).toBe(false)
+  })
+})
+
 describe('a citation where the sentence names its section', () => {
   it('goes to that section', () => {
     const texts = new Map([
@@ -746,6 +844,143 @@ describe('a note that refers to another (its manual)', () => {
     // and what R12 points to comes right after it in the lines most about the question
     const key = prompts.at(-1)!.split('The lines of the notes above most about the question')[1]
     expect(key).toMatch(/R12\. BUMPERS are required[^\n]*\n\[\d+\] \(R402 in "FRC 2025 Game Manual", which that rule points to\) R402 BUMPER construction\. A\. Padding/)
+  })
+  it('a manual split into chapters: the rule pointed to is read from the chapter that has it, not the one chosen', async () => {
+    const mk = async (id: string, title: string, md: string) => {
+      await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id, title }))
+      await app.sync.change(noteDocName(id), (doc) => void getContent(doc).insert(0, markdownToNodes(md, { attach: () => null, noteFor: () => null })))
+    }
+    await mk('splitmain00001', 'Cookie Chaos rules', 'R12. BUMPERS are required, and shall be constructed as described in the “A. Padding” section of R402 from the FRC 2025 Game Manual.')
+    await mk('splitcontents1', '2025GameManual – Contents', '- 7 Robot Construction\n- 8 Inspection')
+    await mk('splitchapter71', '7 Robot Construction', 'R301 Wires must be labelled.\n\nR402 *BUMPERS must be constructed as follows:\n\nA. Padding: pool noodles of 2 1/2 in. diameter.\n\nB. Backing: 3/4 in. plywood.')
+    await mk('splitchapter81', '8 Inspection', 'R501 Every robot is inspected before it plays.')
+    app.store.setSetting('webImports', {
+      split1: { id: 'split1', url: 'https://pdf.reconnotes/2025GameManual.pdf', follow: false, maxPages: 1, splitPdf: true, folderId: null, contentsNoteId: 'splitcontents1', at: 0, pages: {
+        a: { noteId: 'splitchapter71', hash: '', at: 0, importedOn: '', title: '7 Robot Construction' },
+        b: { noteId: 'splitchapter81', hash: '', at: 0, importedOn: '', title: '8 Inspection' },
+      } },
+    })
+    // the contents note chosen as the manual
+    setAskRefs(app.store, 'splitmain00001', ['splitcontents1'])
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'what is the A. Padding section of R402?', null, {}, { notes: ['splitmain00001'] })
+    expect(prompts.at(-1)).toContain('pool noodles of 2 1/2 in. diameter')
+    // only the part pointed to, and nothing from the chapters it doesn't point to
+    expect(prompts.at(-1)).not.toContain('3/4 in. plywood')
+    expect(prompts.at(-1)).not.toContain('Wires must be labelled')
+    expect(prompts.at(-1)).not.toContain('Every robot is inspected')
+    // "Anything" asked in the note's chat is given the same
+    const about = noteContext(app.store, app.sync, 'splitmain00001', 'what is the A. Padding section of R402?')
+    expect(about).toContain('R12. BUMPERS are required')
+    expect(about).toContain('R402 in "7 Robot Construction"')
+    expect(about).toContain('pool noodles of 2 1/2 in. diameter')
+    expect(about).not.toContain('3/4 in. plywood')
+    app.store.setSetting('webImports', {})
+  })
+  it('a reference in a folder left out of search is still read – the manual as a PDF gives it, letters lost', async () => {
+    const folder = 'nosearchfold01'
+    await app.sync.change(WORKSPACE_DOC, (ws) => {
+      createFolder(ws, { id: folder, name: 'Game Manuals' })
+      updateFolder(ws, folder, { noSearch: true })
+    })
+    const mk = async (id: string, title: string, md: string) => {
+      await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id, title, folderId: folder }))
+      await app.sync.change(noteDocName(id), (doc) => void getContent(doc).insert(0, markdownToNodes(md, { attach: () => null, noteFor: () => null })))
+    }
+    await mk('nosearchmain01', 'MinneTrials 2026 Manual - Cookie Chaos', 'R12. BUMPERS are required, and shall be constructed as described in the “A. Padding” section of R402 from the FRC 2025 Game Manual. The lower edge of the bumpers should be no more than 2.5” above the ground.')
+    await mk(
+      'nosearchfrc001',
+      '2025 FRC Game Manual',
+      [
+        'Figure 8-3 BUMPER coverage requirements',
+        'R402 *BUMPER construction. BUMPERS must consist of the following:',
+        'Padding – A minimum of 2 ¼ in. (~58 mm) depth of foam padding, at least 4 ½ in. (~114 mm) tall.',
+        'Backing – 3/4 in. thick plywood.',
+        'Cover – a durable rugged fabric.',
+        'R403 *BUMPERS must not be wider than the robot.',
+      ].join('\n\n'),
+    )
+    setAskRefs(app.store, 'nosearchmain01', ['nosearchfrc001'])
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'what is the A. Padding section of R402?', null, {}, { notes: ['nosearchmain01'] })
+    expect(prompts.at(-1)).toContain('A minimum of 2 ¼ in. (~58 mm) depth of foam padding')
+    // only the padding part: not the backing or cover, nor the next rule
+    expect(prompts.at(-1)).not.toContain('3/4 in. thick plywood')
+    expect(prompts.at(-1)).not.toContain('not be wider than the robot')
+    expect(noteContext(app.store, app.sync, 'nosearchmain01', 'what is the A. Padding section of R402?')).toContain('depth of foam padding')
+  })
+  it('a rule that runs on from one piece of a long section into the next is read whole', async () => {
+    const mk = async (id: string, title: string, md: string) => {
+      await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id, title }))
+      await app.sync.change(noteDocName(id), (doc) => void getContent(doc).insert(0, markdownToNodes(md, { attach: () => null, noteFor: () => null })))
+    }
+    await mk('piecesmain0001', 'Cookie Chaos manual', 'R12. BUMPERS are required, and shall be constructed as described in the “A. Padding” section of R402 from the FRC 2025 Game Manual.')
+    const intro = 'R401 *BUMPERS must protect all outside corners of the FRAME PERIMETER. ' + 'Each BUMPER segment covers the frame. '.repeat(42)
+    const md = ['## 8.4 BUMPER Rules', intro, 'R402 *BUMPER construction. BUMPERS must consist of the following:', 'Padding – A minimum of 2 ¼ in. (~58 mm) depth of foam padding, at least 4 ½ in. (~114 mm) tall.', 'Backing – 3/4 in. thick plywood.', 'R403 *BUMPERS must not be wider than the robot.'].join('\n\n')
+    await mk('piecesfrc00001', '2025 FRC Game Manual', md)
+    // the rule's first line ends one piece of the section, its parts start the next
+    const pieces = splitSections('piecesfrc00001', '2025 FRC Game Manual', md)
+    expect(pieces.length).toBe(2)
+    expect(pieces[0].text).toMatch(/consist of the following:$/)
+    setAskRefs(app.store, 'piecesmain0001', ['piecesfrc00001'])
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'what is the A. Padding section of R402?', null, {}, { notes: ['piecesmain0001'] })
+    const key = prompts.at(-1)!.split('The lines of the notes above most about the question')[1]
+    expect(key).toMatch(/\(R402 in "2025 FRC Game Manual", which that rule points to\) R402 \*BUMPER construction\. BUMPERS must consist of the following: Padding – A minimum of 2 ¼ in\./)
+    expect(prompts.at(-1)).not.toContain('3/4 in. thick plywood')
+  })
+  it('a follow-up quotes the lines about itself, not the last question’s; a rule cut down twice says so once', async () => {
+    const mk = async (id: string, title: string, md: string) => {
+      await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id, title }))
+      await app.sync.change(noteDocName(id), (doc) => void getContent(doc).insert(0, markdownToNodes(md, { attach: () => null, noteFor: () => null })))
+    }
+    await mk(
+      'followupmain01',
+      'Cookie Chaos rules',
+      ['R05. ROBOTS must not be taller than 60 in. during a MATCH.', 'R06. At the start of a MATCH a ROBOT must fit within 36 in. x 36 in. x 40 in. tall.', 'R12. BUMPERS are required, and shall be constructed as described in the “A. Padding” section of R402 from the FRC 2025 Game Manual. Gaps in the bumpers and frame perimeter are permissible.', ...Array.from({ length: 8 }, (_, i) => `G${10 + i}. Teams must be polite in situation ${i}. ` + 'Be kind to others. '.repeat(10))].join('\n\n'),
+    )
+    await mk('followupfrc001', '2025 FRC Game Manual', 'R402 *BUMPER construction. BUMPERS must consist of the following:\n\nPadding – A minimum of 2 ¼ in. depth of foam. Section 8 ROBOT Construction Rules (R) V11 84 of 164 More padding words here.\n\nBacking – plywood.')
+    setAskRefs(app.store, 'followupmain01', ['followupfrc001'])
+    const r = await askNotes(app.store, app.sync, app.ai, 'what is the max allowed height of the robot?', null, {}, { notes: ['followupmain01'] }, [
+      { question: 'what is the A. Padding section of R402?', answer: 'A minimum of 2 ¼ in. of foam [2].', sources: ['followupmain01', 'followupfrc001'] },
+    ])
+    expect(r.answer).not.toContain('R12. BUMPERS are required')
+    expect(r.answer).not.toContain('R402 *BUMPER construction')
+    // asked about R402 itself: its padding, the note on it once, no page footer
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'what is the A. Padding section of R402?', null, {}, { notes: ['followupmain01'] })
+    const key = prompts.at(-1)!.split('The lines of the notes above most about the question')[1]
+    expect(key).toContain('A minimum of 2 ¼ in. depth of foam')
+    expect(key).not.toContain('84 of 164')
+    expect(key.match(/Only “A\. Padding” of R402 applies here/g)?.length).toBe(1)
+    // a question about bumpers, not about R402's padding: R12 answers it, R402 isn't put beside it
+    prompts.length = 0
+    const gaps = await askNotes(app.store, app.sync, app.ai, 'can the bumper perimeter have gaps in it?', null, {}, { notes: ['followupmain01'] })
+    expect(prompts.at(-1)!.split('The lines of the notes above most about the question')[1]).toContain('Gaps in the bumpers and frame perimeter are permissible')
+    expect(prompts.at(-1)!.split('The lines of the notes above most about the question')[1]).not.toContain('(R402 in')
+    expect(gaps.answer).not.toContain('R402 *BUMPER construction')
+    // …and one about padding materials still gets it
+    prompts.length = 0
+    await askNotes(app.store, app.sync, app.ai, 'how deep must the bumper padding be?', null, {}, { notes: ['followupmain01'] })
+    expect(prompts.at(-1)!.split('The lines of the notes above most about the question')[1]).toContain('(R402 in')
+  })
+  it('a figure cited to a note that doesn’t give it is cited to the one that does', () => {
+    expect(figuresIn('A minimum of 2 ¼ in. (~58 mm) depth, at least 4 ½ in. tall, per R402 [3]')).toEqual([2.25, 58, 4.5])
+    expect(figuresIn('2 1/4 in. and 2.25 inches, rule G301, 1 or 2 robots')).toEqual([2.25, 2.25])
+    // every way a fraction is written
+    expect(figuresIn('2¼, 2-1/4, 2,25 and 2⁄4 more')).toEqual([2.25, 2.25, 2.25, 0.5])
+    expect(figuresIn('⅝ in. bolts, 3/4 in. plywood, 1 ⅞ in. tube, 10 ⅜ in. wide')).toEqual([0.625, 0.75, 1.875, 10.375])
+    // not dates, nor thousands
+    expect(figuresIn('due 10/22, weighs 1,500 lb.')).toEqual([1500])
+    const texts = new Map([
+      [1, 'R12. BUMPERS are required … The lower edge of the bumpers should be no more than 2.5” above the ground. Gaps in the bumpers are permissible.'],
+      [12, 'R402 *BUMPER construction. Padding – A minimum of 2 ¼ in. (~58 mm) depth of foam padding, at least 4 ½ in. (~114 mm) tall.'],
+    ])
+    expect(reciteByFigures('BUMPERS must include padding of depth (≥2.25 inches) and height (≥4.5 inches) [1], but gaps in their perimeter are allowed [1].', texts)).toBe(
+      'BUMPERS must include padding of depth (≥2.25 inches) and height (≥4.5 inches) [12], but gaps in their perimeter are allowed [1].',
+    )
+    // the cited note gives it: stays
+    expect(reciteByFigures('The lower edge must be at most 2.5 in. above the ground [1].', texts)).toBe('The lower edge must be at most 2.5 in. above the ground [1].')
   })
   it('a sentence from the referenced note only is labelled with it', () => {
     const noteOf = (n: number) => (n === 1 ? 'main' : 'frc')
