@@ -1,6 +1,7 @@
 // Bundle the server (and @reconnotes/core) into a single ESM file.
 // Native / heavy modules stay external and are installed from package.json.
 import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
 import { build } from 'esbuild'
 
 // which code this is (shown in Settings, told to AI apps, compared with GitHub for updates)
@@ -32,4 +33,6 @@ await build({
   banner: { js: '#!/usr/bin/env node' },
   define: { __BUILD__: JSON.stringify(BUILD) },
 })
+// which commit is built, for scripts/update.sh (is a build needed?)
+writeFileSync('dist/build.json', JSON.stringify(BUILD) + '\n')
 console.log(`built dist/index.js${BUILD.commit ? ` (${BUILD.commit.slice(0, 7)}${BUILD.branch ? ` on ${BUILD.branch}` : ''})` : ''}`)

@@ -41,12 +41,20 @@ main() {
     git merge --ff-only origin/main
   fi
   after="$(git rev-parse HEAD)"
+  # what's built may be older than the code (a `git pull` by hand): then build anyway
+  local built stale=""
+  built="$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' apps/server/dist/build.json 2>/dev/null || true)"
+  if [ "$built" != "$after" ] && [ "$before" = "$after" ]; then
+    echo "The code is current but the server was built from ${built:-an older version}: building it."
+    stale=1
+    [ -n "$built" ] && before="$built"
+  fi
 
-  if [ "$before" = "$after" ] && [ "${1:-}" != "--rebuild" ]; then
+  if [ "$before" = "$after" ] && [ -z "$stale" ] && [ "${1:-}" != "--rebuild" ]; then
     say "Already up to date: $(git log -1 --format='%h %s (%cd)' --date=short)"
     echo "(Run with --rebuild to build and restart anyway.)"
   else
-    if [ "$before" != "$after" ]; then
+    if [ "$before" != "$after" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
       say "What's new:"
       git log --oneline --no-decorate --max-count=30 "$before..$after"
     fi
