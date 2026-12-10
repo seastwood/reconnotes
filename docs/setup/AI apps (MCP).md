@@ -18,7 +18,7 @@ It's **read only**: an app can't change, add or delete anything.
 1. In Reconnotes, open **Settings › AI agents › AI apps that read your notes** and click **Connect an AI app**.
 2. Name it ("Claude Code on my Mac"), and choose **only these folders** or **all notes**. The folders inside a chosen folder come along. Password-protected folders are never shared, not even with *all notes*.
 3. Click **Make a key**. The key is shown once, with what to copy for each app:
-    - **Claude Code**: run the `claude mcp add …` command once in Terminal. Check it with `claude mcp list`, which should say *reconnotes … Connected*.
+    - **Claude Code**: run the `claude mcp add …` command once in Terminal. Check it with `claude mcp list`, which should say *reconnotes … Connected*. No Claude Code yet ("command not found: claude")? Install it with `curl -fsSL https://claude.ai/install.sh | bash`. If the installer says `~/.local/bin` isn't in your PATH, run `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`. Then run `claude` once to sign in.
     - **Claude Desktop**: save the small connector with the `curl` command (it needs Node.js on the Mac). Then add the lines shown to Claude Desktop's config (*Settings › Developer › Edit Config*) and restart Claude.
     - **Other MCP apps**: the address `https://<server address>/mcp` (Streamable HTTP), with the header `Authorization: Bearer <key>`.
 

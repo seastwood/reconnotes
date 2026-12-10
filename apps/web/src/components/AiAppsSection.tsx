@@ -242,7 +242,13 @@ export function AiAppsSection() {
           <code className="device-key">{added.token}</code>
 
           <h4>Claude Code</h4>
-          <p className="hint">Run this in Terminal once. Then ask Claude about your notes – “read my Website bugs note and fix the first item”.</p>
+          <p className="hint">
+            Run this in Terminal once. Then ask Claude about your notes – “read my Website bugs note and fix the first item”. No Claude Code yet (“command not
+            found: claude”)? Install it first, then run <code>claude</code> once to sign in:
+            <code className="device-key">curl -fsSL https://claude.ai/install.sh | bash</code>
+            If it then says <code>~/.local/bin</code> isn’t in your PATH:
+            <code className="device-key">{`echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`}</code>
+          </p>
           <code className="device-key">{cmd}</code>
           <div className="row">
             <button onClick={() => void copy('code', cmd)}>
