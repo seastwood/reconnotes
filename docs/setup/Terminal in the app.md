@@ -10,22 +10,66 @@ A shell on your server, inside Reconnotes: run `claude`, update the server with 
 
 ## Switch it on
 
-You need the SSH server on the machine (`sudo apt install openssh-server`, if `ssh` isn't there yet) and HTTPS for Reconnotes ([[HTTPS with a private certificate]] or [[HTTPS with your own domain]]).
+Do this on the server, as root (or put `sudo` in front of each command). Your app must reach the server over `https://` ([[HTTPS with a private certificate]] or [[HTTPS with your own domain]]), because the terminal won't open over http.
+
+**1. Update Reconnotes**, so the server has the terminal:
 
 ```bash
-sudo reconnotes-server terminal-setup <your user>
-sudo systemctl restart reconnotes
+reconnotes-update
 ```
 
-Replace `<your user>` with your own login on the server, such as the one you SSH in with. The setup does the following:
+It should end with "Running again on port 8787". If `reconnotes-update` isn't a command yet, run `cd /opt/reconnotes && git pull && bash scripts/update.sh` once.
 
-- asks for the terminal's password, twice
-- makes a key for the server and adds it to that user's `~/.ssh/authorized_keys`, limited to logins from the server itself
+**2. Make a user for yourself**, if you only have root. The terminal never runs as root:
+
+```bash
+adduser seth
+usermod -aG sudo seth
+```
+
+Use any name instead of `seth`. `adduser` asks for that user's login password, then for a full name, room number and phone numbers. Those are leftovers from shared university computers that nothing uses, so press Enter to skip them. `usermod -aG sudo` lets the user run admin commands with `sudo` in the terminal.
+
+**3. Install the SSH server**, which the terminal logs in through:
+
+```bash
+apt update
+apt install -y openssh-server
+systemctl enable --now ssh
+```
+
+**4. Set up the terminal:**
+
+```bash
+reconnotes-server terminal-setup seth
+systemctl restart reconnotes
+```
+
+It asks for the terminal's password twice, at least 10 characters. This password is the terminal's own, separate from the user's login password. Then it:
+
+- makes a key for the server and adds it to the user's `~/.ssh/authorized_keys`, limited to logins from the server itself
 - records the server's host key, so the terminal can't be pointed at another machine
 - sets `RECON_TERMINAL=true` and `RECON_TERMINAL_USER` in `/etc/reconnotes.env`
-- tries logging in, so you know at once whether it works
+- tries logging in
 
-`sudo reconnotes-update` sets up the `reconnotes-server` command. Without it, use `cd /opt/reconnotes/apps/server && sudo node dist/index.js terminal-setup <your user>`.
+It should end with **"✓ Logged in as seth over SSH: it works."**
+
+**5. Run Claude in it (optional).** Open the terminal (below), then install Claude Code once for your user:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+claude
+```
+
+The first time, `claude` asks you to sign in.
+
+## If something goes wrong
+
+- **`apt` says 404 Not Found:** the server's package list is out of date. Run `apt update`, then the install again.
+- **`terminal-setup` says "RECON_TOKEN must be set":** the server is still running an older build that doesn't know `terminal-setup`. Run `reconnotes-update`, then try again.
+- **`reconnotes-server: command not found`:** run `reconnotes-update` once, which adds it. Or use `cd /opt/reconnotes/apps/server && node dist/index.js terminal-setup seth`.
+- **"✗ Couldn't log in as seth over SSH":** check that SSH is running (`systemctl status ssh`) and allows keys (`PubkeyAuthentication yes` in `/etc/ssh/sshd_config`), then run the setup again.
+- **The app says it opens only over HTTPS:** change the server address in *Settings › Sync* to `https://…`.
+- **No Terminal section in Settings:** reload the app, or close and reopen it on iPhone and iPad. On iPhone and iPad it needs a version of the app built after the terminal was added.
 
 ## Use it
 
