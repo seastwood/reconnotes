@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import type { AddressInfo } from 'node:net'
 import * as Y from 'yjs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { WORKSPACE_DOC, createFolder, createNote, getContent, noteDocName, updateFolder, updateNote } from '@reconnotes/core'
+import { WORKSPACE_DOC, createFolder, createNote, getContent, listFolders, noteDocName, updateFolder, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
 
@@ -270,7 +270,9 @@ describe('tasks for AI', () => {
     expect(it.text).toContain('✅ Added the click handler.')
     expect(it.text).toContain('<notelink noteId=')
     const resultNote = [...app.sync.noteMeta().values()].find((n) => n.title.startsWith('Result: Fix the login button'))!
-    expect(resultNote.folderId).toBe(F.site)
+    // in an "AI results" folder inside the task's folder, so results don't crowd the notes
+    const results = listFolders(app.sync.getDoc(WORKSPACE_DOC)!).find((f) => f.id === resultNote.folderId)!
+    expect(results).toMatchObject({ name: 'AI results', parentId: F.site })
     expect(text(await tool(worker, 'read_note', { note: resultNote.id }))).toContain('login.ts')
     // the note as it was before is in its history
     const versions = (await api('GET', '/api/notes/notemcptasks0001/versions')).body
@@ -419,5 +421,22 @@ describe('context, richer claims, writing and what changed', () => {
     expect(r).toMatch(/pass since="\d{4}-/)
     expect(text(await tool(writer, 'recent_changes', { since: new Date(Date.now() + 60_000).toISOString() }))).toContain('No notes made or edited.')
     expect((await tool(writer, 'recent_changes', { since: 'yesterday-ish' })).isError).toBe(true)
+  })
+})
+
+describe('result notes', () => {
+  it('share one "AI results" folder per folder, made the first time; a task in it keeps its results there', async () => {
+    const { resultsFolder } = await import('../src/aiTaskWrite')
+    let a = ''
+    let b = ''
+    let c: string | null = ''
+    await app.sync.change(WORKSPACE_DOC, (ws) => {
+      a = resultsFolder(ws, F.home)!
+      b = resultsFolder(ws, F.home)!
+      c = resultsFolder(ws, a)
+    })
+    expect(a).toBe(b)
+    expect(c).toBe(a)
+    expect(listFolders(app.sync.getDoc(WORKSPACE_DOC)!).filter((f) => f.parentId === F.home && f.name === 'AI results')).toHaveLength(1)
   })
 })

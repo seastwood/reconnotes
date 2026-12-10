@@ -1,5 +1,5 @@
 import * as Y from 'yjs'
-import { WORKSPACE_DOC, createNote, extractNote, findAiTasks, getContent, noteDocName, setAiAttrs, updateNote, type AiStatus, type AiTask, type NoteData } from '@reconnotes/core'
+import { WORKSPACE_DOC, createFolder, createNote, extractNote, listFolders, findAiTasks, getContent, noteDocName, setAiAttrs, updateNote, type AiStatus, type AiTask, type NoteData } from '@reconnotes/core'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
 import type { Notifier } from './notify'
@@ -50,6 +50,19 @@ export async function changeTask<T>(ctx: Ctx, noteId: string, aiId: string, fn: 
   return out as T
 }
 
+/** Result notes go in a folder of their own, inside the task's folder, so they don't crowd the notes. */
+export const RESULTS_FOLDER = 'AI results'
+
+/** The task's folder's "AI results" folder (made the first time), or the folder itself when it is one. */
+export function resultsFolder(ws: Y.Doc, folderId: string | null): string | null {
+  const folders = listFolders(ws).filter((f) => !f.trashedAt)
+  const here = folderId ? folders.find((f) => f.id === folderId) : null
+  if (folderId && !here) return folderId // a folder that's gone: beside the note, as it is
+  if (here?.name === RESULTS_FOLDER) return here.id
+  const found = folders.find((f) => (f.parentId ?? null) === folderId && f.name === RESULTS_FOLDER)
+  return found ? found.id : createFolder(ws, { name: RESULTS_FOLDER, parentId: folderId })
+}
+
 /** A note's title, preview and tags in the list, after the server wrote in it (`edited`: and its time of last edit). */
 export async function refreshMeta(ctx: Pick<Ctx, 'sync'>, noteId: string, edited = false) {
   const d = ctx.sync.getDoc(noteDocName(noteId))
@@ -70,7 +83,7 @@ export function resultBlocks(md: string, link?: { id: string; title: string }): 
 
 /**
  * Finish a task: done (ticked, with a summary), dropped (with the reason) or a question for you.
- * `details`: a longer write-up, as a result note in the same folder, linked from the item.
+ * `details`: a longer write-up, as a result note in the "AI results" folder inside the task's folder, linked from the item.
  * `guard` is checked before anything is written and again as the outcome goes in.
  */
 export async function writeOutcome(
@@ -94,7 +107,7 @@ export async function writeOutcome(
   if (details) {
     const title = `Result: ${item}`.slice(0, 120)
     let id = ''
-    await ctx.sync.change(WORKSPACE_DOC, (ws) => void (id = createNote(ws, { title, folderId: note.folderId })))
+    await ctx.sync.change(WORKSPACE_DOC, (ws) => void (id = createNote(ws, { title, folderId: resultsFolder(ws, note.folderId) })))
     await ctx.sync.change(noteDocName(id), (doc) => {
       const head = markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })
       const body = markdownToNodes(`${details.slice(0, 200_000)}\n\n*Written by ${o.by} for* [[${note.title || 'Untitled'}]]`, {

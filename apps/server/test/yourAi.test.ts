@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import * as Y from 'yjs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { WORKSPACE_DOC, createFolder, createNote, getContent, getNotes, noteDocName, readNote } from '@reconnotes/core'
+import { WORKSPACE_DOC, createFolder, createNote, getContent, getNotes, listFolders, noteDocName, readNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
 import { parseTaskReply } from '../src/yourAi'
@@ -153,10 +153,10 @@ describe('to-dos for your AI', () => {
     expect(done).toMatchObject({ aiStatus: 'done', aiBy: 'Your AI', checked: true })
     expect(done.text).toContain('✅ Made a packing list for the camping trip.')
     expect(done.text).toContain('<notelink')
-    // the result, as a note in the same folder
+    // the result, as a note in the "AI results" folder inside the to-do's folder
     const notes = [...getNotes(app.sync.getDoc(WORKSPACE_DOC)!).entries()].map(([id, m]) => ({ ...readNote(m), id }))
     const result = notes.find((n) => n.title.startsWith('Result: Make a packing list'))!
-    expect(result.folderId).toBe(F.trip)
+    expect(listFolders(app.sync.getDoc(WORKSPACE_DOC)!).find((f) => f.id === result.folderId)).toMatchObject({ name: 'AI results', parentId: F.trip })
     expect(getContent(app.sync.getDoc(noteDocName(result.id))!).toString()).toContain('Sleeping bags')
     // what it was given: the to-do and its note
     expect(prompts.find((p) => /packing list/.test(p))).toContain('“Camping”')

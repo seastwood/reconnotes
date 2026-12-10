@@ -20,7 +20,7 @@ An app whose key has **May work on tasks** ticked can also take those to-dos:
 
 - **claim_task**: takes a *Ready for AI* to-do. It shows *working* in the note at once, and no other app can take it. A claim lasts 30 minutes, and each update renews it. The app gets the to-do, the headings it sits under, the notes it links to, and your context notes for its folder.
 - **update_task**: a progress line under the to-do.
-- **complete_task**: ticks the to-do and writes a short summary under it. A longer result goes in its own note, *Result: …*, in the same folder, linked from the to-do.
+- **complete_task**: ticks the to-do and writes a short summary under it. A longer result goes in its own note, *Result: …*, linked from the to-do. Result notes are kept in an **AI results** folder inside the to-do's folder (made the first time), so they don't crowd your notes.
 - **drop_task**: gives the to-do up and says why.
 - **ask_user**: writes a question under the to-do and waits for your answer.
 
