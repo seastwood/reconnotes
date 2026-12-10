@@ -1,0 +1,241 @@
+import * as Y from 'yjs'
+import { getContent, newId, noteDocName } from '@reconnotes/core'
+import type { Ai } from './ai'
+import type { Jobs } from './jobs'
+import { JobCancelledError, jobSignal, reportProgress } from './jobs'
+import type { YourAi } from './yourAi'
+import type { Store } from './store'
+import type { SyncEngine } from './sync'
+import { FORMATS, Sculta, type Format } from './sculta'
+import { log } from './log'
+
+/**
+ * 3D models in notes
+ * ==================
+ *
+ * A note can hold 3D models (the `model3d` block): a Sculta script, the
+ * model built from it (.glb, an attachment) and a picture of it (.png), with
+ * every earlier version. Describe one ("a phone stand, 70 mm wide") or a
+ * change ("make it taller", "add a hole for an M4 screw") and your AI on the
+ * server writes the script – the agents for Ask your notes, so your own by
+ * default – Sculta builds it, and if Sculta finds a problem the AI is told
+ * what and tries again. A script can be edited by hand too. AI apps can make
+ * and change models over MCP, writing the script themselves or asking your AI.
+ *
+ * Everything lives in the note (synced, offline, in its version history); the
+ * files are ordinary attachments (backed up, exported).
+ */
+
+export const MODEL_NODE = 'model3d'
+const MAX_VERSIONS = 25
+const TRIES = 3
+
+export interface ModelVersion {
+  script: string
+  glb: string
+  png: string | null
+  request: string
+  at: number
+  by: string
+}
+
+export interface ModelInfo {
+  modelId: string
+  title: string
+  script: string
+  glb: string | null
+  png: string | null
+  status: string
+  error: string
+  versions: ModelVersion[]
+}
+
+function walk(el: Y.XmlFragment | Y.XmlElement, fn: (e: Y.XmlElement) => boolean | void): boolean {
+  for (const c of el.toArray()) {
+    if (!(c instanceof Y.XmlElement)) continue
+    if (fn(c) === true || walk(c, fn)) return true
+  }
+  return false
+}
+
+export function findModel(doc: Y.Doc, modelId: string): Y.XmlElement | null {
+  let found: Y.XmlElement | null = null
+  walk(getContent(doc), (e) => (e.nodeName === MODEL_NODE && e.getAttribute('modelId') === modelId ? ((found = e), true) : false))
+  return found
+}
+
+export function readModel(el: Y.XmlElement): ModelInfo {
+  let versions: ModelVersion[] = []
+  try {
+    versions = JSON.parse(String(el.getAttribute('versions') ?? '[]')) as ModelVersion[]
+  } catch {
+    versions = []
+  }
+  const s = (k: string) => String(el.getAttribute(k) ?? '')
+  return { modelId: s('modelId'), title: s('title'), script: s('script'), glb: s('glb') || null, png: s('png') || null, status: s('status'), error: s('error'), versions }
+}
+
+export function modelsIn(doc: Y.Doc): ModelInfo[] {
+  const out: ModelInfo[] = []
+  walk(getContent(doc), (e) => void (e.nodeName === MODEL_NODE && out.push(readModel(e))))
+  return out
+}
+
+/** The script out of an AI's answer: its ```sculta block (or the whole answer). */
+export function scriptFrom(answer: string): string {
+  const m = /```[a-z-]*[ \t]*\n([\s\S]*?)```/i.exec(answer)
+  return (m ? m[1] : answer.replace(/<think>[\s\S]*?<\/think>/g, '')).trim()
+}
+
+export function scriptPrompt(spec: string, request: string, current: string, failed?: { script: string; messages: string }): string {
+  return [
+    'You write 3D models in Sculta-Pipe, the modelling language of Sculta (a headless 3D modelling engine). Sizes are in millimetres unless asked otherwise.',
+    spec ? `The language, as Sculta describes it:\n\n${spec}` : 'Write Sculta-Pipe: a pipeline of operations joined by |, e.g. `box 40 30 20 | bevel 2 | shell 2`.',
+    current ? `The model's script now:\n\n\`\`\`sculta\n${current}\n\`\`\`\n\nChange it as asked, keeping the rest as it is:` : 'Make this model:',
+    request,
+    failed ? `Your last script:\n\n\`\`\`sculta\n${failed.script}\n\`\`\`\n\nSculta couldn't build it. It said:\n\n${failed.messages}\n\nFix the script.` : '',
+    'Answer with only the whole script, in one ```sculta block.',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+export class Models3d {
+  readonly sculta: Sculta
+
+  constructor(
+    private ctx: { store: Store; sync: SyncEngine; ai: Ai; jobs: Jobs; dataDir: string; yourAi?: YourAi },
+  ) {
+    this.sculta = new Sculta(ctx.dataDir, {
+      get: () => ({ auto: ctx.store.getSetting<{ auto: boolean }>('addons.sculta')?.auto ?? false }),
+      set: (v) => ctx.store.setSetting('addons.sculta', v),
+    })
+    this.sculta.startAutoUpdates()
+  }
+
+  register() {
+    this.ctx.jobs.register('model3d', async (job) => {
+      const noteId = String(job.input.noteId ?? '')
+      const modelId = String(job.input.modelId ?? '')
+      const request = String(job.input.request ?? '').trim().slice(0, 4000)
+      const handScript = typeof job.input.script === 'string' ? job.input.script.slice(0, 100_000) : null
+      // a note that exists (never a document made up for a wrong id)
+      if (!this.ctx.sync.noteMeta().has(noteId)) throw new Error('That note doesn’t exist any more.')
+      await this.set(noteId, modelId, { status: 'working', error: '', since: String(Date.now()) })
+      try {
+        // asked by an AI app: only on the agents apps may use (your own, unless you allow others)
+        const keyId = typeof job.input.keyId === 'string' ? job.input.keyId : null
+        const go = () => this.make(noteId, modelId, request, handScript)
+        const r = keyId && this.ctx.yourAi ? await this.ctx.yourAi.asApp(go) : await go()
+        return { result: { modelId, tries: r.tries }, agent: r.by }
+      } catch (e) {
+        // cancelled or paused: back as it was (a paused job sets it working again when it resumes)
+        const stopped = e instanceof JobCancelledError || jobSignal()?.aborted
+        await this.set(noteId, modelId, stopped ? { status: '', error: '' } : { status: 'error', error: (e as Error).message.slice(0, 2000) })
+        throw e
+      }
+    })
+  }
+
+  private async set(noteId: string, modelId: string, attrs: Record<string, string> | ((now: ModelInfo) => Record<string, string>)) {
+    await this.ctx.sync.change(noteDocName(noteId), (doc) => {
+      const el = findModel(doc, modelId)
+      if (!el) return
+      for (const [k, v] of Object.entries(typeof attrs === 'function' ? attrs(readModel(el)) : attrs)) el.setAttribute(k, v)
+    })
+  }
+
+  /** Stop here if the job was cancelled or paused (nothing more is written). */
+  private check() {
+    if (jobSignal()?.aborted) throw new JobCancelledError('cancel')
+  }
+
+  /** Write (or take) the script, build it, keep the files and put the new version in the note. */
+  private async make(noteId: string, modelId: string, request: string, handScript: string | null): Promise<{ tries: number; by: string }> {
+    const doc = this.ctx.sync.getDoc(noteDocName(noteId))
+    const el = doc ? findModel(doc, modelId) : null
+    if (!el) throw new Error('That 3D model isn’t in the note any more.')
+    const current = readModel(el)
+    let script = handScript ?? ''
+    let by = 'you'
+    let built = handScript !== null ? await this.sculta.build(script) : null
+    let tries = 0
+    if (handScript === null) {
+      if (!request) throw new Error('Say what to make, or what to change.')
+      reportProgress('Getting Sculta ready…')
+      const spec = await this.sculta.spec().catch(() => '')
+      let failed: { script: string; messages: string } | undefined
+      while (tries < TRIES) {
+        tries++
+        reportProgress(tries === 1 ? 'Writing the model…' : `Fixing the model (try ${tries} of ${TRIES})…`)
+        this.check()
+        const { text, agent } = await this.ctx.ai.writeCode(scriptPrompt(spec, request, current.script, failed))
+        by = agent
+        script = scriptFrom(text)
+        this.check()
+        reportProgress('Building it…')
+        built = await this.sculta.build(script)
+        if (built.ok) break
+        failed = { script, messages: built.messages }
+        log.info(`3D model: try ${tries} didn't build: ${built.messages.split('\n')[0]}`)
+      }
+    }
+    if (!built?.ok || !built.files.glb) throw new Error(`Sculta couldn’t build the model${tries > 1 ? ` after ${tries} tries` : ''}: ${built?.messages.split('\n').slice(0, 6).join(' ') || 'no model came out'}`)
+    this.check()
+    const glb = this.keep(built.files.glb, 'glb', current.title || 'model')
+    const png = built.files.png ? this.keep(built.files.png, 'png', current.title || 'model') : null
+    const version: ModelVersion = { script, glb, png, request: handScript !== null ? 'edited the script' : request, at: Date.now(), by }
+    // as the note is now (a name typed meanwhile, another version added): only what this adds changes
+    let title = ''
+    await this.set(noteId, modelId, (now) => {
+      title = now.title || (request ? request.replace(/[.!]+$/, '').slice(0, 60) : '3D model')
+      return { script, glb, png: png ?? '', title, status: '', error: '', versions: JSON.stringify([...now.versions, version].slice(-MAX_VERSIONS)) }
+    })
+    log.info(`3D model “${title}” built (${tries || 'by hand'}${tries ? ` tr${tries > 1 ? 'ies' : 'y'}` : ''}, ${by})`)
+    return { tries, by }
+  }
+
+  private keep(data: Buffer, format: Format, title: string): string {
+    const id = newId()
+    const name = `${title.replace(/[^\w -]+/g, '').trim().slice(0, 60) || 'model'}.${format}`
+    this.ctx.store.putAttachment({ id, mime: FORMATS[format], name, size: data.length, created_at: Date.now() }, data, 'skipped')
+    return id
+  }
+
+  /** A new model at the end of a note; it's made by a job (your AI writes it, or the script given is built). */
+  async add(noteId: string, o: { title?: string; request?: string; script?: string }, origin: { device?: string | null; keyId?: string } = {}): Promise<{ modelId: string; jobId: string }> {
+    const modelId = newId()
+    let ok = false
+    await this.ctx.sync.change(noteDocName(noteId), (doc) => {
+      const el = new Y.XmlElement(MODEL_NODE)
+      for (const [k, v] of Object.entries({ modelId, title: o.title ?? '', script: '', glb: '', png: '', status: 'working', since: String(Date.now()), error: '', versions: '[]' })) el.setAttribute(k, v)
+      const content = getContent(doc)
+      content.insert(content.length, [el, new Y.XmlElement('paragraph')])
+      ok = true
+    })
+    if (!ok) throw new Error('No such note.')
+    return { modelId, jobId: this.change(noteId, modelId, o, origin) }
+  }
+
+  /** A change to a model: described (your AI rewrites the script) or a new script. Returns the job's id. */
+  change(noteId: string, modelId: string, o: { request?: string; script?: string; title?: string }, origin: { device?: string | null; keyId?: string } = {}): string {
+    const job = this.ctx.jobs.submit({
+      kind: 'model3d',
+      title: o.title || o.request?.slice(0, 60) || '3D model',
+      noteId,
+      input: { noteId, modelId, request: o.request ?? '', ...(typeof o.script === 'string' ? { script: o.script } : {}), ...(origin.keyId ? { keyId: origin.keyId } : {}) },
+      device: origin.device ?? null,
+    })
+    // the note shows it working (and which job), whoever asked – an AI app too
+    void this.set(noteId, modelId, { status: 'working', since: String(Date.now()), job: job.id, error: '' }).catch(() => {})
+    return job.id
+  }
+
+  /** A model's script as a file to print or open elsewhere (.stl, .3mf, .step, .obj, .glb). */
+  async export(script: string, format: Format): Promise<Buffer> {
+    const r = await this.sculta.build(script, [format])
+    const data = r.files[format]
+    if (!data) throw new Error(`Sculta couldn’t make a .${format}: ${r.messages.split('\n').slice(0, 4).join(' ')}`)
+    return data
+  }
+}

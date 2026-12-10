@@ -18,6 +18,8 @@ export interface Automation {
   onReady: boolean
   everyMinutes: number | null
   permission: Permission
+  /** 'claude', or one of your own AI agents (Ollama) Claude Code runs on */
+  engine?: string
   enabled: boolean
   lastRun: number | null
   running: boolean
@@ -35,6 +37,7 @@ export interface AutomationList {
   automations: Automation[]
   runs: AutomationRun[]
   projects: { id: string; name: string }[]
+  engines?: { id: string; name: string; model: string }[]
   defaultPrompt: string
 }
 
@@ -67,7 +70,7 @@ export function AutomationsPanel({ project }: { project: string }) {
   const mine = data?.automations.filter((a) => a.projectId === project) ?? []
   const act = (p: Promise<unknown>) => p.then(load, (e: Error) => setError(e.message))
 
-  if (editing) return <Editor value={editing} defaultPrompt={data?.defaultPrompt ?? ''} onCancel={() => setEditing(null)} onSaved={() => (setEditing(null), void load())} />
+  if (editing) return <Editor value={editing} defaultPrompt={data?.defaultPrompt ?? ''} engines={data?.engines ?? []} onCancel={() => setEditing(null)} onSaved={() => (setEditing(null), void load())} />
 
   return (
     <div className="ws-auto">
@@ -95,6 +98,7 @@ export function AutomationsPanel({ project }: { project: string }) {
               </div>
               <p>
                 {when(a)} · {PERMISSIONS[a.permission].label}
+                {a.engine && a.engine !== 'claude' ? ` · on ${data!.engines?.find((e) => e.id === a.engine)?.name ?? 'an AI that’s gone'}` : ''}
                 {a.running ? ' · running now…' : a.lastRun ? ` · last ran ${ago(a.lastRun)}` : ''}
               </p>
               <div className="ws-auto-actions">
@@ -133,7 +137,19 @@ export function AutomationsPanel({ project }: { project: string }) {
   )
 }
 
-function Editor({ value, defaultPrompt, onCancel, onSaved }: { value: Partial<Automation>; defaultPrompt: string; onCancel: () => void; onSaved: () => void }) {
+function Editor({
+  value,
+  defaultPrompt,
+  engines,
+  onCancel,
+  onSaved,
+}: {
+  value: Partial<Automation>
+  defaultPrompt: string
+  engines: { id: string; name: string; model: string }[]
+  onCancel: () => void
+  onSaved: () => void
+}) {
   const [a, setA] = useState<Partial<Automation>>({ prompt: defaultPrompt, ...value })
   const [timer, setTimer] = useState(Boolean(value.everyMinutes))
   const [error, setError] = useState<string | null>(null)
@@ -176,6 +192,18 @@ function Editor({ value, defaultPrompt, onCancel, onSaved }: { value: Partial<Au
           </select>
         </label>
       </fieldset>
+      <label>
+        Which AI
+        <select value={a.engine ?? 'claude'} onChange={(e) => set({ engine: e.target.value })}>
+          <option value="claude">Claude (your Claude account)</option>
+          {engines.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.name} – {e.model} (your own AI, free)
+            </option>
+          ))}
+        </select>
+        {!engines.length && <small>Your own AI can run Claude Code too: add an Ollama agent (Ollama 0.14 or newer) in Settings › AI agents.</small>}
+      </label>
       <fieldset>
         <legend>What it may do without asking</legend>
         {(Object.keys(PERMISSIONS) as Permission[]).map((p) => (

@@ -9,7 +9,8 @@ import { WORKSPACE_DOC, createFolder, createNote, getContent, noteDocName, updat
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
 import { hashPassword, terminalPaths } from '../src/terminal'
-import { inside, parseStatus, webOf, withHook } from '../src/projects'
+import { cloneSource, inside, parseStatus, webOf, withHook } from '../src/projects'
+import { UserSsh } from '../src/userSsh'
 import { sh } from '../src/userSsh'
 import { checkWorkspace } from '../src/workspaceCheck'
 
@@ -19,6 +20,27 @@ describe('project pieces', () => {
     expect(inside('/home/sam/p', '../../etc/passwd')).toBe('/home/sam/p/etc/passwd')
     expect(inside('/home/sam/p', '/etc/passwd')).toBe('/home/sam/p/etc/passwd')
     expect(inside('/home/sam/p', '')).toBe('/home/sam/p')
+  })
+
+  it('clones only real repository addresses – never an option or a command transport', () => {
+    expect(cloneSource('sam/site')).toEqual({ kind: 'github', repo: 'sam/site' })
+    expect(cloneSource('https://github.com/sam/site.git')).toEqual({ kind: 'url', url: 'https://github.com/sam/site.git' })
+    expect(cloneSource('git@github.com:sam/site.git')).toEqual({ kind: 'url', url: 'git@github.com:sam/site.git' })
+    for (const bad of ['--upload-pack=touch /tmp/x', '-u x/y', 'ext::sh -c touch% /tmp/x', 'file:///etc', '/etc/passwd', 'http://x/y', 'a/b; rm -rf ~', '../x/y'])
+      expect(cloneSource(bad), bad).toBeNull()
+  })
+
+  it('gives up on an SSH server it can’t reach – and tries afresh next time, never hanging', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnotes-ssh-'))
+    const p = terminalPaths(d)
+    fs.mkdirSync(p.dir, { recursive: true })
+    fs.writeFileSync(p.key, utils.generateKeyPairSync('ed25519').private)
+    fs.writeFileSync(p.hostKey, utils.generateKeyPairSync('ed25519').public)
+    const u = new UserSsh({ dataDir: d, terminalUser: 'sam', terminalHost: '127.0.0.1', terminalPort: 1 })
+    await expect(u.exec('true')).rejects.toThrow()
+    await expect(u.exec('true')).rejects.toThrow(/ECONNREFUSED/)
+    u.close()
+    fs.rmSync(d, { recursive: true, force: true })
   })
 
   it('quotes anything for the shell', () => {

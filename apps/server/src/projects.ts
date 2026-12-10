@@ -84,6 +84,19 @@ const slug = (s: string) =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 40) || 'project'
 
+/**
+ * A repository to clone: owner/name (GitHub), or an https:// / ssh:// / git@host: address – never
+ * anything git would read as an option (--upload-pack=…) or a transport that runs commands (ext::).
+ */
+export function cloneSource(s: string): { kind: 'github'; repo: string } | { kind: 'url'; url: string } | null {
+  const t = s.trim()
+  if (/^[\w.-]+\/[\w.-]+$/.test(t) && !t.startsWith('-') && !t.includes('..')) return { kind: 'github', repo: t }
+  if (/^https:\/\/[\w.-]+(:\d+)?\/[\w./~%+-]+$/.test(t)) return { kind: 'url', url: t }
+  if (/^ssh:\/\/[\w.-]+@[\w.-]+(:\d+)?\/[\w./~%+-]+$/.test(t)) return { kind: 'url', url: t }
+  if (/^[\w.-]+@[\w.-]+:[\w./~%+-]+$/.test(t) && !t.startsWith('-')) return { kind: 'url', url: t }
+  return null
+}
+
 /** A path inside the project, never above it. */
 export function inside(dir: string, rel: unknown): string {
   const clean = path.posix.normalize('/' + String(rel ?? '')).slice(1)
@@ -204,11 +217,13 @@ export class Projects {
     const there = await this.ctx.ssh.stat(dir)
     if (clone) {
       if (there) throw new ProjectError(409, `${dir} already exists: leave out the repository to use the folder as it is.`)
-      // owner/name from GitHub (with gh, signed in) or any git address
-      const short = /^[\w.-]+\/[\w.-]+$/.test(clone)
-      const cmd = short
-        ? `mkdir -p ${sh(path.posix.dirname(dir))} && (command -v gh >/dev/null && gh repo clone ${sh(clone)} ${sh(dir)} || git clone ${sh(`https://github.com/${clone}.git`)} ${sh(dir)})`
-        : `mkdir -p ${sh(path.posix.dirname(dir))} && git clone ${sh(clone)} ${sh(dir)}`
+      // owner/name from GitHub (with gh, signed in) or a git address – checked, and after `--` so it's never an option
+      const src = cloneSource(clone)
+      if (!src) throw new ProjectError(400, 'That isn’t a repository address: use owner/name (GitHub), https://…, ssh://… or git@host:owner/name.')
+      const cmd =
+        src.kind === 'github'
+          ? `mkdir -p ${sh(path.posix.dirname(dir))} && (command -v gh >/dev/null && gh repo clone ${sh(src.repo)} ${sh(dir)} || git clone -- ${sh(`https://github.com/${src.repo}.git`)} ${sh(dir)})`
+          : `mkdir -p ${sh(path.posix.dirname(dir))} && git clone -- ${sh(src.url)} ${sh(dir)}`
       const r = await this.ctx.ssh.exec(cmd, { timeoutMs: 10 * 60_000 })
       if (r.code !== 0) throw new ProjectError(400, `Couldn’t clone ${clone}: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`)
       messages.push(`Cloned ${clone} into ${dir}.`)

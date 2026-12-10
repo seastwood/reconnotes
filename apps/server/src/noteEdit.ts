@@ -21,7 +21,7 @@ export function blockKey(node: Y.XmlElement | Y.XmlText): string {
     }
     parts.push(`<${n.nodeName}${n.nodeName === 'taskItem' ? (n.getAttribute('checked') ? '+' : '-') : ''}${n.nodeName === 'heading' ? n.getAttribute('level') : ''}${n.nodeName === 'taskList' && n.getAttribute('kind') === 'list' ? 'o' : ''}>`)
     // links to notes, due dates, pictures and recordings: what they point at
-    for (const a of ['noteId', 'date', 'attachmentId', 'drawingId']) {
+    for (const a of ['noteId', 'date', 'attachmentId', 'drawingId', 'modelId']) {
       const v = n.getAttribute(a)
       if (v) parts.push(`${a}=${v}`)
     }

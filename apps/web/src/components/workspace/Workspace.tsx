@@ -32,6 +32,8 @@ const CodeTab = lazy(() => import('./CodeTab').then((m) => ({ default: m.CodeTab
 
 type Tab = { id: string; kind: 'term'; session: string; label: string } | { id: string; kind: 'code'; path: string; dirty?: boolean } | { id: string; kind: 'diff'; path: string }
 type Side = 'files' | 'git' | 'notes' | 'auto'
+/** one of your own AI agents (Ollama) that Claude Code can run on */
+type Engine = { id: string; name: string; model: string; command: string }
 type PhoneView = Side | 'tabs'
 
 const LAST = 'reconnotes.workspaceProject'
@@ -55,7 +57,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
   const touch = useMedia('(pointer: coarse)')
   const ws = useWorkspace()
   const [projects, setProjects] = useState<Project[] | null>(null)
-  const [info, setInfo] = useState<{ home: string; dirs: string[]; tmux: boolean; user: string | null } | null>(null)
+  const [info, setInfo] = useState<{ home: string; dirs: string[]; tmux: boolean; user: string | null; engines: Engine[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [current, setCurrent] = useState<string | null>(() => localStorage.getItem(LAST))
   const [tabsBy, setTabsBy] = useState<Record<string, Tab[]>>(() => savedTabs().tabsBy)
@@ -96,9 +98,9 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
 
   const load = async () => {
     try {
-      const r = await wapi<{ projects: Project[]; home: string; dirs: string[]; tmux: boolean; user: string | null }>('GET', '/api/projects')
+      const r = await wapi<{ projects: Project[]; home: string; dirs: string[]; tmux: boolean; user: string | null; engines?: Engine[] }>('GET', '/api/projects')
       setProjects(r.projects)
-      setInfo({ home: r.home, dirs: r.dirs, tmux: r.tmux, user: r.user })
+      setInfo({ home: r.home, dirs: r.dirs, tmux: r.tmux, user: r.user, engines: r.engines ?? [] })
       setError(null)
       if (!r.projects.some((p) => p.id === current)) setCurrent(r.projects[0]?.id ?? null)
       if (!r.projects.length) setNewOpen(true)
@@ -164,11 +166,13 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
   }
 
   /** A tab with Claude: back to a Claude session still running on the server, or a new one that starts it (then types `text`). */
-  const startClaude = async (text = '') => {
+  const startClaude = async (text = '', engine: Engine | null = null) => {
     if (!current) return
     const running = await wapi<{ sessions: Session[] }>('GET', `/api/projects/${current}/sessions`).then((r) => r.sessions, () => [] as Session[])
     const open = new Set(tabs.filter((t) => t.kind === 'term').map((t) => (t as { session: string }).session))
-    const back = running.find((s) => s.label.startsWith('claude') && !open.has(s.label))
+    // one name per engine: a tab for one model never reattaches to another's session
+    const prefix = engine ? `local-${engine.model.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'ai'}` : 'claude'
+    const back = running.find((s) => s.label.startsWith(prefix) && !open.has(s.label))
     if (back) {
       const id = uid()
       openTab({ id, kind: 'term', session: back.label, label: back.label })
@@ -176,13 +180,14 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
       return
     }
     const taken = new Set([...running.map((s) => s.label), ...open])
-    let label = 'claude'
-    for (let n = 2; taken.has(label); n++) label = `claude-${n}`
+    let label = prefix
+    for (let n = 2; taken.has(label); n++) label = `${prefix}-${n}`
     const id = openTerm(label)
     const wait = (tries: number) => {
       const h = handles.current.get(id)
       if (h?.ready) {
-        h.send('claude\r')
+        // on your own model: the server's Ollama, through the API Claude Code speaks (the server fills in its address)
+        h.send(engine ? `${engine.command}\r` : 'claude\r')
         if (text) setTimeout(() => h.send(text), 2500)
       } else if (tries) setTimeout(() => wait(tries - 1), 300)
     }
@@ -371,6 +376,11 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
                     <button onClick={() => void startClaude()}>
                       <Bot size={15} /> New terminal with Claude
                     </button>
+                    {info?.engines.map((e) => (
+                      <button key={e.id} onClick={() => void startClaude('', e)} title={`Claude Code, running on ${e.model} (your own AI) instead of Anthropic’s`}>
+                        <Bot size={15} /> Claude Code on {e.name} <small>({e.model})</small>
+                      </button>
+                    ))}
                     {sessions
                       .filter((s) => !tabs.some((t) => t.kind === 'term' && t.session === s.label))
                       .map((s) => (
@@ -448,11 +458,12 @@ function Unlock({ onClose, extras }: { onClose: () => void; extras?: React.React
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [remember, setRemember] = useState(true)
+  // remembered by default only where Face ID guards it; in a browser, by choice
+  const [remember, setRemember] = useState(false)
   const [bio, setBio] = useState<string | null>(null)
   const faceId = rememberedWithFaceId()
   useEffect(() => {
-    void biometricName().then(setBio)
+    void biometricName().then((b) => (setBio(b), b && setRemember(true)))
     // remembered behind Face ID: ask straight away
     if (faceId) void unlockWithFaceId()
     // eslint-disable-next-line react-hooks/exhaustive-deps

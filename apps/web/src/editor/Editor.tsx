@@ -20,6 +20,7 @@ import { InkToolbar } from '../drawing/InkToolbar'
 import { PencilPalette } from '../drawing/PencilPalette'
 import { inkUi } from '../drawing/toolState'
 import { AudioNode, FileNode, ImageNode, insertFiles } from './nodes'
+import { Model3dNode } from './model3d'
 import { VideoNode } from './video'
 import { UndoContext, createUndoManager } from './undo'
 import { EditorToolbar, STYLES, applyStyle } from './EditorToolbar'
@@ -153,6 +154,7 @@ export function NoteEditor({ noteId, doc, folderId, onOpenNote, onFollowLink = o
         }),
         AudioNode,
         FileNode,
+        Model3dNode,
         VideoNode,
       ],
       // (made afresh when it turns read only or back, so its pictures, drawings and checkboxes follow)

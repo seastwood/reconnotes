@@ -12,6 +12,7 @@ import { ExportImportSection } from './ExportImportSection'
 import { DevicesSection } from './DevicesSection'
 import { AiAppsSection } from './AiAppsSection'
 import { ServerVersionSection } from './ServerVersionSection'
+import { AddonsSection } from './AddonsSection'
 import { TerminalSection } from './TerminalSection'
 import { NotificationsSection } from './NotificationsSection'
 import { CalendarDigestSection } from './CalendarDigestSection'
@@ -113,6 +114,7 @@ export function SettingsDialog({ onClose, tab: initial }: { onClose: () => void;
           <>
             <SyncServerSection />
             {connected && <ServerVersionSection />}
+            {connected && <AddonsSection />}
             {connected && <TerminalSection />}
             {connected && (
               <section>

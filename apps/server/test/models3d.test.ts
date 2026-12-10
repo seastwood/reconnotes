@@ -1,0 +1,124 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { AddressInfo } from 'node:net'
+import * as Y from 'yjs'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { WORKSPACE_DOC, createNote, extractNote, getContent, noteDocName, noteToMarkdown, updateNote } from '@reconnotes/core'
+import { loadConfig } from '../src/config'
+import { createApp, type App } from '../src/app'
+import { findModel, readModel, scriptFrom, scriptPrompt } from '../src/models3d'
+
+describe('3D model pieces', () => {
+  it('takes the script out of an AI’s answer', () => {
+    expect(scriptFrom('Here you go:\n```sculta\nbox 40 30 20 | bevel 2\n```\nEnjoy')).toBe('box 40 30 20 | bevel 2')
+    expect(scriptFrom('<think>hmm</think>box 1 1 1')).toBe('box 1 1 1')
+  })
+  it('asks for a change to the script there is, and passes on what Sculta said', () => {
+    const p = scriptPrompt('SPEC', 'make it taller', 'box 10 10 10', { script: 'box 10 10 99 |', messages: 'line 1: dangling |' })
+    expect(p).toContain('SPEC')
+    expect(p).toContain('box 10 10 10')
+    expect(p).toContain('make it taller')
+    expect(p).toContain('dangling |')
+  })
+})
+
+describe('3D models in a note', () => {
+  const TOKEN = 'test-token-0123456789abcdef'
+  let app: App
+  let base: string
+  let dir: string
+  const NOTE = 'notemodel3d00001'
+
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnotes-3d-'))
+    // a stand-in for Sculta: writes the files it's asked for (or fails on "broken")
+    const fake = path.join(dir, 'fake-sculta.sh')
+    fs.writeFileSync(
+      fake,
+      `#!/bin/bash
+if [ "$1" = spec ]; then echo "Sculta-Pipe: box W D H | bevel R"; exit 0; fi
+shift
+script="\${@: -1}"
+grep -q broken "$script" && { echo "line 1: unknown op broken" >&2; exit 2; }
+while [ $# -gt 1 ]; do
+  case "$1" in --out|--render) printf 'model:%s' "$(cat "$script")" > "$2"; shift 2;; *) shift;; esac
+done
+`,
+      { mode: 0o755 },
+    )
+    process.env.RECON_SCULTA = fake
+    app = createApp(loadConfig({ RECON_TOKEN: TOKEN, RECON_DATA_DIR: dir, RECON_AUTO_HANDWRITING: 'false' }), { backups: false })
+    await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', () => r()))
+    base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id: NOTE, title: 'Stand' }))
+    await app.sync.change(noteDocName(NOTE), (d) => {
+      const el = new Y.XmlElement('model3d')
+      for (const [k, v] of Object.entries({ modelId: 'model0000000001', title: 'Phone stand', script: '', glb: '', png: '', status: '', error: '', versions: '[]' })) el.setAttribute(k, v)
+      getContent(d).insert(0, [el])
+    })
+  })
+  afterAll(async () => {
+    delete process.env.RECON_SCULTA
+    await app.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const call = (p: string, body: unknown) =>
+    fetch(base + p, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const model = () => readModel(findModel(app.sync.getDoc(noteDocName(NOTE))!, 'model0000000001')!)
+  const settled = async () => {
+    for (let i = 0; i < 100 && ['working', ''].includes(model().status) && !model().glb; i++) await new Promise((r) => setTimeout(r, 50))
+    for (let i = 0; i < 100 && model().status === 'working'; i++) await new Promise((r) => setTimeout(r, 50))
+  }
+
+  it('builds a script given by hand: the model, its picture and a version, in the note', async () => {
+    expect((await call('/api/models3d/change', { noteId: NOTE, modelId: 'model0000000001', script: 'box 70 60 8' })).status).toBe(202)
+    await settled()
+    const m = model()
+    expect(m).toMatchObject({ script: 'box 70 60 8', status: '', error: '' })
+    expect(fs.readFileSync(app.store.blobPath(m.glb!), 'utf8')).toBe('model:box 70 60 8')
+    expect(m.png).toBeTruthy()
+    expect(m.versions).toHaveLength(1)
+    // what AIs (and Markdown exports) see: its picture and its script
+    const md = noteToMarkdown(app.sync.getDoc(noteDocName(NOTE))!)
+    expect(md).toContain('3D model: Phone stand')
+    expect(md).toContain('```sculta\nbox 70 60 8\n```')
+  })
+
+  it('stays itself through AI edits, goes along offline, and is found by its name', () => {
+    const doc = app.sync.getDoc(noteDocName(NOTE))!
+    const md = noteToMarkdown(doc, { attachmentPlaceholder: (kind, id) => `⟦${kind.toUpperCase()}:${id}⟧` })
+    expect(md).toContain('⟦MODEL3D:model0000000001⟧')
+    expect(md).not.toContain('```sculta')
+    const n = extractNote(doc)
+    expect(n.attachments).toEqual(expect.arrayContaining([model().glb, model().png]))
+    expect(n.text).toContain('Phone stand')
+  })
+
+  it('says what went wrong when Sculta can’t build it, and keeps the version there was', async () => {
+    await call('/api/models3d/change', { noteId: NOTE, modelId: 'model0000000001', script: 'broken' })
+    for (let i = 0; i < 100 && model().status !== 'error'; i++) await new Promise((r) => setTimeout(r, 50))
+    expect(model()).toMatchObject({ status: 'error', script: 'box 70 60 8' })
+    expect(model().error).toContain('unknown op broken')
+    expect(model().versions).toHaveLength(1)
+  })
+
+  it('leaves a read-only note alone', async () => {
+    await app.sync.change(WORKSPACE_DOC, (ws) => updateNote(ws, NOTE, { readOnly: true }))
+    expect((await call('/api/models3d/change', { noteId: NOTE, modelId: 'model0000000001', script: 'box 1 1 1' })).status).toBe(409)
+    await app.sync.change(WORKSPACE_DOC, (ws) => updateNote(ws, NOTE, { readOnly: false }))
+  })
+
+  it('gives the model as a file to print', async () => {
+    const r = await call('/api/models3d/export', { script: 'box 1 2 3', format: 'stl', name: 'Phone stand' })
+    expect(r.status).toBe(200)
+    expect(r.headers.get('content-disposition')).toContain('Phone stand.stl')
+    expect(await r.text()).toBe('model:box 1 2 3')
+  })
+
+  it('leaves a command of your own (RECON_SCULTA) alone', async () => {
+    const r = await fetch(`${base}/api/addons`, { headers: { Authorization: `Bearer ${TOKEN}` } })
+    expect((await r.json()).sculta).toMatchObject({ custom: true, installed: null })
+  })
+})

@@ -132,6 +132,11 @@ It's built for one person's daily notes, and anyone can run it.
   and can work on the project's to-dos. "To Claude" hands it a file, the lines you selected or a
   note. It works through a terminal on the server, which is off until you switch it on, has its own password and opens only
   over HTTPS. See [`docs/setup/Workspace.md`](docs/setup/Workspace.md).
+- **3D models.** Describe something ("a phone stand, 80 mm wide") and your AI on the server designs
+  it with [Sculta](https://github.com/wrong-nebula/sculta): a model in the note to turn round, change
+  by describing the change, go back to any version of, and download as STL/3MF (printing) or STEP
+  (CAD). Sculta installs and updates itself safely: *Settings › Add-ons*. See
+  [`docs/setup/3D models.md`](docs/setup/3D%20models.md).
 - **A key per device.** *Settings › Devices*: give each device its own key and switch a lost one
   off on its own. Setup links connect a new device in one tap.
 - **Quick and versatile.** ⌘K runs any command or opens any note. You can select several notes, or

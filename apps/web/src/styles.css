@@ -8700,3 +8700,183 @@ button.ask-chat-title:disabled {
   gap: 6px;
   margin: 14px 0 4px;
 }
+
+/* a 3D model in a note (editor/model3d.tsx) */
+.model3d-block {
+  margin: 10px 0;
+}
+.model3d-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.model3d-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted, inherit);
+}
+.model3d-title {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink, inherit);
+  padding: 2px 0;
+  outline: none;
+}
+.model3d-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.model3d-picture {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: #f4f5f7;
+  border-radius: 8px;
+  cursor: grab;
+  overflow: hidden;
+}
+.model3d-picture img {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+}
+.model3d-viewer {
+  width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f4f5f7;
+  touch-action: none;
+}
+.model3d-viewer canvas {
+  display: block;
+}
+.model3d-hint {
+  margin: 0;
+  color: var(--muted, #777);
+  font-size: 14px;
+}
+.model3d-error {
+  margin: 0;
+  color: #c0392b;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.model3d-ask {
+  display: flex;
+  gap: 6px;
+}
+.model3d-ask input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 16px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+.model3d-ask button,
+.model3d-tools button,
+.model3d-files button,
+.model3d-script button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.model3d-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.model3d-tools button.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.model3d-script {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.model3d-script textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  resize: vertical;
+}
+.model3d-versions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.model3d-versions li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.model3d-versions small {
+  color: var(--muted, #777);
+}
+.model3d-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+:root[data-theme='dark'] .model3d-picture,
+:root[data-theme='dark'] .model3d-viewer {
+  background: #23262d;
+}
+.addon {
+  margin: 10px 0 14px;
+}
+.addon-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.addon .hint {
+  margin: 4px 0 8px;
+}
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 6px 0;
+}
+.check-row input {
+  margin-top: 3px;
+}

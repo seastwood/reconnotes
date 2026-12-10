@@ -27,7 +27,8 @@ import {
   type NoteData,
 } from '@reconnotes/core'
 import type { AgentKeyRow, AgentKeys } from './agentKeys'
-import type { Job } from './jobs'
+import type { Job, Jobs } from './jobs'
+import { findModel, readModel, type Models3d } from './models3d'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
 import type { Notifier } from './notify'
@@ -81,6 +82,9 @@ interface Ctx {
   updates?: UpdateCheck
   /** what Claude should know as a session starts in a project (projects.ts), for that project's key */
   projectContext?: (key: AgentKeyRow) => string | null
+  /** 3D models in notes (models3d.ts) */
+  models3d?: Models3d
+  jobs?: Jobs
 }
 
 /** how long a claim holds without word from the agent */
@@ -416,6 +420,52 @@ const HAND_TO_HOME_AI = {
   inputSchema: { type: 'object', properties: { task: TASK_REF }, required: ['task'], additionalProperties: false },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }
+const MODEL_TOOLS = [
+  {
+    name: 'make_3d_model',
+    title: 'Make a 3D model',
+    description:
+      'Add a 3D model to a note: built by Sculta (a 3D modelling engine) from a script in its Sculta-Pipe language. Either write the script yourself (`script`; get_3d_language describes the language) or describe the model (`describe`) and the user’s own AI on the server writes it – no tokens of yours. The note shows the model (rotate, zoom, print files); waits up to 4 minutes for it and returns a picture, or Sculta’s errors to fix.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', description: 'The note’s id or title.' },
+        title: { type: 'string' },
+        describe: { type: 'string', description: 'What to make, with sizes (mm), for the user’s AI to write the script.' },
+        script: { type: 'string', description: 'Or: the Sculta-Pipe script itself.' },
+      },
+      required: ['note'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'change_3d_model',
+    title: 'Change a 3D model',
+    description:
+      'Change a 3D model in a note (its model id is in read_note’s text): describe the change (`describe`: "make it 10 mm taller", "add a hole for an M4 screw") for the user’s AI, or give the whole new script. The earlier version is kept. Waits up to 4 minutes and returns a picture, or Sculta’s errors.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', description: 'The note’s id or title.' },
+        model: { type: 'string', description: 'The model id.' },
+        describe: { type: 'string' },
+        script: { type: 'string' },
+      },
+      required: ['note', 'model'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'get_3d_language',
+    title: 'The 3D modelling language',
+    description: 'How to write Sculta-Pipe scripts (for make_3d_model / change_3d_model with `script`), as Sculta describes it.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+]
+
 const WRITE_TOOLS = [
   {
     name: 'create_note',
@@ -478,7 +528,7 @@ async function homeAiTools(ctx: Ctx, key: AgentKeyRow) {
     ...(key.aiTasks && key.tasks ? [HAND_TO_HOME_AI] : []),
   ]
 }
-const toolsFor = async (ctx: Ctx, key: AgentKeyRow) => [...TOOLS, LIST_TASKS, ...(key.tasks ? TASK_TOOLS : []), ...(key.write ? WRITE_TOOLS : []), ...(await homeAiTools(ctx, key))]
+const toolsFor = async (ctx: Ctx, key: AgentKeyRow) => [...TOOLS, LIST_TASKS, ...(key.tasks ? TASK_TOOLS : []), ...(key.write ? WRITE_TOOLS : []), ...(key.write && ctx.models3d ? MODEL_TOOLS : []), ...(await homeAiTools(ctx, key))]
 
 const ago = (t: number | null, now = Date.now()) => {
   if (!t) return ''
@@ -715,6 +765,58 @@ function sectionEnd(root: Y.XmlFragment, heading: string): number {
   return kids.length
 }
 
+/** make_3d_model, change_3d_model, get_3d_language (models3d.ts) */
+async function callModelTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, args: Json): Promise<Content[]> {
+  if (!key.write || !ctx.models3d || !ctx.jobs) throw new ToolError('The user lets this app read only. They can allow it to write in Settings › AI agents › AI apps.')
+  if (name === 'get_3d_language') {
+    const spec = await ctx.models3d.sculta.spec().catch((e: Error) => {
+      throw new ToolError(e.message)
+    })
+    return [{ type: 'text', text: spec || 'Sculta gave no description of its language.' }]
+  }
+  const n = findNote(v, args.note)
+  if (noteReadOnly(n, v.rules).readOnly) throw new ToolError(`“${n.title || 'Untitled'}” is read only.`)
+  const describe = String(args.describe ?? '').trim().slice(0, 4000)
+  const script = typeof args.script === 'string' && args.script.trim() ? args.script : undefined
+  if (!describe && !script) throw new ToolError('Describe the model (describe), or give its script (script).')
+  // described: the user's AI writes it – as for any request to their AI, only with their leave, within the
+  // app's hourly allowance, and on the agents apps may use (models3d.ts runs it through yourAi.asApp)
+  if (!script) {
+    if (!ctx.yourAi || !key.aiWork || !(await ctx.yourAi.availableForApps()))
+      throw new ToolError('This app may not give the user’s AI work (Settings › AI agents › AI apps). Write the script yourself instead: get_3d_language describes the language.')
+    try {
+      ctx.yourAi.checkApp(key.id)
+    } catch (e) {
+      throw new ToolError((e as Error).message)
+    }
+  }
+  let modelId: string
+  let jobId: string
+  const origin = { device: key.name, ...(script ? {} : { keyId: key.id }) }
+  if (name === 'make_3d_model') ({ modelId, jobId } = await ctx.models3d.add(n.id, { title: String(args.title ?? '').slice(0, 80), request: describe, script }, origin))
+  else {
+    modelId = String(args.model ?? '')
+    const doc = ctx.sync.getDoc(noteDocName(n.id))
+    if (!doc || !findModel(doc, modelId)) throw new ToolError('No such 3D model in that note: read_note shows its models and their ids.')
+    jobId = ctx.models3d.change(n.id, modelId, { request: describe, script }, origin)
+  }
+  // wait for it (it may queue behind other AI work)
+  const until = Date.now() + 4 * 60_000
+  let job = ctx.jobs.get(jobId)
+  while (job && !['done', 'failed', 'cancelled'].includes(job.status) && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 1000))
+    job = ctx.jobs.get(jobId)
+  }
+  const doc = ctx.sync.getDoc(noteDocName(n.id))
+  const el = doc ? findModel(doc, modelId) : null
+  const m = el ? readModel(el) : null
+  if (!job || job.status === 'failed' || m?.status === 'error') return [{ type: 'text', text: `The model (id: ${modelId}) couldn’t be built: ${job?.error ?? m?.error ?? 'unknown error'}` }]
+  if (job.status !== 'done') return [{ type: 'text', text: `The model (id: ${modelId}) is still being made in “${n.title || 'Untitled'}” (it waits its turn behind other AI work). Look with read_note later.` }]
+  const out: Content[] = [{ type: 'text', text: `Built “${m?.title ?? ''}” (model id: ${modelId}) in “${n.title || 'Untitled'}”. Its script:\n\n\`\`\`sculta\n${m?.script ?? ''}\n\`\`\`` }]
+  if (m?.png && ctx.store.hasBlob(m.png)) out.push({ type: 'image', data: fs.readFileSync(ctx.store.blobPath(m.png)).toString('base64'), mimeType: 'image/png' })
+  return out
+}
+
 async function callWriteTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, args: Json): Promise<Content[]> {
   if (!key.write) throw new ToolError('The user lets this app read only. They can allow it to write in Settings › AI agents › AI apps.')
   const md = String(args.markdown ?? '').slice(0, MAX_TEXT).trim()
@@ -772,6 +874,7 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
   }
   if (ctx.yourAi && (HOME_AI_TOOLS.some((t) => t.name === name) || name === HAND_TO_HOME_AI.name)) return callHomeAi(ctx, ctx.yourAi, v, key, name, args)
   if (WRITE_TOOLS.some((t) => t.name === name)) return callWriteTool(ctx, v, key, name, args)
+  if (MODEL_TOOLS.some((t) => t.name === name)) return callModelTool(ctx, v, key, name, args)
   const num = (x: unknown, d: number, max: number) => Math.max(0, Math.min(max, Number.isFinite(Number(x)) ? Math.floor(Number(x)) : d))
   switch (name) {
     case 'list_folders': {

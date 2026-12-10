@@ -113,6 +113,19 @@ export function extractNote(doc: Y.Doc, extraText: Record<string, string> = {}):
         const alt = (node.getAttribute('alt') as string | undefined) ?? (node.getAttribute('name') as string | undefined)
         if (alt) cur += (cur ? ' ' : '') + alt
       }
+      if (name === 'model3d') {
+        // a 3D model: found by its name; its picture and model files (every version) go along offline and in exports
+        const files = [node.getAttribute('png'), node.getAttribute('glb')]
+        try {
+          for (const v of JSON.parse(String(node.getAttribute('versions') ?? '[]')) as { glb?: string; png?: string | null }[]) files.push(v.glb, v.png ?? undefined)
+        } catch {
+          /* no versions */
+        }
+        for (const f of new Set(files)) if (typeof f === 'string' && f) attachments.push(f)
+        const t = node.getAttribute('title') as string | undefined
+        if (t) cur += (cur ? ' ' : '') + t
+        return
+      }
       if (name === 'video') {
         // found by its title
         const t = node.getAttribute('title') as string | undefined

@@ -89,6 +89,7 @@ export const JOB_KINDS: Record<string, string> = {
   'ai-task': 'To-do for your AI',
   'mcp-ai': 'An AI app asked your AI',
   overview: 'Overview of a long note (for Ask)',
+  model3d: '3D model',
 }
 
 type Parent = Y.XmlFragment | Y.XmlElement
@@ -638,6 +639,7 @@ export function registerJobHandlers(config: Config, store: Store, sync: SyncEngi
         const id = c.getAttribute('attachmentId') as string | undefined
         if ((c.nodeName === 'audio' || c.nodeName === 'file' || c.nodeName === 'image') && id) originals.set(compileMarker(c.nodeName, id), c)
         if (c.nodeName === 'drawing' && c.getAttribute('drawingId')) originals.set(compileMarker('drawing', c.getAttribute('drawingId') as string), c)
+        if (c.nodeName === 'model3d' && c.getAttribute('modelId')) originals.set(compileMarker('model3d', c.getAttribute('modelId') as string), c)
         if (c.nodeName === 'dueDate' && !dues.has(c.getAttribute('date') as string)) dues.set(c.getAttribute('date') as string, c.getAttributes())
         if (c.nodeName === 'noteLink') links.set(String(c.getAttribute('title') || 'note').trim().toLowerCase(), c.getAttribute('noteId') as string)
         walk(c)
@@ -711,7 +713,7 @@ The owner asks: ${request}
 How:
 - Carry out the request fully, on all of this part. "this" or "it" means this whole part – e.g. "make this a checklist" turns every line of it into a checklist item.${again ? '\n- Your last answer gave the part back unchanged. That is wrong: the request asks for a change – make it this time.' : ''}
 - Change nothing the request doesn't ask about.
-- Keep each line like ⟦IMAGE:…⟧, ⟦DRAWING:…⟧, ⟦AUDIO:…⟧ or ⟦FILE:…⟧ exactly, on its own line. Keep [[links]], #tags and dates like !2026-10-14 as they are.
+- Keep each line like ⟦IMAGE:…⟧, ⟦DRAWING:…⟧, ⟦AUDIO:…⟧, ⟦FILE:…⟧ or ⟦MODEL3D:…⟧ exactly, on its own line. Keep [[links]], #tags and dates like !2026-10-14 as they are.
 - Markdown: "# " headings, "- " bullets, "1. " numbered lists, | tables |, **bold**, *italic*. Lists you tick: "- [ ] " items ("- [x] " ticked); a checklist of things to buy, pack or bring has a line "<!-- list -->" just before its items.
 - No notes, explanations or code fences.
 
@@ -729,7 +731,7 @@ The owner asks: ${request}
 How:
 - Carry out the request fully. "this", "it" or "the note" means the whole note unless a part is named – e.g. "make this a checklist" turns every line of it into a checklist item.${again ? '\n- Your last answer gave the note back unchanged. That is wrong: the request asks for a change – make it this time.' : ''}
 - Change nothing the request doesn't ask about: other words, lines and headings stay as they are, in the same order.
-- Keep each line like ⟦IMAGE:…⟧, ⟦DRAWING:…⟧, ⟦AUDIO:…⟧ or ⟦FILE:…⟧ exactly, on its own line – they are pictures, drawings, recordings and files. Move or remove one only if asked.
+- Keep each line like ⟦IMAGE:…⟧, ⟦DRAWING:…⟧, ⟦AUDIO:…⟧, ⟦FILE:…⟧ or ⟦MODEL3D:…⟧ exactly, on its own line – they are pictures, drawings, recordings, files and 3D models. Move or remove one only if asked.
 - Keep [[links]], #tags and dates like !2026-10-14 as they are.
 - Markdown: "# " headings, "- " bullets, "1. " numbered lists, | tables |, **bold**, *italic*.
 - Lists you tick: "- [ ] " items ("- [x] " ticked). To-dos (tasks to do) are just those lines. A checklist of things to buy, pack or bring – a shopping list, ingredients – has a line "<!-- list -->" just before its items. Keep each existing list's kind.

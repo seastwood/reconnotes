@@ -7,7 +7,7 @@ import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
 import { WebSocketServer } from 'ws'
-import { WORKSPACE_DOC, folderRules, getFolders, getNotes, noteGroup, readFolder, readNote, noteDocName, noteToMarkdown, getStrokes, extractNote, restoreNoteContent, listFolders } from '@reconnotes/core'
+import { WORKSPACE_DOC, folderRules, noteReadOnly, getFolders, getNotes, noteGroup, readFolder, readNote, noteDocName, noteToMarkdown, getStrokes, extractNote, restoreNoteContent, listFolders } from '@reconnotes/core'
 import type { Config } from './config'
 import type { Store } from './store'
 import { loadVersion, snapshotNow } from './versions'
@@ -39,10 +39,12 @@ import { serveShare } from './shareServer'
 import { AgentKeys, KEY_PERMISSIONS } from './agentKeys'
 import { BUILD, UpdateCheck } from './updates'
 import { Terminal, TerminalError } from './terminal'
-import { UserSsh } from './userSsh'
+import { UserSsh, sh } from './userSsh'
 import { ProjectError, Projects } from './projects'
 import { checkWorkspace } from './workspaceCheck'
-import { AutomationError, Automations, DEFAULT_PROMPT } from './automations'
+import { AutomationError, Automations, DEFAULT_PROMPT, engineEnv, type Engine } from './automations'
+import { Models3d } from './models3d'
+import { FORMATS, type Format } from './sculta'
 import { serveMcp } from './mcp'
 import type { YourAi } from './yourAi'
 import { importNotes, unpack } from './importNotes'
@@ -129,8 +131,18 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const userSsh = new UserSsh(config)
   const localHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host
   const projects: Projects = new Projects({ store, sync, keys: agentKeys, ssh: userSsh, mcpUrl: `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${config.port}/mcp` })
-  const automations = new Automations({ store, sync, keys: agentKeys, ssh: userSsh, projects, notifier, ready: () => Boolean(terminal.user) })
+  // your own AI for Claude Code: Ollama (0.14+) speaks the API Claude Code uses, so Claude Code runs on your models
+  const engines = (): Engine[] =>
+    ai.agents
+      .agents()
+      .filter((a) => a.enabled && a.kind === 'ollama' && a.model)
+      // the address as the terminal's user reaches it: a Docker-only name means this machine
+      .map((a) => ({ id: a.id, name: a.name, model: a.model, baseUrl: a.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '').replace(/\/\/(host\.docker\.internal|gateway\.docker\.internal)(?=[:/]|$)/, '//127.0.0.1') }))
+  const automations = new Automations({ store, sync, keys: agentKeys, ssh: userSsh, projects, notifier, ready: () => Boolean(terminal.user), engines })
   automations.start()
+  // 3D models in notes (models3d.ts): your AI writes Sculta scripts, Sculta builds them
+  const models3d = new Models3d({ store, sync, ai, jobs, dataDir: config.dataDir, yourAi })
+  models3d.register()
   // a shell on the server in the app: off unless the server's configuration switches it on (terminal.ts)
   const terminal = new Terminal(
     config,
@@ -190,7 +202,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   route('GET', '/api/projects', async (req, res) => {
     unlocked(req)
     await projects.fileOldFolders()
-    json(res, 200, { projects: projects.list(), user: terminal.user, tmux: await projects.hasTmux(), ...(await projects.suggestions()) })
+    json(res, 200, { projects: projects.list(), user: terminal.user, tmux: await projects.hasTmux(), engines: engines().map((e) => ({ id: e.id, name: e.name, model: e.model, command: `${engineEnv(e)}claude --model ${sh(e.model)}` })), ...(await projects.suggestions()) })
   })
   route('POST', '/api/projects', async (req, res) => {
     unlocked(req)
@@ -237,9 +249,72 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     unlocked(req)
     json(res, 200, { diff: await projects.diff(id, path_(url)) })
   })
+  // 3D models: made and changed by a job (the model in the note shows how it goes)
+  // add-ons the server uses (Settings › Add-ons): their versions, updating (tried first; the one before kept), rolling back, automatic updates
+  route('GET', '/api/addons', async (req, res, _p, url) => {
+    json(res, 200, { sculta: await models3d.sculta.status(url.searchParams.has('refresh')), claude: await claudeCodeStatus() })
+  })
+  route('POST', '/api/addons/sculta', async (req, res) => {
+    const b = await readJson<{ action?: string; auto?: boolean; version?: string }>(req)
+    if (b.action === 'auto') models3d.sculta.setAuto(b.auto === true)
+    // only ever the newest (tried first): no going to an older, maybe vulnerable, version on request – roll back for that
+    else if (b.action === 'update') await models3d.sculta.install('latest').catch((e: Error) => {
+      throw new HttpError(502, e.message)
+    })
+    else if (b.action === 'rollback') {
+      try {
+        models3d.sculta.rollBack()
+      } catch (e) {
+        throw new HttpError(409, (e as Error).message)
+      }
+    } else throw new HttpError(400, 'update, rollback or auto')
+    json(res, 200, await models3d.sculta.status())
+  })
+  // Claude Code for the terminal's user: its version, and updating it (it runs as that user, so it needs the unlock)
+  const claudeCodeStatus = async () => {
+    if (!terminal.user) return null
+    const r = await userSsh.exec('command -v claude >/dev/null || exit 42; claude --version 2>/dev/null | head -n 1', { timeoutMs: 20_000 }).catch(() => null)
+    return { installed: r?.code === 0 ? r.stdout.trim() || 'installed' : null }
+  }
+  route('POST', '/api/addons/claude', async (req, res) => {
+    unlocked(req)
+    const r = await userSsh.exec('command -v claude >/dev/null || exit 42; claude update 2>&1 | tail -n 5', { timeoutMs: 5 * 60_000 })
+    if (r.code === 42) throw new HttpError(409, 'Claude Code isn’t installed for the terminal’s user: curl -fsSL https://claude.ai/install.sh | bash')
+    json(res, r.code === 0 ? 200 : 502, { output: (r.stdout + r.stderr).trim(), claude: await claudeCodeStatus() })
+  })
+  route('POST', '/api/models3d/change', async (req, res) => {
+    const b = await readJson<{ noteId?: string; modelId?: string; request?: string; script?: string; title?: string }>(req)
+    const noteId = String(b.noteId ?? '')
+    const modelId = String(b.modelId ?? '')
+    if (!/^[a-z0-9]{8,64}$/.test(noteId) || !/^[a-z0-9]{8,64}$/.test(modelId)) throw new HttpError(400, 'Say which note and model.')
+    if (!String(b.request ?? '').trim() && typeof b.script !== 'string') throw new HttpError(400, 'Say what to make or change, or send a script.')
+    // a read-only note (or one in a read-only folder) isn't changed
+    const meta = sync.noteMeta().get(noteId)
+    if (!meta) throw new HttpError(404, 'No such note.')
+    if (noteReadOnly(meta, folderRules(listFolders(sync.getDoc(WORKSPACE_DOC)!))).readOnly) throw new HttpError(409, 'This note is read only.')
+    json(res, 202, { jobId: models3d.change(noteId, modelId, { request: b.request, script: b.script, title: b.title }, { device: deviceName(req) }) })
+  })
+  route('POST', '/api/models3d/export', async (req, res) => {
+    const b = await readJson<{ script?: string; format?: string; name?: string }>(req)
+    const format = String(b.format ?? '') as Format
+    if (!(format in FORMATS) || format === 'png') throw new HttpError(400, 'Choose glb, stl, 3mf, obj or step.')
+    const data = await models3d.export(String(b.script ?? ''), format).catch((e: Error) => {
+      throw new HttpError(422, e.message)
+    })
+    const name = `${String(b.name ?? 'model').replace(/[^\w -]+/g, '').trim() || 'model'}.${format}`
+    res.writeHead(200, { 'Content-Type': FORMATS[format], 'Content-Disposition': `attachment; filename="${name}"`, 'Content-Length': data.length })
+    res.end(data)
+  })
+
   // automations: Claude run by itself for a project (automations.ts). Seeing them, switching one off and deleting one need no unlock; the rest does.
   route('GET', '/api/automations', (_req, res) =>
-    json(res, 200, { automations: automations.list(), runs: automations.runs(), projects: projects.list().map((p) => ({ id: p.id, name: p.name })), defaultPrompt: DEFAULT_PROMPT }),
+    json(res, 200, {
+      automations: automations.list(),
+      runs: automations.runs(),
+      projects: projects.list().map((p) => ({ id: p.id, name: p.name })),
+      engines: engines().map(({ id, name, model }) => ({ id, name, model })),
+      defaultPrompt: DEFAULT_PROMPT,
+    }),
   )
   route('POST', '/api/automations', async (req, res) => {
     unlocked(req)
@@ -1403,7 +1478,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
         return res.end(req.method === 'HEAD' ? undefined : tasks.ics(noteFilter(sync), origin(req)))
       }
       // AI apps (MCP), with keys of their own
-      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: BUILD.commit ? `${VERSION}+${BUILD.commit.slice(0, 7)}` : VERSION, notifier, yourAi, updates, projectContext: (key) => projects.context(key) }, req, res, url))) return
+      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: BUILD.commit ? `${VERSION}+${BUILD.commit.slice(0, 7)}` : VERSION, notifier, yourAi, updates, projectContext: (key) => projects.context(key), models3d, jobs }, req, res, url))) return
       if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url)
       for (const [method, re, handler] of routes) {
         const m = re.exec(url.pathname)
@@ -1462,6 +1537,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     wss.close()
     terminal.close()
     automations.stop()
+    models3d.sculta.stop()
     userSsh.close()
     server.closeAllConnections()
     secure?.closeAllConnections()

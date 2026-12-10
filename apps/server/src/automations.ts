@@ -27,6 +27,19 @@ import { log } from './log'
 
 export type Permission = 'notes' | 'edit' | 'all'
 
+/** your own model for Claude Code (an Ollama agent): Claude Code talks to it instead of Anthropic */
+export interface Engine {
+  id: string
+  name: string
+  model: string
+  baseUrl: string
+}
+
+/** What sends Claude Code to your own model: Ollama's Anthropic-compatible API. */
+export function engineEnv(e: Engine): string {
+  return `ANTHROPIC_BASE_URL=${sh(e.baseUrl)} ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= `
+}
+
 export interface Automation {
   id: string
   projectId: string
@@ -37,6 +50,8 @@ export interface Automation {
   /** and/or every so many minutes (null: not on a timer) */
   everyMinutes: number | null
   permission: Permission
+  /** 'claude' (Anthropic), or the id of one of your own AI agents (Ollama) that Claude Code runs on */
+  engine: string
   enabled: boolean
   createdAt: number
   lastRun: number | null
@@ -59,6 +74,8 @@ const MAX_RUNS = 60
 const MAX_OUTPUT = 12_000
 const RUN_TIMEOUT = 30 * 60_000
 const MIN_EVERY = 5
+/** Claude runs at once, at most (the rest start at a later look) */
+const MAX_RUNNING = 2
 
 export const DEFAULT_PROMPT =
   'Work on the to-dos marked Ready for AI in this project’s Reconnotes notes: list_tasks, then for each one claim_task, do it, and complete_task (or ask_user if it needs my decision). If nothing is ready, stop.'
@@ -73,14 +90,14 @@ export class AutomationError extends Error {
 }
 
 /** The claude command for a prompt and what it may do without asking (headless: anything not allowed is refused). */
-export function claudeCommand(prompt: string, permission: Permission): string {
+export function claudeCommand(prompt: string, permission: Permission, engine: Engine | null = null): string {
   const flags =
     permission === 'all'
       ? '--dangerously-skip-permissions'
       : permission === 'edit'
         ? "--permission-mode acceptEdits --allowedTools 'mcp__reconnotes'"
         : "--allowedTools 'mcp__reconnotes'"
-  return `claude -p ${sh(prompt)} ${flags}`
+  return engine ? `${engineEnv(engine)}claude --model ${sh(engine.model)} -p ${sh(prompt)} ${flags}` : `claude -p ${sh(prompt)} ${flags}`
 }
 
 export class Automations {
@@ -99,6 +116,8 @@ export class Automations {
       notifier: Notifier
       /** is the terminal (its user) set up? */
       ready: () => boolean
+      /** your own AI agents Claude Code can run on */
+      engines?: () => Engine[]
     },
   ) {}
 
@@ -142,7 +161,10 @@ export class Automations {
     const permission = (['notes', 'edit', 'all'] as const).includes(o.permission as Permission) ? (o.permission as Permission) : (base?.permission ?? 'edit')
     const prompt = String(o.prompt ?? base?.prompt ?? DEFAULT_PROMPT).trim().slice(0, 4000)
     if (!prompt) throw new AutomationError(400, 'Give it something to do.')
-    return { projectId, name: String(o.name ?? base?.name ?? '').trim().slice(0, 80) || 'Work on Ready for AI to-dos', prompt, onReady, everyMinutes, permission, enabled: o.enabled ?? base?.enabled ?? true }
+    const engine = String(o.engine ?? base?.engine ?? 'claude')
+    // checked when it's chosen – never when switching off or editing something else (its agent may be gone)
+    if (o.engine !== undefined && engine !== 'claude' && !this.ctx.engines?.().some((e) => e.id === engine)) throw new AutomationError(400, 'That AI agent isn’t one of yours that Claude Code can run on (an Ollama agent).')
+    return { projectId, name: String(o.name ?? base?.name ?? '').trim().slice(0, 80) || 'Work on Ready for AI to-dos', prompt, onReady, everyMinutes, permission, engine, enabled: o.enabled ?? base?.enabled ?? true }
   }
 
   create(o: Partial<Automation>): Automation {
@@ -195,18 +217,29 @@ export class Automations {
     if (!this.ctx.ready()) return
     for (const a of this.list()) {
       if (!a.enabled || this.running.has(a.id)) continue
+      // its AI agent is gone or off: it waits (and its to-dos stay unseen) until one is chosen again
+      if (a.engine && a.engine !== 'claude' && !this.ctx.engines?.().some((e) => e.id === a.engine)) continue
       let why: string | null = null
-      if (a.onReady) {
-        const ready = this.readyTasks(a.projectId)
-        const seen = this.seen.get(a.id) ?? new Set<string>()
-        const fresh = ready.filter((t) => !seen.has(t))
-        // forget what's no longer ready, so marking it again starts a run again
-        this.seen.set(a.id, new Set(ready.filter((t) => seen.has(t))))
-        if (fresh.length) why = `${fresh.length} to-do${fresh.length > 1 ? 's' : ''} marked Ready for AI`
-        if (why) for (const t of fresh) this.seen.get(a.id)!.add(t)
+      let fresh: string[] = []
+      try {
+        if (a.onReady) {
+          const ready = this.readyTasks(a.projectId)
+          const seen = this.seen.get(a.id) ?? new Set<string>()
+          fresh = ready.filter((t) => !seen.has(t))
+          // forget what's no longer ready, so marking it again starts a run again
+          this.seen.set(a.id, new Set(ready.filter((t) => seen.has(t))))
+          if (fresh.length) why = `${fresh.length} to-do${fresh.length > 1 ? 's' : ''} marked Ready for AI`
+        }
+      } catch (e) {
+        // its project is gone, say: the others still run
+        log.warn(`automation “${a.name}”: ${(e as Error).message}`)
+        continue
       }
       if (!why && a.everyMinutes && (!a.lastRun || now - a.lastRun >= a.everyMinutes * 60_000)) why = `every ${a.everyMinutes} minutes`
-      if (why) void this.run(a.id, why)
+      // busy: it waits for a later look (its to-dos aren't marked seen, so they still start it)
+      if (why && this.running.size >= MAX_RUNNING) continue
+      if (why && fresh.length) for (const t of fresh) this.seen.get(a.id)!.add(t)
+      if (why) void this.run(a.id, why).catch((e: Error) => log.warn(`automation “${a.name}”: ${e.message}`))
     }
   }
 
@@ -215,12 +248,14 @@ export class Automations {
     const a = this.get(id)
     if (this.running.has(id)) throw new AutomationError(409, 'It’s running already.')
     const p = this.ctx.projects.get(a.projectId)
+    const engine = a.engine && a.engine !== 'claude' ? (this.ctx.engines?.().find((e) => e.id === a.engine) ?? null) : null
+    if (a.engine && a.engine !== 'claude' && !engine) throw new AutomationError(409, 'Its AI agent is gone or switched off: choose another in the automation.')
     const run: AutomationRun = { id: crypto.randomBytes(6).toString('hex'), automationId: id, at: Date.now(), ended: null, why, ok: null, output: '' }
     this.running.set(id, run)
     this.save(this.list().map((x) => (x.id === id ? { ...x, lastRun: run.at } : x)))
     log.info(`automation “${a.name}” (${p.name}): ${why}`)
     try {
-      const r = await this.ctx.ssh.exec(`cd ${sh(p.dir)} && command -v claude >/dev/null || { echo 'Claude Code isn’t installed for this user.' >&2; exit 127; }; ${claudeCommand(a.prompt, a.permission)} </dev/null`, {
+      const r = await this.ctx.ssh.exec(`cd ${sh(p.dir)} && command -v claude >/dev/null || { echo 'Claude Code isn’t installed for this user.' >&2; exit 127; }; ${claudeCommand(a.prompt, a.permission, engine)} </dev/null`, {
         timeoutMs: RUN_TIMEOUT,
       })
       run.ok = r.code === 0

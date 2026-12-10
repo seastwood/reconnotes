@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Automations, claudeCommand } from '../src/automations'
 
-function make(ready: string[][] = []) {
+function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = []) {
   const settings = new Map<string, unknown>()
   const commands: string[] = []
   const alerts: string[] = []
@@ -14,11 +14,12 @@ function make(ready: string[][] = []) {
     projects: { get: (id: string) => ({ id, name: 'Site', dir: '/home/sam/projects/site' }) } as never,
     notifier: { alert: (n: { title: string }) => alerts.push(n.title) } as never,
     ready: () => true,
+    engines: () => engines,
   })
   a.readyTasks = () => readyNow
   const setReady = (r: string[]) => (readyNow = r)
   void ready
-  return { a, commands, alerts, setReady }
+  return { a, commands, alerts, setReady, engines }
 }
 const settle = () => new Promise((r) => setTimeout(r, 10))
 
@@ -27,6 +28,26 @@ describe('automations', () => {
     expect(claudeCommand("it's", 'notes')).toBe(`claude -p 'it'\\''s' --allowedTools 'mcp__reconnotes'`)
     expect(claudeCommand('x', 'edit')).toContain('--permission-mode acceptEdits')
     expect(claudeCommand('x', 'all')).toContain('--dangerously-skip-permissions')
+    // on your own model: Claude Code sent to Ollama's Anthropic-compatible API
+    const local = claudeCommand('x', 'notes', { id: 'a', name: 'Ollama', model: 'qwen3-coder', baseUrl: 'http://127.0.0.1:11434' })
+    expect(local).toBe(`ANTHROPIC_BASE_URL='http://127.0.0.1:11434' ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= claude --model 'qwen3-coder' -p 'x' --allowedTools 'mcp__reconnotes'`)
+  })
+
+  it('won’t take an AI agent Claude Code can’t run on', () => {
+    const { a } = make()
+    expect(() => a.create({ projectId: 'p1', engine: 'nope' })).toThrow(/Ollama/)
+  })
+
+  it('can still be switched off and edited when its AI agent is gone, and waits meanwhile', async () => {
+    const { a, engines, commands, setReady } = make([], [{ id: 'ol', name: 'Ollama', model: 'qwen3-coder', baseUrl: 'http://127.0.0.1:11434' }])
+    const auto = a.create({ projectId: 'p1', engine: 'ol' })
+    engines.length = 0
+    setReady(['t1'])
+    await a.tick()
+    await settle()
+    expect(commands).toEqual([])
+    expect(a.update(auto.id, { name: 'Renamed' }).name).toBe('Renamed')
+    expect(a.setEnabled(auto.id, false).enabled).toBe(false)
   })
 
   it('runs Claude when a to-do is marked Ready for AI – once per to-do – and tells the devices', async () => {

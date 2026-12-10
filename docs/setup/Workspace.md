@@ -82,6 +82,15 @@ Each automation has a prompt (by default: work on the Ready for AI to-dos) and a
 
 Every run is listed with its output, and your devices are notified when one finishes. Switch any automation off, or delete it, in the Auto tab or in *Settings › Sync › Terminal*. Switching one off or deleting it needs no password. Switching one on or editing it happens in the workspace.
 
+## Claude Code on your own AI
+
+Claude Code can run on your own models instead of Anthropic's, at no cost per use. It needs an Ollama agent in *Settings › AI agents*, on Ollama 0.14 or newer, which speaks the API Claude Code uses.
+
+- **Terminal:** **+ › Claude Code on <your agent>** opens a terminal with Claude Code using that model.
+- **Automations:** choose the agent under **Which AI**.
+
+Everything else works the same: the project's notes, its memory, its to-dos and its hooks. Use a model made for coding (`qwen3-coder`, for example), and give Ollama a context window of at least 32k tokens (`OLLAMA_CONTEXT_LENGTH=32768`), because Claude Code sends long instructions. Smaller models are slower and make more mistakes than Claude.
+
 ## Help Claude know the project
 
 Make a note in the project's folder and tag it **#ai-context**. The Notes tab offers to make one: "A context note for Claude". Put in it what Claude should always know: how to run the tests, conventions, what not to touch. Claude gets it at the start of every session. (Claude's key for the project sees only the project's notes folder, so put the note there.)

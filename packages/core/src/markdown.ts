@@ -14,7 +14,7 @@ export function noteToMarkdown(
     /** replaces the whole image line (used to splice real images into AI input) */
     imagePlaceholder?: (id: string) => string
     /** replaces the whole recording / file line (keeps them through AI compile) */
-    attachmentPlaceholder?: (kind: 'audio' | 'file', id: string, name: string) => string
+    attachmentPlaceholder?: (kind: 'audio' | 'file' | 'model3d', id: string, name: string) => string
     /** add the text recognised in pictures and recordings (for AI input) */
     attachmentText?: boolean
     /** after each to-do handed to AI: its task id and status (for AI apps) */
@@ -149,6 +149,22 @@ export function noteToMarkdown(
         }
         out.push(`[${label}](${opts.attachmentUrl ? opts.attachmentUrl(id) : `attachment:${id}`})`)
         attText(id, name === 'audio' ? '🎙️ Transcript of this recording:' : '📄 Text of this file:')
+        break
+      }
+      case 'model3d': {
+        // a 3D model (Sculta): its picture and the script it's built from
+        const title = (el.getAttribute('title') as string) || '3D model'
+        const png = (el.getAttribute('png') as string) || ''
+        const script = (el.getAttribute('script') as string) || ''
+        // AI edits and compiling: a marker that becomes this very block again (its versions and files kept)
+        if (opts.attachmentPlaceholder) {
+          out.push(opts.attachmentPlaceholder('model3d', (el.getAttribute('modelId') as string) ?? '', title))
+          break
+        }
+        out.push(`🧊 **3D model: ${title}** (model id: ${el.getAttribute('modelId') ?? ''})`)
+        if (png && !opts.imagePlaceholder) out.push(`![${title}](${opts.attachmentUrl ? opts.attachmentUrl(png) : `attachment:${png}`})`)
+        else if (png && opts.imagePlaceholder) out.push(opts.imagePlaceholder(png))
+        if (script) out.push('```sculta\n' + script + '\n```')
         break
       }
       case 'video': {

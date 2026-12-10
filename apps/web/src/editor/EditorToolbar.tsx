@@ -5,6 +5,7 @@ import { showActionToast, showToast } from '../lib/toast'
 import { apiUrl, authHeaders } from '../lib/settings'
 import { canIndentAt, indentAt } from './indent'
 import { useEffect, useRef, useState } from 'react'
+import { insertModel3d } from './model3d'
 import { Popover } from '../components/Popover'
 import { useEditorState, type Editor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
@@ -69,8 +70,7 @@ import {
   LockOpen,
   CircleCheck,
   RotateCcw,
-  Tag,
-} from 'lucide-react'
+  Tag, Box } from 'lucide-react'
 import { setNoteReadOnly, type ReadOnlyState } from '../lib/readOnly'
 import { getNotes, readNote, updateNote } from '@reconnotes/core'
 import { useUndoManager, useUndoState } from './undo'
@@ -520,6 +520,7 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
               { label: state.table ? 'Table…' : 'Table', icon: Table2, on: state.table, run: () => (state.table ? setTimeout(() => setMenu('table')) : editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()) },
               { label: 'Redo', icon: Redo2, disabled: !canRedo, run: () => um?.redo() },
               { label: 'Camera', icon: Camera, run: () => cameraRef.current?.click() },
+              { label: '3D model', icon: Box, run: () => insertModel3d(editor) },
             ].map((b) => (
               <button
                 key={b.label}

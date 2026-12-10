@@ -18,6 +18,8 @@ import { keyBlob, terminalPaths } from './terminal'
 const IDLE_MS = 5 * 60_000
 const EXEC_MS = 30_000
 const MAX_OUTPUT = 4 * 1024 * 1024
+/** SSH servers allow about 10 channels on one connection (MaxSessions): stay well under, and queue the rest */
+const MAX_CHANNELS = 6
 
 /** A word for sh, safely quoted. */
 export const sh = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
@@ -39,6 +41,20 @@ export class UserSsh {
   private conn: Promise<{ client: Client; sftp: SFTPWrapper }> | null = null
   private idle: NodeJS.Timeout | null = null
   private home: string | null = null
+  private open = 0
+  private waiting: (() => void)[] = []
+
+  /** One of the connection's channels, for as long as `fn` runs (the rest wait their turn). */
+  private async channel<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.open >= MAX_CHANNELS) await new Promise<void>((r) => this.waiting.push(r))
+    this.open++
+    try {
+      return await fn()
+    } finally {
+      this.open--
+      this.waiting.shift()?.()
+    }
+  }
 
   constructor(private config: Pick<Config, 'dataDir' | 'terminalUser' | 'terminalHost' | 'terminalPort'>) {}
 
@@ -46,23 +62,33 @@ export class UserSsh {
     if (this.conn) return this.conn
     const p = terminalPaths(this.config.dataDir)
     const pinned = keyBlob(fs.readFileSync(p.hostKey, 'utf8'))
-    this.conn = new Promise((resolve, reject) => {
+    const attempt: Promise<{ client: Client; sftp: SFTPWrapper }> = new Promise((resolve, reject) => {
       const client = new Client()
-      const drop = () => {
-        this.conn = null
+      let settled = false
+      const fail = (e: Error) => {
+        if (!settled) ((settled = true), reject(e))
       }
+      // only this attempt is forgotten: a late "closed" from an old connection mustn't drop a newer one
+      const drop = () => {
+        if (this.conn === attempt) this.conn = null
+      }
+      const timer = setTimeout(() => (fail(new Error('The server couldn’t log in over SSH in time.')), client.end()), 20_000)
       client
         .on('ready', () =>
           client.sftp((err, sftp) => {
+            clearTimeout(timer)
             if (err) {
+              fail(err)
               client.end()
-              return reject(err)
+              return
             }
+            settled = true
             resolve({ client, sftp })
           }),
         )
-        .on('error', (e) => (drop(), reject(e)))
-        .on('close', drop)
+        .on('error', (e) => (clearTimeout(timer), drop(), fail(e)))
+        // closed before it was ready (no error said why): fail, never hang
+        .on('close', () => (clearTimeout(timer), drop(), fail(new Error('The SSH connection closed.'))))
         .connect({
           host: this.config.terminalHost,
           port: this.config.terminalPort,
@@ -73,6 +99,11 @@ export class UserSsh {
           algorithms: { serverHostKey: ['ssh-ed25519'] },
           hostVerifier: (key: Buffer) => Boolean(pinned && key.equals(pinned)),
         })
+    })
+    this.conn = attempt
+    // a failed attempt isn't kept: the next call tries again
+    attempt.catch(() => {
+      if (this.conn === attempt) this.conn = null
     })
     return this.conn
   }
@@ -93,7 +124,7 @@ export class UserSsh {
   async exec(command: string, opts: { input?: string; timeoutMs?: number } = {}): Promise<ExecResult> {
     const { client } = await this.connect()
     this.touch()
-    return new Promise((resolve, reject) => {
+    return this.channel(() => new Promise<ExecResult>((resolve, reject) => {
       client.exec(`bash -lc ${sh(command)}`, (err, stream) => {
         if (err) return reject(err)
         const out: Buffer[] = []
@@ -107,15 +138,20 @@ export class UserSsh {
           size += d.length
           if (size <= MAX_OUTPUT) out.push(d)
         })
-        stream.stderr.on('data', (d: Buffer) => errs.push(d))
+        let errSize = 0
+        stream.stderr.on('data', (d: Buffer) => {
+          errSize += d.length
+          if (errSize <= MAX_OUTPUT) errs.push(d)
+        })
+        // killed by a signal: no exit code – that's a failure, not a success
         stream.on('close', (code: number | null) => {
           clearTimeout(timer)
-          resolve({ code: code ?? 0, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(errs).toString('utf8') })
+          resolve({ code: typeof code === 'number' ? code : 1, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(errs).toString('utf8') })
         })
         if (opts.input !== undefined) stream.end(opts.input)
         else stream.end()
       })
-    })
+    }))
   }
 
   /** The user's home folder. */
@@ -159,9 +195,34 @@ export class UserSsh {
     })
   }
 
+  /**
+   * Save a file safely: written beside it first, with its permissions, then put in its place in one
+   * step – a dropped connection never leaves half a file. A link is followed (the file it points at is
+   * saved). Where that can't be done – a folder you can't add files to, an SFTP server without
+   * OpenSSH's one-step rename – it's written in place, as an editor would; the file is never deleted first.
+   */
   async write(file: string, data: Buffer): Promise<void> {
     const { sftp } = await this.connect()
     this.touch()
-    return new Promise((resolve, reject) => sftp.writeFile(file, data, (err) => (err ? reject(err) : resolve())))
+    const call = (fn: (cb: (err: Error | null | undefined) => void) => void) => new Promise<void>((resolve, reject) => fn((err) => (err ? reject(err) : resolve())))
+    const target = await new Promise<string>((r) => sftp.realpath(file, (err, p) => r(err || !p ? file : p)))
+    const mode = await new Promise<number | null>((r) => sftp.stat(target, (err, a) => r(err ? null : a.mode & 0o7777)))
+    const inPlace = () => call((cb) => sftp.writeFile(target, data, mode === null ? {} : { mode }, cb))
+    const tmp = `${target}.reconnotes-${Date.now().toString(36)}.tmp`
+    try {
+      await call((cb) => sftp.writeFile(tmp, data, { mode: mode ?? 0o644 }, cb))
+    } catch {
+      return inPlace()
+    }
+    try {
+      if (mode !== null) await call((cb) => sftp.chmod(tmp, mode, cb))
+      await call((cb) => sftp.ext_openssh_rename(tmp, target, cb))
+    } catch {
+      try {
+        await inPlace()
+      } finally {
+        sftp.unlink(tmp, () => {})
+      }
+    }
   }
 }

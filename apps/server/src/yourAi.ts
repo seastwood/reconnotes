@@ -168,8 +168,8 @@ export class YourAi {
     return (await this.agentsForApps()).some((a) => a.own)
   }
 
-  /** Run work for an AI app on the agents it may use. */
-  private async asApp<T>(fn: () => Promise<T>): Promise<T> {
+  /** Run work for an AI app on the agents it may use (also 3D models an app asked your AI for: models3d.ts). */
+  async asApp<T>(fn: () => Promise<T>): Promise<T> {
     if (!this.appsSettings().ownOnly) return fn()
     const own = new Set((await this.agentsForApps()).filter((a) => a.own).map((a) => a.id))
     // embedding models (search by meaning) too
@@ -186,7 +186,7 @@ export class YourAi {
   /** May this app start another request now? (throws why not) */
   checkApp(keyId: string) {
     const { perHour } = this.appsSettings()
-    const mine = "kind IN ('mcp-ai', 'ai-task') AND json_extract(input, '$.keyId') = ?"
+    const mine = "kind IN ('mcp-ai', 'ai-task', 'model3d') AND json_extract(input, '$.keyId') = ?"
     const hour = this.store.db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE ${mine} AND created_at > ?`).get(keyId, Date.now() - 3600_000) as { n: number }
     if (hour.n >= perHour)
       throw new AppLimitError(
