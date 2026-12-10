@@ -112,7 +112,7 @@ describe('MCP for AI apps', () => {
     const note = await fetch(`${base}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${workKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })
     expect(note.status).toBe(202)
     const list = await rpc(workKey, 'tools/list')
-    expect(list.body.result.tools.map((t: { name: string }) => t.name)).toEqual(['list_folders', 'list_notes', 'search_notes', 'read_note'])
+    expect(list.body.result.tools.map((t: { name: string }) => t.name)).toEqual(['list_folders', 'list_notes', 'search_notes', 'read_note', 'list_tasks'])
     expect((await fetch(`${base}/mcp`, { headers: { Authorization: `Bearer ${workKey}` } })).status).toBe(405)
   })
 
@@ -192,5 +192,126 @@ describe('MCP for AI apps', () => {
     expect(lines).toHaveLength(2)
     expect(JSON.parse(lines[0]).result.serverInfo.name).toBe('reconnotes')
     expect(JSON.parse(lines[1]).result.content[0].text).toContain('Garden zebra')
+  })
+})
+
+describe('tasks for AI', () => {
+  let worker = ''
+  let other = ''
+  let reader = ''
+  const todo = (text: string, ai?: { id: string; status: string }) => {
+    const item = new Y.XmlElement('taskItem')
+    item.setAttribute('checked', false as unknown as string)
+    if (ai) {
+      item.setAttribute('aiId', ai.id)
+      item.setAttribute('aiStatus', ai.status)
+    }
+    item.insert(0, [para(text)])
+    return item
+  }
+  const items = () => {
+    const out: Record<string, Record<string, unknown>> = {}
+    const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+      for (const c of el.toArray()) {
+        if (!(c instanceof Y.XmlElement)) continue
+        if (c.nodeName === 'taskItem' && c.getAttribute('aiId')) out[c.getAttribute('aiId') as string] = { ...c.getAttributes(), text: c.toArray().map((p) => (p as Y.XmlElement).toString()).join('|') }
+        walk(c)
+      }
+    }
+    walk(getContent(app.sync.getDoc(noteDocName('notemcptasks0001'))!))
+    return out
+  }
+
+  beforeAll(async () => {
+    const list = new Y.XmlElement('taskList')
+    list.insert(0, [todo('Fix the login button', { id: 'aitask0000001', status: 'ready' }), todo('Write release notes', { id: 'aitask0000002', status: 'ready' }), todo('Not for AI')])
+    await addNote('notemcptasks0001', F.site, 'Sprint list', [list])
+    worker = (await api('POST', '/api/agent-keys', { name: 'Claude Code', folders: [F.work], tasks: true })).body.token
+    other = (await api('POST', '/api/agent-keys', { name: 'Home Ollama', all: true, tasks: true })).body.token
+    reader = (await api('POST', '/api/agent-keys', { name: 'Reader', all: true })).body.token
+  })
+
+  it('only keys allowed to work on tasks get the tools that change them', async () => {
+    const names = async (k: string) => (await rpc(k, 'tools/list')).body.result.tools.map((t: { name: string }) => t.name)
+    expect(await names(worker)).toEqual(expect.arrayContaining(['list_tasks', 'claim_task', 'complete_task', 'drop_task', 'ask_user', 'update_task']))
+    expect(await names(reader)).toContain('list_tasks')
+    expect(await names(reader)).not.toContain('claim_task')
+    expect((await rpc(reader, 'tools/call', { name: 'claim_task', arguments: { task: 'notemcptasks0001:aitask0000001' } })).body.error).toBeTruthy()
+  })
+
+  it('lists the to-dos marked Ready for AI, with ids; read_note shows them too', async () => {
+    const r = text(await tool(worker, 'list_tasks'))
+    expect(r).toContain('notemcptasks0001:aitask0000001 – Fix the login button')
+    expect(r).toContain('Write release notes')
+    expect(r).not.toContain('Not for AI')
+    expect(text(await tool(worker, 'read_note', { note: 'Sprint list' }))).toContain('- [ ] Fix the login button  ⟨AI task notemcptasks0001:aitask0000001 · ready⟩')
+  })
+
+  it('a claim is one agent’s: shown in the note, refused to another', async () => {
+    const c = await tool(worker, 'claim_task', { task: 'notemcptasks0001:aitask0000001' })
+    expect(c.isError).toBeFalsy()
+    expect(text(c)).toContain('- [ ] Fix the login button')
+    expect(items().aitask0000001).toMatchObject({ aiStatus: 'working', aiBy: 'Claude Code' })
+    const again = await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000001' })
+    expect(again.isError).toBe(true)
+    expect(text(again)).toContain('Claude Code is working on this task')
+    expect(text(await tool(other, 'list_tasks'))).not.toContain('Fix the login button')
+    await tool(worker, 'update_task', { task: 'notemcptasks0001:aitask0000001', progress: 'Found it: a missing handler' })
+    expect(items().aitask0000001.aiNote).toBe('Found it: a missing handler')
+  })
+
+  it('finishing ticks the item and writes the summary under it, with a result note', async () => {
+    expect((await tool(other, 'complete_task', { task: 'notemcptasks0001:aitask0000001', summary: 'nope' })).isError).toBe(true)
+    const done = await tool(worker, 'complete_task', { task: 'notemcptasks0001:aitask0000001', summary: 'Added the click handler.', details: '## What changed\n\n- `login.ts`: handler added' })
+    expect(text(done)).toContain('Done')
+    const it = items().aitask0000001
+    expect(it).toMatchObject({ aiStatus: 'done', checked: true })
+    expect(it.aiLease).toBeUndefined()
+    expect(it.text).toContain('✅ Added the click handler.')
+    expect(it.text).toContain('<notelink noteId=')
+    const resultNote = [...app.sync.noteMeta().values()].find((n) => n.title.startsWith('Result: Fix the login button'))!
+    expect(resultNote.folderId).toBe(F.site)
+    expect(text(await tool(worker, 'read_note', { note: resultNote.id }))).toContain('login.ts')
+    // the note as it was before is in its history
+    const versions = (await api('GET', '/api/notes/notemcptasks0001/versions')).body
+    expect(JSON.stringify(versions)).toContain('Before Claude Code wrote in it')
+  })
+
+  it('a question waits for the user; a dropped task says why', async () => {
+    await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000002' })
+    await tool(other, 'ask_user', { task: 'notemcptasks0001:aitask0000002', question: 'For which version?' })
+    expect(items().aitask0000002).toMatchObject({ aiStatus: 'question', aiBy: 'Home Ollama' })
+    expect(items().aitask0000002.text).toContain('❓ For which version?')
+    expect((await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000002' })).isError).toBe(true)
+    expect(text(await tool(other, 'list_tasks', { status: 'question' }))).toContain('Write release notes')
+    // the user answers and makes it ready again (as the app does)
+    await app.sync.change(noteDocName('notemcptasks0001'), (doc) => {
+      const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+        for (const c of el.toArray()) if (c instanceof Y.XmlElement) (c.getAttribute('aiId') === 'aitask0000002' ? c.setAttribute('aiStatus', 'ready') : walk(c))
+      }
+      walk(getContent(doc))
+    })
+    await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000002' })
+    await tool(other, 'drop_task', { task: 'notemcptasks0001:aitask0000002', reason: 'Already written last week.' })
+    expect(items().aitask0000002).toMatchObject({ aiStatus: 'dropped', checked: false })
+    expect(items().aitask0000002.text).toContain('Dropped: Already written last week.')
+  })
+
+  it('a claim that ran out can be taken by another agent', async () => {
+    await app.sync.change(noteDocName('notemcptasks0001'), (doc) => {
+      const list = getContent(doc).toArray().find((c) => c instanceof Y.XmlElement && c.nodeName === 'taskList') as Y.XmlElement
+      list.push([todo('Long job', { id: 'aitask0000003', status: 'ready' })])
+    })
+    await tool(worker, 'claim_task', { task: 'notemcptasks0001:aitask0000003' })
+    await app.sync.change(noteDocName('notemcptasks0001'), (doc) => {
+      const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+        for (const c of el.toArray()) if (c instanceof Y.XmlElement) (c.getAttribute('aiId') === 'aitask0000003' ? c.setAttribute('aiLease', (Date.now() - 1000) as unknown as string) : walk(c))
+      }
+      walk(getContent(doc))
+    })
+    expect(text(await tool(other, 'list_tasks'))).toContain('Claude Code stopped working on it')
+    expect((await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000003' })).isError).toBeFalsy()
+    expect(items().aitask0000003).toMatchObject({ aiStatus: 'working', aiBy: 'Home Ollama' })
+    expect((await tool(worker, 'complete_task', { task: 'notemcptasks0001:aitask0000003', summary: 'late' })).isError).toBe(true)
   })
 })

@@ -768,7 +768,7 @@ export function App() {
             if (listHidden) setListHidden(false)
           }}
           onClose={narrow ? undefined : () => (overlay ? setOverlay(false) : setLayout(2))}
-          onSettings={() => setSettingsOpen(true)}
+          onSettings={(tab) => setSettingsOpen(tab ?? true)}
           onCommands={() => setPaletteOpen(true)}
           onMoveFolder={(id) => setMoving({ kind: 'folder', id })}
           search={search}

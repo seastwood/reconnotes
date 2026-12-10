@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { Bot, Copy, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api } from '../lib/api'
 import { useSettings } from '../lib/settings'
+import { setAiApps } from '../lib/aiApps'
 
 interface AgentKey {
   id: string
   name: string
   all: boolean
   folders: string[]
+  tasks: boolean
   createdAt: number
   lastSeen: number | null
   lastTool: string | null
@@ -30,6 +32,12 @@ const TOOL_WORDS: Record<string, string> = {
   list_notes: 'listed notes',
   search_notes: 'searched',
   read_note: 'read a note',
+  list_tasks: 'looked at tasks',
+  claim_task: 'took a task',
+  update_task: 'reported progress',
+  complete_task: 'finished a task',
+  drop_task: 'dropped a task',
+  ask_user: 'asked you something',
 }
 
 function ago(ts: number | null): string {
@@ -68,13 +76,16 @@ export function AiAppsSection() {
   const [data, setData] = useState<Payload | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   /** the form: a new key (id null) or the folders of one */
-  const [editing, setEditing] = useState<{ id: string | null; name: string; all: boolean; folders: Set<string> } | null>(null)
+  const [editing, setEditing] = useState<{ id: string | null; name: string; all: boolean; folders: Set<string>; tasks: boolean } | null>(null)
   const [added, setAdded] = useState<{ name: string; token: string } | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
 
   const load = () =>
     api<Payload>('GET', '/api/agent-keys')
-      .then(setData)
+      .then((r) => {
+        setData(r)
+        setAiApps(r.keys)
+      })
       .catch((e) => setMessage(`❌ ${(e as Error).message}`))
   useEffect(() => void load(), [])
 
@@ -103,11 +114,12 @@ export function AiAppsSection() {
   const tree = useMemo(() => flatTree(data?.folders ?? []), [data])
   const names = useMemo(() => new Map((data?.folders ?? []).map((f) => [f.id, f.name])), [data])
   const access = (k: AgentKey) =>
-    k.all ? 'All notes' : k.folders.map((id) => names.get(id)).filter(Boolean).join(', ') || 'No folders (they were deleted)'
+    (k.all ? 'All notes' : k.folders.map((id) => names.get(id)).filter(Boolean).join(', ') || 'No folders (they were deleted)') +
+    (k.tasks ? ' · works on tasks' : ' · read only')
 
   const save = () => {
     if (!editing) return
-    const body = { name: editing.name, all: editing.all, folders: [...editing.folders] }
+    const body = { name: editing.name, all: editing.all, folders: [...editing.folders], tasks: editing.tasks }
     if (!body.all && !body.folders.length) return setMessage('Choose at least one folder, or All notes.')
     void act(async () => {
       if (editing.id) await api('PUT', `/api/agent-keys/${editing.id}`, body)
@@ -140,7 +152,9 @@ export function AiAppsSection() {
       <p className="hint">
         Let Claude Code, Claude Desktop or another AI app that speaks MCP read your notes while it works – search them, read whole notes and look at their
         pictures – so there’s nothing to copy and paste. Each app gets its own key and sees only the folders you choose. Password-protected folders are never
-        shown, and it can’t change anything.
+        shown. It can’t change your notes – but if you allow it, it can work on to-dos you mark <strong>Ready for AI</strong> (tap the robot beside a
+        to-do, or ⋯ › Hand open to-dos to AI): it takes one, shows it’s working on it, then ticks it with what it did written under it – or drops it, or
+        asks you something.
       </p>
       {data && (
         <ul className="device-list">
@@ -158,7 +172,7 @@ export function AiAppsSection() {
                 className="icon"
                 title="Name and folders"
                 aria-label={`Change ${k.name}`}
-                onClick={() => (setAdded(null), setEditing({ id: k.id, name: k.name, all: k.all, folders: new Set(k.folders) }))}
+                onClick={() => (setAdded(null), setEditing({ id: k.id, name: k.name, all: k.all, folders: new Set(k.folders), tasks: k.tasks }))}
               >
                 <Pencil size={15} />
               </button>
@@ -186,7 +200,7 @@ export function AiAppsSection() {
       )}
       {!editing && (
         <div className="row">
-          <button onClick={() => (setAdded(null), setEditing({ id: null, name: '', all: false, folders: new Set() }))}>
+          <button onClick={() => (setAdded(null), setEditing({ id: null, name: '', all: false, folders: new Set(), tasks: true }))}>
             <Plus size={15} /> Connect an AI app
           </button>
         </div>
@@ -225,6 +239,10 @@ export function AiAppsSection() {
               ))}
             </ul>
           )}
+          <label className="check ai-app-tasks">
+            <input type="checkbox" checked={editing.tasks} onChange={(e) => setEditing({ ...editing, tasks: e.target.checked })} />
+            It may work on to-dos marked Ready for AI: take them, then tick them off with its result, drop them, or ask you something
+          </label>
           <div className="row">
             <button className="primary" onClick={save}>
               {editing.id ? 'Save' : 'Make a key'}

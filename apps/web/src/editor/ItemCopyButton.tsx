@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useEditorState, type Editor } from '@tiptap/react'
-import { Check, Copy } from 'lucide-react'
+import { Bot, Check, Copy } from 'lucide-react'
 import type * as Y from 'yjs'
 import { copyChecklistItem } from './checklistCopy'
+import { canHandToAi, handToAi } from './aiTask'
+import { showToast } from '../lib/toast'
 
 /**
  * A small Copy button next to the checklist item the cursor is in – a plain
@@ -22,11 +24,11 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
         const item = $pos.start(d)
         const first = $pos.node(d).firstChild
         if (!first?.isTextblock || !first.content.size) return null
-        return { item, end: item + first.nodeSize - 1 }
+        return { item, end: item + first.nodeSize - 1, ai: canHandToAi(e, item) }
       }
       return null
     },
-    equalityFn: (a, b) => a?.item === b?.item && a?.end === b?.end,
+    equalityFn: (a, b) => a?.item === b?.item && a?.end === b?.end && a?.ai === b?.ai,
   })
   const focused = useEditorState({ editor, selector: ({ editor: e }) => e.isFocused })
   // the note losing focus hides it – but not under a tap already on its way (iOS can blur first):
@@ -101,11 +103,15 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
     const view = editor.view
     // (kept for a tap after the note lost focus: only while it still points at that item's text)
     if (shown.end > view.state.doc.content.size || view.state.doc.resolve(shown.item).parent.type.name !== 'taskItem') return null
-    const end = view.coordsAtPos(shown.end)
+    let end: { right: number; top: number; bottom: number } = view.coordsAtPos(shown.end)
+    // past an AI pill at the end of the line, not over it
+    const li = view.nodeDOM(shown.item - 1) as HTMLElement | null
+    const pill = li?.querySelector?.(':scope > div > :first-child .ai-pill')?.getBoundingClientRect()
+    if (pill && Math.abs(pill.top + pill.height / 2 - (end.top + end.bottom) / 2) < pill.height) end = { ...end, right: Math.max(end.right, pill.right) }
     const box = view.dom.getBoundingClientRect()
     const pad = parseFloat(getComputedStyle(view.dom).paddingRight) || 0
     const right = box.right - Math.max(0, pad - 30)
-    const size = 28
+    const size = shown.ai ? 28 * 2 + 4 : 28
     pos = end.right + 6 + size <= right ? { left: end.right + 6, top: (end.top + end.bottom) / 2 - size / 2 } : { left: right - size, top: end.bottom + 2 }
     // never over the toolbar above the note (or past its bottom): the item is scrolled out of sight
     const scroller = view.dom.closest('.editor-scroll')?.getBoundingClientRect()
@@ -113,18 +119,36 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
   } catch {
     return null
   }
+  const copyLeft = shown.ai ? pos.left + 32 : pos.left
   return (
-    <button
-      ref={button}
-      className={copied ? 'item-copy copied' : 'item-copy'}
-      style={{ left: pos.left, top: pos.top }}
-      // keep the cursor (and the keyboard) where they are
-      onPointerDown={(e) => e.preventDefault()}
-      onClick={() => copy(shown.item)}
-      aria-label={copied ? 'Copied' : 'Copy this item'}
-      title={copied ? 'Copied' : 'Copy this item'}
-    >
-      {copied ? <Check size={15} strokeWidth={3} /> : <Copy size={14} />}
-    </button>
+    <>
+      {shown.ai && (
+        <button
+          className="item-copy item-ai"
+          style={{ left: pos.left, top: pos.top }}
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => {
+            handToAi(editor, shown.item)
+            showToast('Ready for AI: a connected AI app can pick it up (Settings › AI agents › AI apps)')
+          }}
+          aria-label="Ready for AI"
+          title="Ready for AI – hand this to-do to an AI app"
+        >
+          <Bot size={15} />
+        </button>
+      )}
+      <button
+        ref={button}
+        className={copied ? 'item-copy copied' : 'item-copy'}
+        style={{ left: copyLeft, top: pos.top }}
+        // keep the cursor (and the keyboard) where they are
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={() => copy(shown.item)}
+        aria-label={copied ? 'Copied' : 'Copy this item'}
+        title={copied ? 'Copied' : 'Copy this item'}
+      >
+        {copied ? <Check size={15} strokeWidth={3} /> : <Copy size={14} />}
+      </button>
+    </>
   )
 }

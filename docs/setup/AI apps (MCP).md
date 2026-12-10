@@ -11,12 +11,29 @@ Your subscription or tokens in that app pay for the AI. Your Reconnotes server o
 - **search_notes**: the same search as the app's. It covers typed text, handwriting, text in pictures and PDFs, and transcripts. With an embedding model it also finds notes by meaning.
 - **read_note**: a whole note as Markdown, with to-dos as `- [ ]` and `- [x]`, the text read from its handwriting, pictures and recordings, and its pictures and drawings as images.
 
-It's **read only**: an app can't change, add or delete anything.
+- **list_tasks**: the to-dos handed to AI, with their state.
+
+An app whose key has **May work on tasks** ticked can also take those to-dos:
+
+- **claim_task**: takes a *Ready for AI* to-do. It shows *working* in the note at once, and no other app can take it. A claim lasts 30 minutes, and each update renews it.
+- **update_task**: a progress line under the to-do.
+- **complete_task**: ticks the to-do and writes a short summary under it. A longer result goes in its own note, *Result: …*, in the same folder, linked from the to-do.
+- **drop_task**: gives the to-do up and says why.
+- **ask_user**: writes a question under the to-do and waits for your answer.
+
+Your devices get a notification when a task is done, dropped or has a question. Before an app writes in a note, Reconnotes saves a version, so *Versions* can always take it back. An app can't change your text, delete notes, or touch anything it wasn't given. A key without *May work on tasks* is read only.
+
+## Hand a to-do to AI
+
+- Click the robot beside a to-do to mark it **Ready for AI**, or use *⋯ › Hand open to-dos to AI* for every open to-do in the note.
+- Then tell Claude: "take the Ready for AI tasks in *Website bugs*". It claims them one by one, works, and reports back in the note.
+- Click a to-do's coloured tag to answer a question, hand it back, or take it back from AI.
+- A folder's ⋯ menu lists the AI apps that can read it, and a robot on the folder means it's shared with one.
 
 ## Connect an app
 
 1. In Reconnotes, open **Settings › AI agents › AI apps that read your notes** and click **Connect an AI app**.
-2. Name it ("Claude Code on my Mac"), and choose **only these folders** or **all notes**. The folders inside a chosen folder come along. Password-protected folders are never shared, not even with *all notes*.
+2. Name it ("Claude Code on my Mac"), and choose **only these folders** or **all notes**, and whether it **may work on tasks**. The folders inside a chosen folder come along. Password-protected folders are never shared, not even with *all notes*.
 3. Click **Make a key**. The key is shown once, with what to copy for each app:
     - **Claude Code**: run the `claude mcp add …` command once in Terminal. Check it with `claude mcp list`, which should say *reconnotes … Connected*. No Claude Code yet ("command not found: claude")? Install it with `curl -fsSL https://claude.ai/install.sh | bash`. If the installer says `~/.local/bin` isn't in your PATH, run `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`. Then run `claude` once to sign in.
     - **Claude Desktop**: save the small connector with the `curl` command (it needs Node.js on the Mac). Then add the lines shown to Claude Desktop's config (*Settings › Developer › Edit Config*) and restart Claude.

@@ -52,6 +52,7 @@ import {
   ImagePlus,
   Download,
   ClipboardCopy,
+  Bot,
   Search,
   LayoutTemplate,
   ListTodo,
@@ -76,6 +77,7 @@ import { checklistInfo, setChecklistKind, uncheckAll } from './checklistKind'
 import { HIGHLIGHTS, TEXT_COLORS, highlight, highlightColor, lastHighlight, setTextColor, textColor } from './colors'
 import { insertFiles } from './nodes'
 import { copyNoteMarkdown, exportNoteMarkdown } from '../lib/noteBundle'
+import { handAllToAi } from './aiTask'
 import { checkForUpdates } from '../lib/webImport'
 import { RecordingError, setRecordingTarget, startRecording, stopRecording, useRecorderSaving, useRecording } from '../lib/recorder'
 import { cleanUpSelection, compileNote, convertAllHandwriting, noteAction } from '../lib/ai'
@@ -817,6 +819,17 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
                 }}
               >
                 <Printer size={16} /> {isNativeApp ? 'Share as PDF…' : 'Print / Save as PDF…'}
+              </button>
+            )}
+            {!readOnly && (
+              <button
+                onClick={() => {
+                  setMenu(null)
+                  const n = handAllToAi(editor)
+                  showToast(n ? `${n} to-do${n === 1 ? ' is' : 's are'} ready for AI` : 'No open to-dos to hand to AI (checklists you tick through stay yours)')
+                }}
+              >
+                <Bot size={16} /> Hand open to-dos to AI
               </button>
             )}
             <button onClick={() => (setMenu(null), void run('Copying…', copyMarkdown))}>

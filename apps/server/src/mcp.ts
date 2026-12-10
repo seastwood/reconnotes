@@ -1,12 +1,33 @@
 import type http from 'node:http'
 import fs from 'node:fs'
 import * as Y from 'yjs'
-import { WORKSPACE_DOC, effectiveFolderId, folderRules, getContent, getStrokes, listFolders, noteDocName, noteToMarkdown, type FolderData, type NoteData } from '@reconnotes/core'
+import {
+  AI_STATUS_LABELS,
+  WORKSPACE_DOC,
+  createNote,
+  effectiveFolderId,
+  findAiTasks,
+  folderRules,
+  getContent,
+  getStrokes,
+  listFolders,
+  noteDocName,
+  noteToMarkdown,
+  readAiTask,
+  setAiAttrs,
+  type AiStatus,
+  type AiTask,
+  type FolderData,
+  type NoteData,
+} from '@reconnotes/core'
 import type { AgentKeyRow, AgentKeys } from './agentKeys'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
+import type { Notifier } from './notify'
 import { renderDrawingPng } from './ai'
 import { fitForAi } from './images'
+import { markdownToNodes } from './importNotes'
+import { snapshotNow } from './versions'
 import { log } from './log'
 
 /**
@@ -37,7 +58,11 @@ interface Ctx {
   sync: SyncEngine
   keys: AgentKeys
   version: string
+  notifier?: Notifier
 }
+
+/** how long a claim holds without word from the agent */
+export const LEASE_MS = 30 * 60_000
 
 type Json = Record<string, unknown>
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
@@ -221,8 +246,259 @@ const TOOLS = [
   },
 ]
 
+const TASK_REF = { type: 'string', description: 'The task id, like "notexyz:abc123" (from list_tasks or read_note).' }
+const LIST_TASKS = {
+  name: 'list_tasks',
+  title: 'List tasks for AI',
+  description:
+    'To-do items the user handed to AI ("Ready for AI"), across the notes this app may see. By default the ones waiting to be picked up (and any you are working on). Each has a task id, its note and folder. Read the note (read_note) for the context around an item.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      folder: { type: 'string', description: 'Only this folder (id, name or path) and its subfolders.' },
+      status: { type: 'string', enum: ['open', 'ready', 'working', 'question', 'done', 'dropped', 'all'], default: 'open', description: 'open = ready to pick up, plus your own in progress.' },
+      limit: { type: 'integer', minimum: 1, maximum: 100, default: 30 },
+    },
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+}
+const TASK_TOOLS = [
+  {
+    name: 'claim_task',
+    title: 'Claim a task',
+    description:
+      'Start work on a task that is Ready for AI: it shows as "AI working" with your name in the user’s note, and nobody else can take it. The claim lasts 30 minutes – call update_task to say how it’s going and keep it. Returns the item with what’s nested under it.',
+    inputSchema: { type: 'object', properties: { task: TASK_REF }, required: ['task'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'update_task',
+    title: 'Report progress',
+    description: 'Say how a task you claimed is going (one short line, shown to the user) and keep the claim for another 30 minutes.',
+    inputSchema: { type: 'object', properties: { task: TASK_REF, progress: { type: 'string', description: 'One short line, e.g. "Tests written, fixing the Safari case".' } }, required: ['task', 'progress'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'complete_task',
+    title: 'Finish a task',
+    description:
+      'Mark a task you claimed as done: it is ticked, and your summary goes under the item in the user’s note. Put a longer write-up (Markdown: what you changed, links, a pull request…) in details: it becomes a result note, linked from the item.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: TASK_REF,
+        summary: { type: 'string', description: 'One or two sentences: what was done.' },
+        details: { type: 'string', description: 'Optional, Markdown: the full result, as a note of its own.' },
+      },
+      required: ['task', 'summary'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'drop_task',
+    title: 'Drop a task',
+    description: 'Give up on a task you claimed (it can’t or shouldn’t be done), with the reason, which goes under the item. The user can make it ready again.',
+    inputSchema: { type: 'object', properties: { task: TASK_REF, reason: { type: 'string' } }, required: ['task', 'reason'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'ask_user',
+    title: 'Ask the user',
+    description:
+      'You need something from the user before going on: your question goes under the item and the task waits ("AI has a question"). Once they answer in the note, they make it ready again and it can be claimed afresh.',
+    inputSchema: { type: 'object', properties: { task: TASK_REF, question: { type: 'string' } }, required: ['task', 'question'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+]
+const toolsFor = (key: AgentKeyRow) => [...TOOLS, LIST_TASKS, ...(key.tasks ? TASK_TOOLS : [])]
+
+const ago = (t: number | null, now = Date.now()) => {
+  if (!t) return ''
+  const m = Math.round((now - t) / 60_000)
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : day(t)
+}
+function taskState(t: AiTask): string {
+  if (t.stale) return `ready (${t.by ?? 'an agent'} stopped working on it)`
+  if (t.status === 'working') return `working – ${t.by ?? 'an agent'}, since ${ago(t.at)}${t.note ? `: ${t.note}` : ''}`
+  if (t.status === 'done' || t.status === 'dropped') return `${t.status}${t.by ? ` by ${t.by}` : ''}`
+  if (t.status === 'question') return `waiting for the user's answer${t.by ? ` (${t.by} asked)` : ''}`
+  return 'ready'
+}
+
+/** Find a task and change it, in one step (no other claim can slip in between). */
+async function changeTask(ctx: Ctx, v: View, ref: unknown, fn: (t: AiTask, doc: Y.Doc, n: NoteData) => string, before?: string): Promise<string> {
+  const m = /^([a-z0-9]{8,64}):([a-z0-9]{6,64})$/.exec(String(ref ?? '').trim())
+  if (!m) throw new ToolError('Give the task id as list_tasks shows it, like "notexyz:abc123".')
+  const [, noteId, aiId] = m
+  const n = v.meta.get(noteId)
+  if (!n || !v.canRead(n)) throw new ToolError('No such task that this app can see.')
+  const name = noteDocName(noteId)
+  if (before) {
+    // what the note was like before the agent wrote in it: in its version history
+    const d = ctx.sync.getDoc(name)
+    if (d) snapshotNow(ctx.store, name, d, before)
+  }
+  let out = ''
+  let err: unknown = null
+  await ctx.sync.change(name, (doc) => {
+    const t = findAiTasks(doc).find((x) => x.id === aiId)
+    if (!t) return void (err = new ToolError('That task is gone: the item was deleted, or the user took it back from AI.'))
+    try {
+      out = fn(t, doc, n)
+    } catch (e) {
+      err = e
+    }
+  })
+  if (err) throw err
+  return out
+}
+
+/** Paragraphs (from Markdown) to put under an item. */
+function resultBlocks(md: string, link?: { id: string; title: string }): Y.XmlElement[] {
+  const text = md.trim().slice(0, 4000) + (link ? ` → [[${link.title}]]` : '')
+  return markdownToNodes(text, { attach: () => null, noteFor: (t) => (link && t === link.title ? link.id : null) })
+    .filter((b) => b.nodeName === 'paragraph')
+    .slice(0, 4)
+}
+const itemLine = (t: AiTask) => (t.text.length > 80 ? t.text.slice(0, 79) + '…' : t.text) || 'a to-do'
+
+async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, args: Json): Promise<Content[] | null> {
+  const mine = (t: AiTask) => t.status === 'working' && t.key === key.id
+  const now = Date.now()
+  switch (name) {
+    case 'list_tasks': {
+      const fid = findFolder(v, args.folder)
+      const inside = fid ? within(v, fid) : null
+      const want = String(args.status ?? 'open') as AiStatus | 'open' | 'all'
+      const limit = Math.max(1, Math.min(100, Number(args.limit) || 30))
+      const rows: string[] = []
+      let total = 0
+      const notes = [...v.meta.values()].filter((n) => v.canRead(n) && (!inside || inside.has(effectiveFolderId(n, v.liveFolders) ?? ''))).sort((a, b) => b.updatedAt - a.updatedAt)
+      for (const n of notes) {
+        const doc = ctx.sync.getDoc(noteDocName(n.id))
+        if (!doc) continue
+        for (const t of findAiTasks(doc, now)) {
+          const ok =
+            want === 'all' ||
+            (want === 'open' ? t.status === 'ready' || t.stale || mine(t) : want === 'ready' ? t.status === 'ready' || t.stale : t.status === want && !(want === 'working' && t.stale))
+          if (!ok) continue
+          total++
+          if (rows.length >= limit) continue
+          rows.push(`- ${n.id}:${t.id} – ${t.checked ? '[x] ' : ''}${t.text || '(empty item)'}\n  in “${n.title || 'Untitled'}” (${folderOf(v, n)}) · ${mine(t) ? `you're working on it${t.note ? `: ${t.note}` : ''}` : taskState(t)}`)
+        }
+      }
+      if (!rows.length) return [{ type: 'text', text: want === 'open' ? 'No tasks are waiting. The user marks to-do items “Ready for AI” in Reconnotes.' : 'No tasks like that.' }]
+      const how = key.tasks ? '' : '\n\n(This app may only read: it can’t claim tasks. The user can allow it in Settings › AI agents › AI apps.)'
+      return [{ type: 'text', text: rows.join('\n') + (total > rows.length ? `\n\n…and ${total - rows.length} more.` : '') + how }]
+    }
+    case 'claim_task': {
+      const text = await changeTask(ctx, v, args.task, (t, _doc, n) => {
+        if (mine(t)) {
+          setAiAttrs(t.el, { lease: now + LEASE_MS })
+          return `You already have this task (claim renewed).`
+        }
+        if (t.status === 'working' && !t.stale) throw new ToolError(`${t.by ?? 'Another agent'} is working on this task.`)
+        if (t.status !== 'ready' && !t.stale) throw new ToolError(`This task is ${taskState(t)} – only tasks marked Ready for AI can be claimed.`)
+        setAiAttrs(t.el, { status: 'working', by: key.name, key: key.id, at: now, lease: now + LEASE_MS, note: null })
+        return [
+          `Claimed. In “${n.title || 'Untitled'}” (${folderOf(v, n)}), the item reads:`,
+          ``,
+          `- [ ] ${t.text}`,
+          ...t.details.map((d) => `  ${d}`),
+          ``,
+          `read_note("${n.id}") shows the whole note. When you're done: complete_task – or drop_task, or ask_user if you need something. update_task keeps your claim past 30 minutes.`,
+        ].join('\n')
+      })
+      return [{ type: 'text', text }]
+    }
+    case 'update_task': {
+      const progress = String(args.progress ?? '').trim().slice(0, 200)
+      const text = await changeTask(ctx, v, args.task, (t) => {
+        if (!mine(t)) throw new ToolError('You aren’t working on this task: claim it first.')
+        setAiAttrs(t.el, { note: progress || null, lease: now + LEASE_MS })
+        return 'Noted; your claim holds for another 30 minutes.'
+      })
+      return [{ type: 'text', text }]
+    }
+    case 'complete_task':
+    case 'drop_task':
+    case 'ask_user': {
+      const words = String((name === 'complete_task' ? args.summary : name === 'drop_task' ? args.reason : args.question) ?? '').trim()
+      if (!words) throw new ToolError(name === 'complete_task' ? 'Give a short summary of what was done.' : name === 'drop_task' ? 'Say why it’s dropped.' : 'Ask your question.')
+      const details = name === 'complete_task' ? String(args.details ?? '').trim() : ''
+      // the result note first (in the same folder), linked from the item
+      let link: { id: string; title: string } | undefined
+      const ref = /^([a-z0-9]{8,64}):/.exec(String(args.task ?? ''))?.[1]
+      const where = ref ? v.meta.get(ref) : undefined
+      let item = ''
+      const status: AiStatus = name === 'complete_task' ? 'done' : name === 'drop_task' ? 'dropped' : 'question'
+      const result = await changeTask(
+        ctx,
+        v,
+        args.task,
+        (t, _doc, n) => {
+          // its own claim, or (free) one it never had to claim for a question / drop
+          if (!mine(t) && !(t.status === 'working' && t.stale && t.key === key.id)) throw new ToolError('You aren’t working on this task: claim it first.')
+          item = itemLine(t)
+          return n.id
+        },
+        `Before ${key.name} wrote in it`,
+      )
+      if (details && where) {
+        const title = `Result: ${item}`.slice(0, 120)
+        let id = ''
+        await ctx.sync.change(WORKSPACE_DOC, (ws) => void (id = createNote(ws, { title, folderId: where.folderId })))
+        await ctx.sync.change(noteDocName(id), (doc) => {
+          const head = markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })
+          const body = markdownToNodes(`${details.slice(0, 200_000)}\n\n*Written by ${key.name} for* [[${where.title || 'Untitled'}]]`, {
+            attach: () => null,
+            noteFor: (t) => (t === (where.title || 'Untitled') ? where.id : null),
+          })
+          getContent(doc).insert(0, [...head, ...body])
+        })
+        link = { id, title }
+      }
+      const mark = name === 'complete_task' ? '✅' : name === 'drop_task' ? '🚫 Dropped:' : '❓'
+      await changeTask(ctx, v, args.task, (t) => {
+        if (!mine(t) && !(t.status === 'working' && t.stale && t.key === key.id)) throw new ToolError('You aren’t working on this task any more.')
+        setAiAttrs(t.el, { status, at: Date.now(), lease: null, note: null, by: key.name, key: key.id })
+        if (status === 'done') t.el.setAttribute('checked', true as unknown as string)
+        t.el.push(resultBlocks(`${mark} ${words}`, link))
+        return ''
+      })
+      ctx.notifier?.aiTask(
+        {
+          title: status === 'done' ? `Done: ${item}` : status === 'dropped' ? `Dropped: ${item}` : `${key.name} has a question`,
+          message: (status === 'question' ? `${item}: ${words}` : words).slice(0, 400),
+          link: `reconnotes://open?note=${result}`,
+          failed: false,
+        },
+        result,
+      )
+      return [
+        {
+          type: 'text',
+          text:
+            status === 'done'
+              ? `Done – the item is ticked, with your summary under it${link ? ` and a link to the result note “${link.title}” (id: ${link.id})` : ''}.`
+              : status === 'dropped'
+                ? 'Dropped – your reason is under the item.'
+                : 'Asked – your question is under the item, and the task waits for the user. Look again later with list_tasks.',
+        },
+      ]
+    }
+  }
+  return null
+}
+
 async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): Promise<Content[]> {
   const v = viewFor(ctx.sync, key)
+  if (name === 'list_tasks' || (key.tasks && TASK_TOOLS.some((t) => t.name === name))) {
+    const r = await callTaskTool(ctx, v, key, name, args)
+    if (r) return r
+  }
   const num = (x: unknown, d: number, max: number) => Math.max(0, Math.min(max, Number.isFinite(Number(x)) ? Math.floor(Number(x)) : d))
   switch (name) {
     case 'list_folders': {
@@ -329,6 +605,10 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
       const attName = (id: string) => ctx.store.getAttachment(id)?.name || ''
       let md = noteToMarkdown(doc, {
         attachmentText: true,
+        aiTasks: (item) => {
+          const t = readAiTask(item)
+          return t ? `  ⟨AI task ${n.id}:${t.id} · ${taskState(t)}⟩` : ''
+        },
         attachmentUrl: (id) => (shown.has(id) ? `#image-${shown.get(id)}` : `#${(attName(id) || 'attachment').replace(/[\s()]+/g, '-')}`),
         drawingPlaceholder: (id) => (shown.has(id) ? `![Drawing](#image-${shown.get(id)})` : ''),
       })
@@ -349,8 +629,12 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
 // ---------------------------------------------------------------------------
 // The protocol
 
-const INSTRUCTIONS =
-  'Reconnotes is the user’s notes app. Use these tools to find and read their notes: list_folders to see what is shared, list_notes and search_notes to find notes, read_note for a whole note with its pictures. Notes often hold to-do lists ("- [ ]" open, "- [x]" done) the user wants worked on. Access is read only.'
+const INSTRUCTIONS = (key: AgentKeyRow) =>
+  'Reconnotes is the user’s notes app. Use these tools to find and read their notes: list_folders to see what is shared, list_notes and search_notes to find notes, read_note for a whole note with its pictures. ' +
+  'The user hands to-do items to AI by marking them “Ready for AI”; list_tasks shows them. ' +
+  (key.tasks
+    ? 'To work on one: claim_task, do the work, then complete_task (or drop_task, or ask_user when you need the user). Claim only what you will work on now; report progress with update_task on long tasks. Notes themselves are read only.'
+    : 'This app may only read: it can’t claim or finish tasks.')
 
 async function answer(ctx: Ctx, key: AgentKeyRow, msg: RpcRequest): Promise<Json | null> {
   const ok = (result: Json) => ({ jsonrpc: '2.0', id: msg.id ?? null, result })
@@ -365,17 +649,17 @@ async function answer(ctx: Ctx, key: AgentKeyRow, msg: RpcRequest): Promise<Json
         protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'reconnotes', title: 'Reconnotes', version: ctx.version },
-        instructions: INSTRUCTIONS,
+        instructions: INSTRUCTIONS(key),
       })
     }
     case 'ping':
       return notification ? null : ok({})
     case 'tools/list':
-      return ok({ tools: TOOLS })
+      return ok({ tools: toolsFor(key) })
     case 'tools/call': {
       const name = String(msg.params?.name ?? '')
       const args = (msg.params?.arguments ?? {}) as Json
-      if (!TOOLS.some((t) => t.name === name)) return fail(-32602, `Unknown tool: ${name}`)
+      if (!toolsFor(key).some((t) => t.name === name)) return fail(-32602, `Unknown tool: ${name}`)
       ctx.keys.used(key.id, name)
       try {
         return ok({ content: await callTool(ctx, key, name, args) })

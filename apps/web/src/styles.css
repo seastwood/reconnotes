@@ -490,6 +490,12 @@ button.text {
     opacity: 1;
   }
 }
+.folder-row.renaming .folder-flag,
+.folder-row.renaming .offline-mark,
+.folder-row.renaming .count,
+.folder-row.renaming .row-menu {
+  display: none;
+}
 .folder-row.drop-inside {
   outline: 2px solid var(--accent);
 }
@@ -502,6 +508,10 @@ button.text {
 .rename {
   flex: 1;
   min-width: 0;
+  /* the row is user-select: none, which keeps Safari from scrolling the text to the caret */
+  -webkit-user-select: text;
+  user-select: text;
+  text-overflow: clip;
   border: 1px solid var(--accent);
   border-radius: 6px;
   padding: 3px 6px;
@@ -630,6 +640,7 @@ button.text {
   color: var(--accent-text);
 }
 .menu-sep {
+  flex-shrink: 0;
   height: 1px;
   margin: 4px 8px;
   background: var(--line);
@@ -638,6 +649,8 @@ button.text {
   font-size: 12px;
   color: var(--muted);
   padding: 8px 10px 2px;
+  /* in a menu too tall for the screen (it scrolls), never squeezed to a sliver */
+  flex-shrink: 0;
   /* a long name (a file name with a web address in it): two lines at most, broken anywhere */
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -1271,6 +1284,9 @@ button.text {
 }
 .note-content li[data-checked='true'] > div > :is(p, h1, h2, h3) {
   color: var(--muted);
+}
+/* the item's own line is crossed out; what's written under it (an AI's result, a note) stays readable */
+.note-content li[data-checked='true'] > div > :is(p, h1, h2, h3):first-child {
   text-decoration: line-through;
 }
 
@@ -7647,4 +7663,82 @@ button.ask-chat-title:disabled {
   white-space: pre;
   word-break: normal;
   overflow-x: auto;
+}
+
+/* to-dos handed to AI: a pill at the end of the item's line */
+.ai-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 7px;
+  font: inherit;
+  font-size: 0.78em;
+  font-weight: 500;
+  line-height: 1.55;
+  vertical-align: 1px;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 999px;
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  cursor: pointer;
+  user-select: none;
+}
+.ai-pill.working {
+  color: #fff;
+  background: var(--accent);
+  animation: ai-pill-pulse 1.8s ease-in-out infinite;
+}
+.ai-pill.done {
+  color: #2f7d3a;
+  background: color-mix(in srgb, #2f9e44 16%, transparent);
+}
+.ai-pill.dropped {
+  color: var(--muted);
+  background: rgba(127, 127, 127, 0.14);
+}
+.ai-pill.question {
+  color: #fff;
+  background: #d9480f;
+}
+:root[data-theme='dark'] .ai-pill.done {
+  color: #8ce99a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .ai-pill.done {
+    color: #8ce99a;
+  }
+}
+@keyframes ai-pill-pulse {
+  50% {
+    opacity: 0.7;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-pill.working {
+    animation: none;
+  }
+}
+.ai-app-tasks {
+  margin: 0 0 10px;
+}
+
+/* a folder's menu: the AI apps that can read it */
+.menu-ai-app {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 10px;
+  flex-shrink: 0;
+  font-size: 14px;
+}
+.menu-ai-app svg {
+  margin-top: 2px;
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+.menu-ai-app small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
 }

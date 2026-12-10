@@ -128,6 +128,18 @@ export class Notifier {
     if (s.kind !== 'off' && s.url) void this.send(notice).catch((err) => log.warn(`notification failed: ${(err as Error).message}`))
   }
 
+  /** An AI agent finished a to-do or has a question: tell every device (and the webhook/ntfy, if set). */
+  aiTask(notice: Notice, noteId: string) {
+    const s = this.settings()
+    if (notice.failed ? !s.onFailed : !s.onDone) return
+    if (this.apns?.config()) {
+      const targets = [...new Set((this.apns.devices() ?? []).map((d) => d.deviceId))]
+      if (targets.length)
+        void this.apns.send({ title: notice.title, body: notice.message, data: { noteId } }, targets).catch((err) => log.warn(`push notification failed: ${(err as Error).message}`))
+    }
+    if (s.kind !== 'off' && s.url) void this.send(notice).catch((err) => log.warn(`notification failed: ${(err as Error).message}`))
+  }
+
   /** Push devices of the device (key) that asked: by its name, or the main key's devices. */
   private pushTargets(device: string | null): string[] {
     const all = this.apns?.devices() ?? []

@@ -223,8 +223,12 @@ Each step is useful on its own:
    `list_folders`, `list_notes`, `search_notes`, `read_note` with images, and the stdio bridge
    (`/mcp/bridge.mjs`). OAuth sign-in comes with opening `/mcp` to the internet (decision 1:
    LAN/VPN first).
-3. **MCP write + agent tasks**: write tools with versions and Revert, task statuses, claim
-   leases, results, and the Jobs view. Server-side runners for Ollama and the API key.
+3. ✅ **Agent tasks** (done, 10 Dec): *Ready for AI* on to-dos (the robot button, *Hand open
+   to-dos to AI*), `list_tasks`, `claim_task` with a 30-minute lease, `update_task`,
+   `complete_task` with a linked result note, `drop_task`, `ask_user`; a version before each
+   write, notifications, the status tag and its menu, and a *May work on tasks* switch per key.
+   Folders show which AI apps can read them. Still to do: general write tools (create and
+   edit notes), agent tasks in the Jobs view, and server-side runners for Ollama and the API key.
 4. **Code folders, read**: clone, upload, link a folder; file tree and a read-only CodeMirror
    viewer; background indexing; *Ask this folder* over code.
 5. **Code folders, edit**: conditional and atomic saves, the watcher, the SMB share, git

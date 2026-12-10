@@ -4,7 +4,7 @@ import { EditorContent, useEditor, useEditorState, type Editor as TiptapEditor }
 import StarterKit from '@tiptap/starter-kit'
 import Collaboration from '@tiptap/extension-collaboration'
 import { KindedTaskList as TaskList } from './checklistKind'
-import { TaskItem } from '@tiptap/extension-task-item'
+import { AiPillMenu, AiTaskItem } from './aiTask'
 import { TableKit } from '@tiptap/extension-table'
 import { JobTag } from './jobTag'
 import { BlockIndent } from './indent'
@@ -126,7 +126,7 @@ export function NoteEditor({ noteId, doc, folderId, onOpenNote, onFollowLink = o
         CodeCopy,
         ListenButtons,
         TaskList,
-        TaskItem.configure({ nested: true }),
+        AiTaskItem.configure({ nested: true }),
         BlockIndent,
         JobTag,
         Uncertain,
@@ -451,6 +451,7 @@ export function NoteEditor({ noteId, doc, folderId, onOpenNote, onFollowLink = o
             </div>
           </div>
           <ItemCopyButton editor={editor} doc={doc} />
+          <AiPillMenu editor={editor} />
           {tagChip && onOpenTag && (
             <button
               className="tag-chip-action"

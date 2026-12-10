@@ -21,6 +21,8 @@ export interface AgentKeyRow {
   all: boolean
   /** folder ids, each with its subfolders */
   folders: string[]
+  /** may claim to-dos marked Ready for AI, finish them and write results */
+  tasks: boolean
   createdAt: number
   lastSeen: number | null
   /** the last thing it did ("search_notes", "read_note"…) */
@@ -41,12 +43,12 @@ interface Row {
 const hash = (token: string) => crypto.createHash('sha256').update(token).digest('hex')
 const FOLDER_ID = /^[a-z0-9]{8,64}$/
 
-function readAccess(s: string): { all: boolean; folders: string[] } {
+function readAccess(s: string): { all: boolean; folders: string[]; tasks: boolean } {
   try {
-    const a = JSON.parse(s) as { all?: unknown; folders?: unknown }
-    return { all: a.all === true, folders: Array.isArray(a.folders) ? a.folders.map(String).filter((f) => FOLDER_ID.test(f)) : [] }
+    const a = JSON.parse(s) as { all?: unknown; folders?: unknown; tasks?: unknown }
+    return { all: a.all === true, folders: Array.isArray(a.folders) ? a.folders.map(String).filter((f) => FOLDER_ID.test(f)) : [], tasks: a.tasks === true }
   } catch {
-    return { all: false, folders: [] }
+    return { all: false, folders: [], tasks: false }
   }
 }
 
@@ -112,7 +114,7 @@ export class AgentKeys {
   }
 
   /** A new key. The key itself is returned only now. */
-  add(name: string, access: { all?: boolean; folders?: string[] }): { key: AgentKeyRow; token: string } {
+  add(name: string, access: { all?: boolean; folders?: string[]; tasks?: boolean }): { key: AgentKeyRow; token: string } {
     const id = crypto.randomBytes(9).toString('hex')
     const token = `rna_${crypto.randomBytes(24).toString('base64url')}`
     const now = Date.now()
@@ -123,11 +125,11 @@ export class AgentKeys {
     return { key: this.get(id)!, token }
   }
 
-  update(id: string, patch: { name?: string; all?: boolean; folders?: string[] }): boolean {
+  update(id: string, patch: { name?: string; all?: boolean; folders?: string[]; tasks?: boolean }): boolean {
     const cur = this.get(id)
     if (!cur) return false
     const name = patch.name === undefined ? cur.name : clean(patch.name)
-    const access = accessJson({ all: patch.all ?? cur.all, folders: patch.folders ?? cur.folders })
+    const access = accessJson({ all: patch.all ?? cur.all, folders: patch.folders ?? cur.folders, tasks: patch.tasks ?? cur.tasks })
     return this.store.db.prepare('UPDATE agent_keys SET name = ?, access = ? WHERE id = ?').run(name, access, id).changes > 0
   }
 
@@ -146,5 +148,5 @@ export class AgentKeys {
 }
 
 const clean = (name: string) => String(name ?? '').trim().slice(0, 60) || 'AI app'
-const accessJson = (a: { all?: boolean; folders?: string[] }) =>
-  JSON.stringify({ all: a.all === true, folders: [...new Set((a.folders ?? []).map(String).filter((f) => FOLDER_ID.test(f)))].slice(0, 500) })
+const accessJson = (a: { all?: boolean; folders?: string[]; tasks?: boolean }) =>
+  JSON.stringify({ all: a.all === true, folders: [...new Set((a.folders ?? []).map(String).filter((f) => FOLDER_ID.test(f)))].slice(0, 500), tasks: a.tasks === true })

@@ -162,20 +162,21 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     const folders = ws ? listFolders(ws).filter((f) => !f.trashedAt) : []
     return { keys: agentKeys.list(), folders: folders.map((f) => ({ id: f.id, name: f.name, parentId: f.parentId, locked: Boolean(f.lock) })) }
   }
-  const accessIn = (b: { all?: unknown; folders?: unknown }) => ({
+  const accessIn = (b: { all?: unknown; folders?: unknown; tasks?: unknown }) => ({
     all: b.all === undefined ? undefined : b.all === true,
     folders: Array.isArray(b.folders) ? b.folders.map(String) : undefined,
+    tasks: b.tasks === undefined ? undefined : b.tasks === true,
   })
   route('GET', '/api/agent-keys', (_req, res) => json(res, 200, agentKeysPayload()))
   route('POST', '/api/agent-keys', async (req, res) => {
-    const b = await readJson<{ name?: string; all?: boolean; folders?: string[] }>(req)
+    const b = await readJson<{ name?: string; all?: boolean; folders?: string[]; tasks?: boolean }>(req)
     const a = accessIn(b)
     if (!a.all && !a.folders?.length) throw new HttpError(400, 'Choose the folders it may see, or all notes')
     const made = agentKeys.add(String(b.name ?? ''), a)
     json(res, 201, { ...agentKeysPayload(), key: made.key, token: made.token })
   })
   route('PUT', '/api/agent-keys/([a-f0-9]{8,32})', async (req, res, [id]) => {
-    const b = await readJson<{ name?: string; all?: boolean; folders?: string[] }>(req)
+    const b = await readJson<{ name?: string; all?: boolean; folders?: string[]; tasks?: boolean }>(req)
     if (!agentKeys.update(id, { name: b.name === undefined ? undefined : String(b.name), ...accessIn(b) })) throw new HttpError(404, 'key not found')
     json(res, 200, agentKeysPayload())
   })
@@ -1257,7 +1258,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
         return res.end(req.method === 'HEAD' ? undefined : tasks.ics(noteFilter(sync), origin(req)))
       }
       // AI apps (MCP), with keys of their own
-      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: VERSION }, req, res, url))) return
+      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: VERSION, notifier }, req, res, url))) return
       if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url)
       for (const [method, re, handler] of routes) {
         const m = re.exec(url.pathname)

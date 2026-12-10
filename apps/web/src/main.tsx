@@ -41,6 +41,8 @@ function stopSidewaysScroll() {
         return
       }
       if (!(el instanceof HTMLElement) || !el.scrollLeft) return
+      // a text field scrolls its own text to the cursor: leave that be
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return
       const x = getComputedStyle(el).overflowX
       if (x !== 'auto' && x !== 'scroll') el.scrollLeft = 0
     },

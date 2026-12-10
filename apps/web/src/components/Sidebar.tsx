@@ -32,6 +32,7 @@ import {
   Users,
   PenOff,
   Pin,
+  Bot,
 } from 'lucide-react'
 import {
   buildTree,
@@ -61,6 +62,8 @@ import { askChat, browseChats, closeAskChat, openAskChat } from '../lib/askChat'
 import { useUnreadChats } from '../lib/chatList'
 import { checkForUpdates } from '../lib/webImport'
 import { refreshShares, useShares } from '../lib/shares'
+import { aiAccessTo, refreshAiApps, useAiApps, type FolderAccess } from '../lib/aiApps'
+import type { SettingsTab } from './settingsTabs'
 import { ShareWithDialog } from './ShareWithDialog'
 import { setFolderReadOnly } from '../lib/readOnly'
 import { folderRules } from '@reconnotes/core'
@@ -84,7 +87,8 @@ interface Props {
   onClose?: () => void
   view: View
   onView: (v: View) => void
-  onSettings: () => void
+  /** Settings, at a page of it */
+  onSettings: (tab?: SettingsTab) => void
   /** open the ⌘K command window */
   onCommands?: () => void
   onMoveFolder: (folderId: string) => void
@@ -191,6 +195,13 @@ export function Sidebar({ overlay, onClose, view, onView, onSettings, onCommands
     return by
   }, [sharePools, sharePeople])
   useEffect(() => void refreshShares(), [])
+  const aiApps = useAiApps()
+  useEffect(() => void refreshAiApps(), [])
+  const aiAccess = useMemo(() => {
+    const m = new Map<string, FolderAccess[]>()
+    if (aiApps.some((a) => !a.revokedAt)) for (const f of ws.folders) m.set(f.id, aiAccessTo(f.id, ws.folders, aiApps))
+    return m
+  }, [ws.folders, aiApps])
   const offlineFolders = useOffline((s) => s.folders)
   const offlineProgress = useOffline((s) => s.progress)
   const menuAnchor = useRef<HTMLElement | null>(null)
@@ -301,7 +312,7 @@ export function Sidebar({ overlay, onClose, view, onView, onSettings, onCommands
       return (
         <li key={f.id}>
           <div
-            className={`folder-row${active ? ' active' : ''}${hint ? ` drop-${hint}` : ''}`}
+            className={`folder-row${active ? ' active' : ''}${hint ? ` drop-${hint}` : ''}${renaming === f.id ? ' renaming' : ''}`}
             data-folder={f.id}
             style={{ paddingLeft: 8 + depth * 16 }}
             draggable={renaming !== f.id}
@@ -384,6 +395,11 @@ export function Sidebar({ overlay, onClose, view, onView, onSettings, onCommands
                 <Users size={13} />
               </span>
             )}
+            {aiAccess.get(f.id)?.some((x) => x.direct) && (
+              <span className="folder-flag ai" title={`AI apps can read it: ${aiAccess.get(f.id)!.map((x) => x.app.name).join(', ')}`}>
+                <Bot size={13} />
+              </span>
+            )}
             {f.noSearch && (
               <span className="folder-flag" title="Left out of search">
                 <SearchX size={13} />
@@ -442,6 +458,27 @@ export function Sidebar({ overlay, onClose, view, onView, onSettings, onCommands
                   <button onClick={() => (setMenuFor(null), setSharing(f.id))} title="A read-only link to everything in this folder, for someone you choose">
                     <Users size={14} /> {sharedWith.has(f.id) ? 'Sharing…' : 'Share with…'}
                   </button>
+                )}
+                {isSyncConfigured() && !owner && (aiAccess.get(f.id)?.length ?? 0) > 0 && (
+                  <>
+                    <div className="menu-sep" />
+                    <div className="menu-label">AI apps that can read it</div>
+                    {aiAccess.get(f.id)!.map((x) => (
+                      <div key={x.app.id} className="menu-ai-app" title={x.app.tasks ? 'It can also work on to-dos marked Ready for AI' : 'It can only read'}>
+                        <Bot size={14} />
+                        <span>
+                          {x.app.name}
+                          <small>
+                            {x.via === 'this folder' ? 'shared here' : x.via} · {x.app.tasks ? 'works on tasks' : 'read only'}
+                          </small>
+                        </span>
+                      </div>
+                    ))}
+                    <button onClick={() => (setMenuFor(null), onSettings('ai'))}>
+                      <Bot size={14} /> Change AI access…
+                    </button>
+                    <div className="menu-sep" />
+                  </>
                 )}
                 {hasSource(f.id) && (
                   <button
@@ -509,7 +546,7 @@ export function Sidebar({ overlay, onClose, view, onView, onSettings, onCommands
           Reconnotes
         </h1>
         <SyncBadge />
-        <button className="icon" onClick={onSettings} aria-label="Settings">
+        <button className="icon" onClick={() => onSettings()} aria-label="Settings">
           <SettingsIcon size={18} />
         </button>
         {onClose && (

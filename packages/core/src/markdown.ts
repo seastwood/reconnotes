@@ -17,6 +17,8 @@ export function noteToMarkdown(
     attachmentPlaceholder?: (kind: 'audio' | 'file', id: string, name: string) => string
     /** add the text recognised in pictures and recordings (for AI input) */
     attachmentText?: boolean
+    /** after each to-do handed to AI: its task id and status (for AI apps) */
+    aiTasks?: (item: Y.XmlElement) => string
   } = {},
 ): string {
   const transcripts = getTranscripts(doc)
@@ -81,8 +83,10 @@ export function noteToMarkdown(
             const c = item.getAttribute('checked') as unknown
             marker = c === true || c === 'true' ? '- [x] ' : '- [ ] '
           }
+          const tag = name === 'taskList' && opts.aiTasks ? opts.aiTasks(item) : ''
           item.toArray().forEach((child, i) => {
             if (child instanceof Y.XmlElement) block(child, i === 0 ? indent : indent + '  ', i === 0 ? marker : undefined)
+            if (i === 0 && tag) out[out.length - 1] += tag
           })
         }
         break
