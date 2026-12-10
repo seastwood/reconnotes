@@ -152,8 +152,22 @@ export async function setupTerminal(opts: { dataDir: string; user: string; passw
   let password = opts.password ?? ''
   if (!password) {
     if (!process.stdin.isTTY) throw new Error('Give the password in RECON_TERMINAL_PASSWORD, or run this in a terminal.')
-    password = await askHidden('A password for the terminal (asked each time it opens): ')
-    if (password !== (await askHidden('The same again: '))) throw new Error('The two passwords differ; nothing was changed.')
+    console.log('Now a password for the terminal: its own, asked each time it opens – at least 10 characters (a short phrase is good).')
+    // asked again until it's long enough and typed the same twice
+    for (let tries = 0; ; tries++) {
+      if (tries === 5) throw new Error('No password set; nothing was changed. Run this again when ready.')
+      const a = await askHidden('Terminal password: ')
+      if (a.length < 10) {
+        console.log(`That's ${a.length} characters: use at least 10.`)
+        continue
+      }
+      if (a !== (await askHidden('The same again: '))) {
+        console.log('The two differ: once more.')
+        continue
+      }
+      password = a
+      break
+    }
   }
   if (password.length < 10) throw new Error('Use at least 10 characters for the terminal’s password; nothing was changed.')
 
