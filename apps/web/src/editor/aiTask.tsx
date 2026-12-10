@@ -4,16 +4,18 @@ import type { Editor } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { Bot, RotateCcw, X } from 'lucide-react'
-import { AI_ATTRS, newId, type AiStatus } from '@reconnotes/core'
+import { Bot, Cpu, RotateCcw, X } from 'lucide-react'
+import { AI_ATTRS, YOUR_AI, newId, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
+import { useYourAi } from '../lib/aiApps'
 
 /**
  * To-dos for AI (see core/aiTasks.ts)
  * ===================================
  *
  * A to-do item marked *Ready for AI* can be claimed by an AI app connected
- * over MCP. Its state is kept on the item; here it shows as a small pill at
+ * over MCP – or, marked for *your AI* (aiFor), is done by the AI on your own
+ * server (server/yourAi.ts). Its state is kept on the item; here it shows as a small pill at
  * the end of the item's line – Ready for AI, Claude Code working, Done by…,
  * a question – and the pill's menu takes it back or makes it ready again.
  */
@@ -38,7 +40,9 @@ const label = (a: Record<string, unknown>, now = Date.now()): { text: string; cl
   const stale = status === 'working' && typeof a.aiLease === 'number' && a.aiLease < now
   switch (status) {
     case 'ready':
-      return { text: 'Ready for AI', cls: 'ready', title: 'Waiting for an AI app to pick it up' }
+      return a.aiFor === YOUR_AI
+        ? { text: 'Ready for your AI', cls: 'ready', title: (a.aiNote as string | null) || 'Your AI on your server picks it up in a moment' }
+        : { text: 'Ready for AI', cls: 'ready', title: 'Waiting for an AI app to pick it up' }
     case 'working':
       return stale
         ? { text: 'Ready for AI', cls: 'ready', title: `${by} stopped working on it – it can be picked up again` }
@@ -137,24 +141,24 @@ export function canHandToAi(editor: Editor, itemPos: number): boolean {
   return list?.type.name === 'taskList' && list.attrs.kind !== 'list'
 }
 
-/** Mark the to-do item at this position (inside it) Ready for AI. */
-export function handToAi(editor: Editor, itemPos: number) {
+/** Mark the to-do item at this position (inside it) Ready for AI – any AI app's, or your AI's. */
+export function handToAi(editor: Editor, itemPos: number, yourAi = false) {
   const $p = editor.state.doc.resolve(itemPos)
   const at = $p.before($p.depth)
   const node = editor.state.doc.nodeAt(at)
   if (!node || node.type.name !== 'taskItem') return
-  editor.view.dispatch(editor.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, ...readyAgain({}) }))
+  editor.view.dispatch(editor.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, ...readyAgain({}), aiFor: yourAi ? YOUR_AI : null }))
 }
 
-/** Every open to-do in the note (not in checklists) not handed to AI yet: Ready for AI. Returns how many. */
-export function handAllToAi(editor: Editor): number {
+/** Every open to-do in the note (not in checklists) not handed to AI yet: Ready for AI (or your AI). Returns how many. */
+export function handAllToAi(editor: Editor, yourAi = false): number {
   const { state } = editor
   const tr = state.tr
   let n = 0
   state.doc.descendants((node, pos, parent) => {
     if (node.type.name === 'taskList' && node.attrs.kind === 'list') return false
     if (node.type.name === 'taskItem' && parent?.type.name === 'taskList' && !node.attrs.checked && !node.attrs.aiStatus && node.firstChild?.textContent.trim()) {
-      tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...readyAgain({}) })
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...readyAgain({}), aiFor: yourAi ? YOUR_AI : null })
       n++
     }
     return true
@@ -166,6 +170,7 @@ export function handAllToAi(editor: Editor): number {
 /** The menu of a tapped pill. */
 export function AiPillMenu({ editor }: { editor: Editor }) {
   const [open, setOpen] = useState<{ aiId: string; rect: DOMRect } | null>(null)
+  const yourAi = useYourAi()
   const anchor = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     const dom = editor.view.dom
@@ -211,6 +216,11 @@ export function AiPillMenu({ editor }: { editor: Editor }) {
         {editable && status === 'working' && l.cls === 'working' && (
           <button onClick={() => act(readyAgain(a))}>
             <RotateCcw size={16} /> Take it back, ready for another agent
+          </button>
+        )}
+        {editable && yourAi && (status === 'ready' || l.cls === 'ready' || status === 'question' || status === 'dropped') && (
+          <button onClick={() => act({ ...readyAgain(a), aiFor: a.aiFor === YOUR_AI ? null : YOUR_AI })}>
+            {a.aiFor === YOUR_AI ? <Bot size={16} /> : <Cpu size={16} />} {a.aiFor === YOUR_AI ? 'Give it to AI apps instead' : 'Give it to your AI'}
           </button>
         )}
         {editable && (

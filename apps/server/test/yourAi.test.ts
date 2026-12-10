@@ -1,0 +1,238 @@
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import type { AddressInfo } from 'node:net'
+import * as Y from 'yjs'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { WORKSPACE_DOC, createFolder, createNote, getContent, getNotes, noteDocName, readNote } from '@reconnotes/core'
+import { loadConfig } from '../src/config'
+import { createApp, type App } from '../src/app'
+import { parseTaskReply } from '../src/yourAi'
+
+const TOKEN = 'test-token-0123456789abcdef'
+let app: App
+let base: string
+let dir: string
+let ollama: http.Server
+const prompts: string[] = []
+/** the fake model's answer to a prompt */
+const answer = (p: string) => {
+  if (/handed you this to-do/.test(p)) {
+    // the to-do itself (the note around it comes later in the prompt)
+    const item = /^- \[ \] (.*)$/m.exec(p)?.[1] ?? ''
+    if (/packing list/i.test(item)) return 'SUMMARY: Made a packing list for the camping trip.\n\n## Packing list\n- Tent\n- Stove\n- Sleeping bags'
+    if (/email the boss/i.test(item)) return 'QUESTION: Which boss – Dana or Lee?'
+    if (/fix the roof/i.test(item)) return 'CANNOT: Someone has to get up on the roof.'
+    return 'SUMMARY: Done.'
+  }
+  if (/List every person/.test(p)) return '- Dana (lead)\n- Lee (design)'
+  return 'The launch is on Friday [1].'
+}
+const F = { trip: 'folderyouraitrip', work: 'folderyouraiwork' }
+
+const para = (t: string) => {
+  const p = new Y.XmlElement('paragraph')
+  p.insert(0, [new Y.XmlText(t)])
+  return p
+}
+const todo = (text: string, ai?: Record<string, string>) => {
+  const item = new Y.XmlElement('taskItem')
+  item.setAttribute('checked', false as unknown as string)
+  for (const [k, v] of Object.entries(ai ?? {})) item.setAttribute(k, v)
+  item.insert(0, [para(text)])
+  return item
+}
+async function addNote(id: string, folderId: string | null, title: string, body: Y.XmlElement[] = []) {
+  await app.sync.change(WORKSPACE_DOC, (ws) => void createNote(ws, { id, title, folderId }))
+  await app.sync.change(noteDocName(id), (doc) => getContent(doc).insert(0, [para(title), ...body]))
+}
+const items = (noteId: string) => {
+  const out: Record<string, Record<string, unknown>> = {}
+  const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+    for (const c of el.toArray()) {
+      if (!(c instanceof Y.XmlElement)) continue
+      if (c.nodeName === 'taskItem' && c.getAttribute('aiId')) out[c.getAttribute('aiId') as string] = { ...c.getAttributes(), text: c.toArray().map((p) => (p as Y.XmlElement).toString()).join('|') }
+      walk(c)
+    }
+  }
+  walk(getContent(app.sync.getDoc(noteDocName(noteId))!))
+  return out
+}
+/** wait for a condition (the job queue runs in the background) */
+const until = async (ok: () => boolean, ms = 8000) => {
+  const end = Date.now() + ms
+  while (!ok()) {
+    if (Date.now() > end) throw new Error('timed out')
+    app.sync.hocuspocus.flushPendingStores()
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+beforeAll(async () => {
+  ollama = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const c of req) body += c
+    const json = JSON.parse(body || '{}')
+    if (req.url === '/api/show') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ capabilities: ['completion'] }))
+    }
+    const prompt: string = req.url === '/api/generate' ? json.prompt : (json.messages?.map((m: { content: string }) => m.content).join('\n') ?? '')
+    prompts.push(prompt)
+    const content = answer(prompt)
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(req.url === '/api/generate' ? { response: content, done_reason: 'stop', eval_count: 5 } : { message: { role: 'assistant', content }, done_reason: 'stop', eval_count: 5 }))
+  })
+  await new Promise<void>((r) => ollama.listen(0, '127.0.0.1', () => r()))
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnotes-yourai-'))
+  app = createApp(loadConfig({ RECON_TOKEN: TOKEN, RECON_DATA_DIR: dir, RECON_AUTO_HANDWRITING: 'false' }), { backups: false })
+  await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', () => r()))
+  base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+  const agent = app.ai.agents.save({ name: 'Local', kind: 'ollama', baseUrl: `http://127.0.0.1:${(ollama.address() as AddressInfo).port}`, model: 'qwen3:8b' })
+  app.ai.agents.updateSettings({ routing: { ...app.ai.agents.settings().routing, compile: [agent.id], ask: [agent.id] } })
+  await app.sync.change(WORKSPACE_DOC, (ws) => {
+    createFolder(ws, { id: F.trip, name: 'Trips' })
+    createFolder(ws, { id: F.work, name: 'Work' })
+  })
+  await addNote('noteyouraiplan01', F.work, 'Launch plan', [para('The launch is on Friday. Dana leads, Lee designs.')])
+})
+
+afterAll(async () => {
+  await app.close()
+  ollama.close()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+const api = async (method: string, p: string, body?: unknown) => {
+  const res = await fetch(base + p, { method, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  return { status: res.status, body: await res.json().catch(() => null) }
+}
+let nextId = 1
+const rpc = async (key: string, method: string, params?: unknown) => {
+  const res = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: nextId++, method, params }),
+  })
+  return (await res.json()) as { result?: { content: { text?: string }[]; isError?: boolean; tools?: { name: string }[]; instructions?: string }; error?: unknown }
+}
+const tool = async (key: string, name: string, args: Record<string, unknown> = {}) => (await rpc(key, 'tools/call', { name, arguments: args })).result!
+const text = (r: { content: { text?: string }[] }) => r.content.map((c) => c.text ?? '').join('\n')
+
+describe('reading your AI’s reply to a to-do', () => {
+  it('a summary line and a result', () => {
+    expect(parseTaskReply('SUMMARY: Made a list.\n\n- a\n- b')).toEqual({ status: 'done', words: 'Made a list.', details: '- a\n- b' })
+    expect(parseTaskReply('**Summary:** Looked it up.')).toEqual({ status: 'done', words: 'Looked it up.', details: '' })
+  })
+  it('a short answer goes with the summary; no summary line: the first sentence', () => {
+    expect(parseTaskReply('SUMMARY: The code is 4411.\n\nIt was in the March note.')).toEqual({ status: 'done', words: 'The code is 4411. It was in the March note.', details: '' })
+    expect(parseTaskReply('<think>hmm</think>Here is the plan. First…\n\n1. Book\n2. Pack')).toMatchObject({ status: 'done', words: 'Here is the plan.' })
+  })
+  it('a question, or can’t be done', () => {
+    expect(parseTaskReply('QUESTION: Which one?')).toEqual({ status: 'question', words: 'Which one?', details: '' })
+    expect(parseTaskReply('CANNOT: Needs a person.')).toEqual({ status: 'dropped', words: 'Needs a person.', details: '' })
+  })
+})
+
+describe('to-dos for your AI', () => {
+  beforeAll(async () => {
+    const list = new Y.XmlElement('taskList')
+    list.insert(0, [
+      todo('Make a packing list for the camping trip', { aiId: 'yourai000001', aiStatus: 'ready', aiFor: 'your-ai' }),
+      todo('Email the boss about Friday', { aiId: 'yourai000002', aiStatus: 'ready', aiFor: 'your-ai' }),
+      todo('Fix the roof', { aiId: 'yourai000003', aiStatus: 'ready', aiFor: 'your-ai' }),
+      todo('For Claude', { aiId: 'yourai000004', aiStatus: 'ready' }),
+    ])
+    await addNote('noteyouraitrip01', F.trip, 'Camping', [list])
+  })
+
+  it('picks up the to-dos marked for it, does them and reports in the note', async () => {
+    await until(() => items('noteyouraitrip01').yourai000001?.aiStatus === 'done')
+    const done = items('noteyouraitrip01').yourai000001
+    expect(done).toMatchObject({ aiStatus: 'done', aiBy: 'Your AI', checked: true })
+    expect(done.text).toContain('✅ Made a packing list for the camping trip.')
+    expect(done.text).toContain('<notelink')
+    // the result, as a note in the same folder
+    const notes = [...getNotes(app.sync.getDoc(WORKSPACE_DOC)!).entries()].map(([id, m]) => ({ ...readNote(m), id }))
+    const result = notes.find((n) => n.title.startsWith('Result: Make a packing list'))!
+    expect(result.folderId).toBe(F.trip)
+    expect(getContent(app.sync.getDoc(noteDocName(result.id))!).toString()).toContain('Sleeping bags')
+    // what it was given: the to-do and its note
+    expect(prompts.find((p) => /packing list/.test(p))).toContain('“Camping”')
+  })
+
+  it('asks when it needs to know more, and drops what it can’t do', async () => {
+    await until(() => items('noteyouraitrip01').yourai000002?.aiStatus === 'question' && items('noteyouraitrip01').yourai000003?.aiStatus === 'dropped')
+    expect(items('noteyouraitrip01').yourai000002.text).toContain('❓ Which boss – Dana or Lee?')
+    expect(items('noteyouraitrip01').yourai000003.text).toContain('Dropped: Someone has to get up on the roof.')
+  })
+
+  it('leaves to-dos meant for AI apps alone', () => {
+    expect(items('noteyouraitrip01').yourai000004).toMatchObject({ aiStatus: 'ready' })
+    expect(prompts.some((p) => /^- \[ \] (.*)$/m.exec(p)?.[1] === 'For Claude')).toBe(false)
+  })
+
+  it('AI apps see to-dos for your AI but can’t claim them', async () => {
+    const key = (await api('POST', '/api/agent-keys', { name: 'Claude Code', all: true, tasks: true })).body.token
+    const list = text(await tool(key, 'list_tasks', { status: 'all' }))
+    expect(list).toContain('For Claude')
+    expect(text(await tool(key, 'list_tasks'))).not.toContain('Make a packing list')
+    // answered: ready for your AI again – an app can't take it meanwhile
+    await app.sync.change(noteDocName('noteyouraitrip01'), (doc) => {
+      const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+        for (const c of el.toArray()) if (c instanceof Y.XmlElement) (c.getAttribute('aiId') === 'yourai000002' ? c.setAttribute('aiStatus', 'ready') : walk(c))
+      }
+      walk(getContent(doc))
+    })
+    const refused = await tool(key, 'claim_task', { task: 'noteyouraitrip01:yourai000002' })
+    expect(refused.isError).toBe(true)
+    expect(text(refused)).toContain('for the user’s own AI')
+    expect(text(await tool(key, 'claim_task', { task: 'noteyouraitrip01:yourai000004' }))).toContain('Claimed')
+  })
+})
+
+describe('AI apps and your AI (MCP)', () => {
+  let key = ''
+  let reader = ''
+  beforeAll(async () => {
+    key = (await api('POST', '/api/agent-keys', { name: 'Claude Desktop', folders: [F.work], tasks: true })).body.token
+    reader = (await api('POST', '/api/agent-keys', { name: 'Reader', folders: [F.work] })).body.token
+  })
+
+  it('offers the tools for your AI, and says what they are for', async () => {
+    const names = (await rpc(key, 'tools/list')).result!.tools!.map((t) => t.name)
+    expect(names).toEqual(expect.arrayContaining(['ask_home_ai', 'home_ai_work', 'home_ai_result', 'hand_to_home_ai']))
+    const readerNames = (await rpc(reader, 'tools/list')).result!.tools!.map((t) => t.name)
+    expect(readerNames).toContain('ask_home_ai')
+    expect(readerNames).not.toContain('hand_to_home_ai')
+    expect((await rpc(key, 'initialize', { protocolVersion: '2025-06-18' })).result!.instructions).toContain('ask_home_ai')
+  })
+
+  it('asks your AI about the notes it may see, and gets the answer with its notes', async () => {
+    const r = text(await tool(key, 'ask_home_ai', { question: 'When is the launch?' }))
+    expect(r).toContain('The launch is on Friday')
+    expect(r).toContain('answered by the user’s own AI')
+    expect(r).toContain('Launch plan (id: noteyouraiplan01)')
+    // only the folders the app may see
+    expect(prompts.at(-1)).not.toContain('Camping')
+  })
+
+  it('hands your AI a text job, with a note read on the server', async () => {
+    const r = text(await tool(key, 'home_ai_work', { instructions: 'List every person and their role', note: 'Launch plan' }))
+    expect(r).toContain('Dana (lead)')
+    expect(prompts.at(-1)).toContain('Dana leads, Lee designs.')
+    expect((await tool(key, 'home_ai_work', { instructions: 'x', note: 'Camping' })).isError).toBe(true)
+  })
+
+  it('passes a task on to your AI', async () => {
+    const list = new Y.XmlElement('taskList')
+    list.insert(0, [todo('Make a packing list for the offsite', { aiId: 'yourai000010', aiStatus: 'ready' })])
+    await addNote('noteyouraiwork01', F.work, 'Offsite', [list])
+    const claimed = await tool(key, 'claim_task', { task: 'noteyouraiwork01:yourai000010' })
+    expect(text(claimed)).toContain('Claimed')
+    expect(text(await tool(key, 'hand_to_home_ai', { task: 'noteyouraiwork01:yourai000010' }))).toContain('Passed')
+    await until(() => items('noteyouraiwork01').yourai000010?.aiStatus === 'done')
+    expect(items('noteyouraiwork01').yourai000010).toMatchObject({ aiBy: 'Your AI', aiFor: 'your-ai' })
+  })
+})

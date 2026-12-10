@@ -53,6 +53,7 @@ import {
   Download,
   ClipboardCopy,
   Bot,
+  Cpu,
   Search,
   LayoutTemplate,
   ListTodo,
@@ -78,6 +79,7 @@ import { HIGHLIGHTS, TEXT_COLORS, highlight, highlightColor, lastHighlight, setT
 import { insertFiles } from './nodes'
 import { copyNoteMarkdown, exportNoteMarkdown } from '../lib/noteBundle'
 import { handAllToAi } from './aiTask'
+import { useYourAi } from '../lib/aiApps'
 import { checkForUpdates } from '../lib/webImport'
 import { RecordingError, setRecordingTarget, startRecording, stopRecording, useRecorderSaving, useRecording } from '../lib/recorder'
 import { cleanUpSelection, compileNote, convertAllHandwriting, noteAction } from '../lib/ai'
@@ -228,6 +230,7 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
   // read only: nothing offered that would change the note
   const onLinkNote = readOnly ? undefined : linkNote
   const um = useUndoManager()
+  const yourAi = useYourAi()
   const { canUndo, canRedo } = useUndoState(um)
   const [menu, setMenu] = useState<'style' | 'more' | 'table' | 'lists' | 'format' | 'color' | null>(null)
   // the chat open on this note (the button shows it's on, and closes it)
@@ -830,6 +833,17 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
                 }}
               >
                 <Bot size={16} /> Hand open to-dos to AI
+              </button>
+            )}
+            {!readOnly && yourAi && (
+              <button
+                onClick={() => {
+                  setMenu(null)
+                  const n = handAllToAi(editor, true)
+                  showToast(n ? `Your AI is on ${n === 1 ? 'it' : `${n} to-dos`} – it reports back in the note` : 'No open to-dos to hand over (checklists you tick through stay yours)')
+                }}
+              >
+                <Cpu size={16} /> Hand open to-dos to your AI
               </button>
             )}
             <button onClick={() => (setMenu(null), void run('Copying…', copyMarkdown))}>

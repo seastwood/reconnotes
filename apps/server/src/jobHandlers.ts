@@ -85,6 +85,8 @@ export const JOB_KINDS: Record<string, string> = {
   'recipe-photos': 'Recipe from photos',
   'photo-pages': 'Note from photos',
   'suggest-title': 'Suggest a title and tags',
+  'ai-task': 'To-do for your AI',
+  'mcp-ai': 'An AI app asked your AI',
 }
 
 type Parent = Y.XmlFragment | Y.XmlElement

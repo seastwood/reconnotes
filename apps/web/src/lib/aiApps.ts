@@ -20,11 +20,13 @@ export interface AiApp {
   revokedAt: number | null
 }
 
-export const aiAppsStore = new Store<{ apps: AiApp[] }>({ apps: [] })
+export const aiAppsStore = new Store<{ apps: AiApp[]; yourAi: boolean }>({ apps: [], yourAi: false })
 export const useAiApps = () => useStore(aiAppsStore, (s) => s.apps)
+/** Does the server have an AI of its own (Settings › AI agents) that can take to-dos? */
+export const useYourAi = () => useStore(aiAppsStore, (s) => s.yourAi)
 
 export function setAiApps(apps: AiApp[]) {
-  aiAppsStore.set({ apps })
+  aiAppsStore.set({ ...aiAppsStore.get(), apps })
 }
 
 export async function refreshAiApps(): Promise<void> {
@@ -33,6 +35,12 @@ export async function refreshAiApps(): Promise<void> {
     setAiApps((await api<{ keys: AiApp[] }>('GET', '/api/agent-keys')).keys)
   } catch {
     /* offline, or an older server: as it was */
+  }
+  try {
+    const health = await api<{ yourAi?: boolean }>('GET', '/api/health')
+    aiAppsStore.set({ ...aiAppsStore.get(), yourAi: Boolean(health.yourAi) })
+  } catch {
+    /* as it was */
   }
 }
 

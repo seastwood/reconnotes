@@ -121,7 +121,9 @@ It's built for one person's daily notes, and anyone can run it.
   works, with nothing to paste. Each app has its own key that sees only the folders you choose
   (never password-protected ones). Mark a to-do **Ready for AI** (the robot beside it) and the app can
   claim it, work on it and report back in the note – done, dropped or a question for you – with a
-  version saved first and a notification when it's done. See
+  version saved first and a notification when it's done. Or give a to-do to **your own AI** on the server, which
+  does it in the background the same way. Connected apps can ask your AI about your notes and hand it routine
+  work, so it costs them none of their tokens. See
   [`docs/setup/AI apps (MCP).md`](docs/setup/AI%20apps%20(MCP).md).
 - **A key per device.** *Settings › Devices*: give each device its own key and switch a lost one
   off on its own. Setup links connect a new device in one tap.

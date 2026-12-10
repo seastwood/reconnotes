@@ -227,8 +227,15 @@ Each step is useful on its own:
    to-dos to AI*), `list_tasks`, `claim_task` with a 30-minute lease, `update_task`,
    `complete_task` with a linked result note, `drop_task`, `ask_user`; a version before each
    write, notifications, the status tag and its menu, and a *May work on tasks* switch per key.
-   Folders show which AI apps can read them. Still to do: general write tools (create and
-   edit notes), agent tasks in the Jobs view, and server-side runners for Ollama and the API key.
+   Folders show which AI apps can read them.
+   ✅ **Your AI on the server** (done, 10 Dec): to-dos *for your AI* (`aiFor = your-ai`) are
+   picked up as soon as the note is saved and worked through the job queue (summary, result note,
+   question or drop; it retries when the AI server is unreachable). MCP tools `ask_home_ai`
+   (Ask your notes, scoped to the key's folders), `home_ai_work` (a text job, a note read on the
+   server), `home_ai_result` and `hand_to_home_ai`. These save Claude's tokens on lookups and
+   routine work.
+   Still to do: general write tools (create and edit notes), and choosing a specific AI app
+   per to-do.
 4. **Code folders, read**: clone, upload, link a folder; file tree and a read-only CodeMirror
    viewer; background indexing; *Ask this folder* over code.
 5. **Code folders, edit**: conditional and atomic saves, the watcher, the SMB share, git

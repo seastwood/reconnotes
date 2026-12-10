@@ -23,10 +23,21 @@ An app whose key has **May work on tasks** ticked can also take those to-dos:
 
 Your devices get a notification when a task is done, dropped or has a question. Before an app writes in a note, Reconnotes saves a version, so *Versions* can always take it back. An app can't change your text, delete notes, or touch anything it wasn't given. A key without *May work on tasks* is read only.
 
+## Your own AI helps
+
+If your server has an AI of its own (*Settings › AI agents*, for example Ollama on your hardware), connected apps can also use it. This costs the app none of its tokens:
+
+- **ask_home_ai**: Claude asks your AI a question about your notes, such as "what did we decide about the footer?". Your AI searches and reads the notes itself and answers with the notes it used, so Claude reads a paragraph instead of ten notes. It only sees the folders the app's key may see.
+- **home_ai_work**: Claude hands your AI a routine text job, like summarising, pulling out names or dates, translating or a first draft. It gives the text, or names a note, which your server reads itself.
+- **hand_to_home_ai**: Claude passes a simple to-do on to your AI, which does it in the background and reports in the note. This needs *May work on tasks*.
+
+These jobs show in **Jobs** and take their turn there, so they never run beside your other AI work. Your AI is slower and less capable than Claude, so Claude is told to check what matters.
+
 ## Hand a to-do to AI
 
 - Click the robot beside a to-do to mark it **Ready for AI**, or use *⋯ › Hand open to-dos to AI* for every open to-do in the note.
 - Then tell Claude: "take the Ready for AI tasks in *Website bugs*". It claims them one by one, works, and reports back in the note.
+- **Or give it to your own AI**: click the tag › *Give it to your AI*, or use *⋯ › Hand open to-dos to your AI*. Your server picks it up at once and works on it through *Jobs*. It ticks the to-do with a summary and a result note, asks you a question, or drops it if it can't be done in text. AI apps leave these to-dos alone. If your AI's server is asleep, the to-do waits and it tries again by itself.
 - Click a to-do's coloured tag to answer a question, hand it back, or take it back from AI.
 - A folder's ⋯ menu lists the AI apps that can read it, and a robot on the folder means it's shared with one.
 

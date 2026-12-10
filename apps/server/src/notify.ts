@@ -93,6 +93,8 @@ export class Notifier {
   jobFinished(job: Job, label: string) {
     const s = this.settings()
     if (job.origin !== 'user') return
+    // a to-do your AI worked on says so itself (in the note, and a notification); an AI app waits for its answer
+    if (job.kind === 'ai-task' || job.kind === 'mcp-ai') return
     if (job.status === 'done' ? !s.onDone : job.status === 'failed' ? !s.onFailed : true) return
     const took = ((job.finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000
     if (took < s.minSeconds) return

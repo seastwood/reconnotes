@@ -167,9 +167,9 @@ interface Row {
 }
 
 /** Failures worth trying again by themselves: the AI server was off, asleep or restarting. */
-const UNREACHABLE = /connection refused|can't reach|could not connect|connection to .* timed out|can't find the host|returned 50[234]|ECONNRESET|socket hang up/i
+export const UNREACHABLE = /connection refused|can't reach|could not connect|connection to .* timed out|can't find the host|returned 50[234]|ECONNRESET|socket hang up/i
 /** wait this long before each automatic retry */
-const RETRY_AFTER = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000]
+export const RETRY_AFTER = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000]
 
 export class Jobs {
   private handlers = new Map<string, JobHandler>()

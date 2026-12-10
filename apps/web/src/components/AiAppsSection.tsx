@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Bot, Copy, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api } from '../lib/api'
 import { useSettings } from '../lib/settings'
-import { setAiApps } from '../lib/aiApps'
+import { setAiApps, useYourAi } from '../lib/aiApps'
 
 interface AgentKey {
   id: string
@@ -38,6 +38,10 @@ const TOOL_WORDS: Record<string, string> = {
   complete_task: 'finished a task',
   drop_task: 'dropped a task',
   ask_user: 'asked you something',
+  ask_home_ai: 'asked your AI',
+  home_ai_work: 'gave your AI a job',
+  home_ai_result: 'collected an answer from your AI',
+  hand_to_home_ai: 'passed a task to your AI',
 }
 
 function ago(ts: number | null): string {
@@ -71,6 +75,7 @@ function flatTree(folders: Folder[]): [Folder, number][] {
  * another MCP app read the notes in the folders chosen for it.
  */
 export function AiAppsSection() {
+  const yourAi = useYourAi()
   const serverUrl = useSettings((s) => s.serverUrl)
   const address = (serverUrl || location.origin).replace(/\/+$/, '')
   const [data, setData] = useState<Payload | null>(null)
@@ -156,6 +161,13 @@ export function AiAppsSection() {
         to-do, or ⋯ › Hand open to-dos to AI): it takes one, shows it’s working on it, then ticks it with what it did written under it – or drops it, or
         asks you something.
       </p>
+      {yourAi && (
+        <p className="hint">
+          Your own AI (the agents above) helps them too: an app can ask it about your notes, or hand it routine work and simple to-dos, so they cost the app
+          none of its tokens. To give a to-do straight to your AI, tap its <strong>Ready for AI</strong> tag › <strong>Give it to your AI</strong>, or use ⋯ ›
+          Hand open to-dos to your AI.
+        </p>
+      )}
       {data && (
         <ul className="device-list">
           {live.map((k) => (

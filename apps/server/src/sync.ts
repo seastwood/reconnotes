@@ -50,6 +50,8 @@ export class SyncEngine {
   /** set by createApp: search by meaning */
   meaning: MeaningIndex | null = null
   private embedTimers = new Map<string, NodeJS.Timeout>()
+  /** told each time a note is saved (after edits settle) */
+  readonly onStored: ((noteId: string, doc: Y.Doc) => void)[] = []
 
   constructor(
     private config: Config,
@@ -121,6 +123,13 @@ export class SyncEngine {
   private afterStore(name: string, doc: Y.Doc) {
     const noteId = noteIdFromDocName(name)
     if (!noteId) return
+    for (const fn of this.onStored) {
+      try {
+        fn(noteId, doc)
+      } catch (err) {
+        log.error('after saving a note', name, err)
+      }
+    }
     try {
       maybeSnapshot(this.store, name, doc)
     } catch (err) {

@@ -16,6 +16,7 @@ import { log } from './log'
 import { Devices } from './devices'
 import { Jobs } from './jobs'
 import { JOB_KINDS, registerJobHandlers } from './jobHandlers'
+import { YourAi } from './yourAi'
 import { Notifier } from './notify'
 import { MeaningIndex } from './semantic'
 import { Samples } from './bench'
@@ -53,7 +54,9 @@ export function createApp(config: Config, opts: { backups?: boolean; guides?: bo
   registerJobHandlers(config, store, sync, ai, jobs, samples)
   const notifier = new Notifier(store, new Apns(store))
   jobs.onFinish = (job) => notifier.jobFinished(job, JOB_KINDS[job.kind] ?? 'Job')
-  const { server, secure, closeSockets, shares } = createHttpServer(config, store, sync, ai, devices, jobs, notifier, samples)
+  // your AI takes the to-dos marked for it, and work from AI apps
+  const yourAi = new YourAi(store, sync, ai, jobs, notifier)
+  const { server, secure, closeSockets, shares } = createHttpServer(config, store, sync, ai, devices, jobs, notifier, samples, yourAi)
   const shareServer = createShareServer({ store, sync, shares })
   jobs.start()
   resumePendingAttachments(config, store, ai, sync)

@@ -34,7 +34,14 @@ export const AI_ATTRS = {
   lease: 'aiLease',
   /** the latest progress line from the agent */
   note: 'aiNote',
+  /** who may take it: empty = any AI app; `your-ai` = only the AI on your own server */
+  for: 'aiFor',
 } as const
+
+/** `aiFor` for a to-do meant for the AI models on your own Reconnotes server */
+export const YOUR_AI = 'your-ai'
+/** the name it works under (in the note's tag) */
+export const YOUR_AI_NAME = 'Your AI'
 
 export const AI_STATUS_LABELS: Record<AiStatus, string> = {
   ready: 'Ready for AI',
@@ -55,6 +62,8 @@ export interface AiTask {
   at: number | null
   lease: number | null
   note: string | null
+  /** who may take it (YOUR_AI), or null for any AI app */
+  for: string | null
   checked: boolean
   /** the item's own line */
   text: string
@@ -120,6 +129,7 @@ export function readAiTask(el: Y.XmlElement, now = Date.now()): AiTask | null {
     at: num(el.getAttribute(AI_ATTRS.at)),
     lease,
     note: (el.getAttribute(AI_ATTRS.note) as string | undefined) ?? null,
+    for: (el.getAttribute(AI_ATTRS.for) as string | undefined) || null,
     checked: checked === true || checked === 'true',
     text: kids[0] ? plainOf(kids[0]).trim() : '',
     details,

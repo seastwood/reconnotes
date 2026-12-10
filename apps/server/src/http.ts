@@ -38,6 +38,7 @@ import { Shares, type PersonRow, type ShareRow } from './shares'
 import { serveShare } from './shareServer'
 import { AgentKeys } from './agentKeys'
 import { serveMcp } from './mcp'
+import type { YourAi } from './yourAi'
 import { importNotes, unpack } from './importNotes'
 import type { Jobs } from './jobs'
 import type { Notifier } from './notify'
@@ -112,7 +113,7 @@ const ID = '([a-z0-9]{8,64})'
 const HAS_LABELS = { handwriting: 1, picture: 1, recording: 1, file: 1, checklist: 1, link: 1, table: 1 }
 const HAS_KINDS = new Set(Object.keys(HAS_LABELS))
 
-export function createHttpServer(config: Config, store: Store, sync: SyncEngine, ai: Ai, devices: Devices, jobs: Jobs, notifier: Notifier, samples?: Samples) {
+export function createHttpServer(config: Config, store: Store, sync: SyncEngine, ai: Ai, devices: Devices, jobs: Jobs, notifier: Notifier, samples?: Samples, yourAi?: YourAi) {
   const callers = new WeakMap<http.IncomingMessage, Caller>()
   const shares = new Shares(store)
   const tasks = new Tasks(store, sync)
@@ -128,6 +129,8 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       ok: true,
       version: VERSION,
       ai: { handwriting: ai.canHandwriting, images: ai.canImages, pdf: ai.canPdf, compile: ai.canCompile, audio: ai.canAudio },
+      // to-dos can be handed to the AI on this server
+      yourAi: Boolean(yourAi?.available),
       autoHandwriting: ai.autoHandwriting,
       transcription: ai.canAudio,
     }),
@@ -1258,7 +1261,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
         return res.end(req.method === 'HEAD' ? undefined : tasks.ics(noteFilter(sync), origin(req)))
       }
       // AI apps (MCP), with keys of their own
-      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: VERSION, notifier }, req, res, url))) return
+      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: VERSION, notifier, yourAi }, req, res, url))) return
       if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url)
       for (const [method, re, handler] of routes) {
         const m = re.exec(url.pathname)
