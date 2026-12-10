@@ -55,6 +55,8 @@ export interface Automation {
   engine: string
   /** get the latest from git first (fast-forward only) */
   pull: boolean
+  /** which Claude model, when it runs on Claude ('' = Claude Code's default) */
+  model?: ClaudeModel
   enabled: boolean
   createdAt: number
   lastRun: number | null
@@ -69,10 +71,38 @@ export interface AutomationRun {
   /** null while running */
   ok: boolean | null
   output: string
+  /** what it used, as Claude Code reported it (none for runs from before, or without node) */
+  usage?: RunUsage
 }
+
+/** What one run used (Claude Code's result message). */
+export interface RunUsage {
+  model: string | null
+  turns: number | null
+  input: number
+  output: number
+  /** read from the prompt cache (much cheaper, and counts far less towards the limits) */
+  cacheRead: number
+  cacheWrite: number
+  /** what it would cost on the API (a plan doesn't charge it, but it's the best measure of size) */
+  costUsd: number | null
+}
+
+/** How much of your Claude plan is used (Claude Code's rate_limit_event), as last seen. */
+export interface ClaudeLimits {
+  at: number
+  status: string | null
+  windows: { name: string; utilization: number | null; resetsAt: number | null; status: string | null }[]
+}
+
+export type ClaudeModel = '' | 'opus' | 'sonnet' | 'haiku'
+export const CLAUDE_MODELS: ClaudeModel[] = ['', 'opus', 'sonnet', 'haiku']
 
 const SETTING = 'automations'
 const RUNS = 'automationRuns'
+const LIMITS = 'claudeLimits'
+/** the line the run script ends with: what the run used, for the server (not shown) */
+const USAGE_MARK = '@@usage '
 const MAX_RUNS = 60
 const MAX_OUTPUT = 12_000
 const RUN_TIMEOUT = 30 * 60_000
@@ -93,14 +123,15 @@ export class AutomationError extends Error {
 }
 
 /** The claude command for a prompt and what it may do without asking (headless: anything not allowed is refused). */
-export function claudeCommand(prompt: string, permission: Permission, engine: Engine | null = null): string {
+export function claudeCommand(prompt: string, permission: Permission, engine: Engine | null = null, model: ClaudeModel = ''): string {
   const flags =
     permission === 'all'
       ? '--dangerously-skip-permissions'
       : permission === 'edit'
         ? "--permission-mode acceptEdits --allowedTools 'mcp__reconnotes'"
         : "--allowedTools 'mcp__reconnotes'"
-  return engine ? `${engineEnv(engine)}claude --model ${sh(engine.model)} -p ${sh(prompt)} ${flags}` : `claude -p ${sh(prompt)} ${flags}`
+  if (engine) return `${engineEnv(engine)}claude --model ${sh(engine.model)} -p ${sh(prompt)} ${flags}`
+  return `claude ${model ? `--model ${sh(model)} ` : ''}-p ${sh(prompt)} ${flags}`
 }
 
 /** The terminal tab an automation runs in (its tmux session's label in the project). */
@@ -113,6 +144,9 @@ export const sessionLabel = (name: string) =>
 
 /** Claude Code's steps as it goes (its stream-json), readable: what it says, the tools it uses, how it ended. */
 const FORMATTER = `const rl = require('readline').createInterface({ input: process.stdin })
+const usageFile = process.argv[2]
+const seen = {}
+const k = (n) => (n >= 10000 ? Math.round(n / 1000) + 'k' : String(n || 0))
 const short = (v, n = 160) => { let s = typeof v === 'string' ? v : JSON.stringify(v); s = String(s).replace(/\\s+/g, ' '); return s.length > n ? s.slice(0, n) + '…' : s }
 rl.on('line', (l) => {
   let m
@@ -125,8 +159,15 @@ rl.on('line', (l) => {
   else if (m.type === 'user') for (const c of (m.message && m.message.content) || []) {
     if (c.type === 'tool_result' && c.is_error) console.log('  ✗ ' + short(Array.isArray(c.content) ? c.content.map((x) => x.text || '').join(' ') : c.content, 300))
   }
-  else if (m.type === 'result') console.log('\\n' + (m.is_error ? '✗ ' : '✓ ') + (m.result || m.subtype || ''))
+  else if (m.type === 'rate_limit_event' && m.rate_limit_info) seen.limits = m.rate_limit_info
+  else if (m.type === 'result') {
+    const u = m.usage || {}
+    seen.usage = { model: Object.keys(m.modelUsage || {}).join(', ') || null, turns: m.num_turns ?? null, input: u.input_tokens || 0, output: u.output_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0, costUsd: typeof m.total_cost_usd === 'number' ? m.total_cost_usd : null }
+    if (m.usage) console.log('\\nUsed: ' + k(seen.usage.input + seen.usage.cacheWrite) + ' tokens in (+' + k(seen.usage.cacheRead) + ' from the cache), ' + k(seen.usage.output) + ' out' + (seen.usage.turns ? ', ' + seen.usage.turns + ' turns' : ''))
+    console.log('\\n' + (m.is_error ? '✗ ' : '✓ ') + (m.result || m.subtype || ''))
+  }
 })
+rl.on('close', () => { if (usageFile && (seen.usage || seen.limits)) require('fs').writeFileSync(usageFile, JSON.stringify(seen)) })
 `
 
 /**
@@ -144,7 +185,7 @@ export function runScript(o: { dir: string; command: string; session: string; pu
       ? `if git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then if ${PULL} | tail -n 3 | tee -a "$d/out"; [ "\${PIPESTATUS[0]}" = 0 ]; then :; else echo '⚠ Couldn’t get the latest from git (changes here?): working on what’s here.' | tee -a "$d/out"; fi; fi`
       : '',
     'if command -v node >/dev/null 2>&1; then',
-    `  ${o.command} --output-format stream-json --verbose </dev/null 2>&1 | node "$d/fmt.js" | tee -a "$d/out"; code=\${PIPESTATUS[0]}`,
+    `  ${o.command} --output-format stream-json --verbose </dev/null 2>&1 | node "$d/fmt.js" "$d/usage.json" | tee -a "$d/out"; code=\${PIPESTATUS[0]}`,
     'else',
     `  ${o.command} </dev/null 2>&1 | tee -a "$d/out"; code=\${PIPESTATUS[0]}`,
     'fi',
@@ -170,6 +211,7 @@ export function runScript(o: { dir: string; command: string; session: string; pu
     '  bash "$d/run.sh" "$d" >/dev/null',
     'fi',
     'cat "$d/out" 2>/dev/null',
+    `[ -f "$d/usage.json" ] && printf '\\n${USAGE_MARK}%s\\n' "$(tr -d '\\n' < "$d/usage.json")"`,
     `[ -f "$d/code" ] || echo 'It was stopped before it finished (its terminal was closed).'`,
     'c=$(cat "$d/code" 2>/dev/null || echo 1); rm -rf "$d"; exit "$c"',
   ].join('\n')
@@ -241,7 +283,9 @@ export class Automations {
     // checked when it's chosen – never when switching off or editing something else (its agent may be gone)
     if (o.engine !== undefined && engine !== 'claude' && !this.ctx.engines?.().some((e) => e.id === engine)) throw new AutomationError(400, 'That AI agent isn’t one of yours that Claude Code can run on (an Ollama agent).')
     const pull = o.pull ?? base?.pull ?? true
-    return { projectId, name: String(o.name ?? base?.name ?? '').trim().slice(0, 80) || 'Work on Ready for AI to-dos', prompt, onReady, everyMinutes, permission, engine, pull: pull === true, enabled: o.enabled ?? base?.enabled ?? true }
+    const model = (o.model ?? base?.model ?? '') as ClaudeModel
+    if (!CLAUDE_MODELS.includes(model)) throw new AutomationError(400, 'Choose Opus, Sonnet or Haiku (or Claude Code’s default).')
+    return { projectId, name: String(o.name ?? base?.name ?? '').trim().slice(0, 80) || 'Work on Ready for AI to-dos', prompt, onReady, everyMinutes, permission, engine, pull: pull === true, model, enabled: o.enabled ?? base?.enabled ?? true }
   }
 
   create(o: Partial<Automation>): Automation {
@@ -325,6 +369,37 @@ export class Automations {
     return started
   }
 
+  /** How much of your Claude plan is used, as last seen (by a run, or by checkLimits). */
+  limits(): ClaudeLimits | null {
+    return this.ctx.store.getSetting<ClaudeLimits>(LIMITS) ?? null
+  }
+
+  private saveLimits(info: unknown, at: number) {
+    const l = limitsFrom(info, at)
+    if (l) this.ctx.store.setSetting(LIMITS, l)
+  }
+
+  /**
+   * Look at the plan's limits now: the smallest Claude Code call there is (Haiku, one word, no tools),
+   * since Claude Code tells them only along with an answer. Uses a sliver of the 5-hour limit.
+   */
+  async checkLimits(): Promise<ClaudeLimits | null> {
+    const r = await this.ctx.ssh.exec(
+      `cd && command -v claude >/dev/null || { echo 'Claude Code isn’t installed for this user.' >&2; exit 127; }; claude --model haiku -p 'Reply with just: ok' --max-turns 1 --tools '' --output-format stream-json --verbose </dev/null 2>&1 | grep '"rate_limit_event"' | tail -n 1`,
+      { timeoutMs: 90_000 },
+    )
+    const line = r.stdout.trim()
+    if (!line) throw new AutomationError(502, (r.stderr || r.stdout).trim().slice(0, 300) || 'Claude Code didn’t say (signed in?).')
+    let m: { rate_limit_info?: unknown }
+    try {
+      m = JSON.parse(line)
+    } catch {
+      throw new AutomationError(502, 'Claude Code’s answer couldn’t be read.')
+    }
+    this.saveLimits(m.rate_limit_info, Date.now())
+    return this.limits()
+  }
+
   /** Names of the switched-on automations that start on Ready for AI and are running right now. */
   busyOnReady(): string[] {
     return this.list().filter((a) => a.enabled && a.onReady && a.running).map((a) => a.name)
@@ -344,7 +419,7 @@ export class Automations {
     // in a terminal tab of its own (tmux), to watch live or read afterwards from the Workspace
     const session = this.ctx.projects.sessionName?.(p.id, sessionLabel(a.name)) ?? sessionLabel(a.name)
     try {
-      const r = await this.ctx.ssh.exec(runScript({ dir: p.dir, command: claudeCommand(a.prompt, a.permission, engine), session, pull: a.pull, title: `${a.name} – ${why}` }), {
+      const r = await this.ctx.ssh.exec(runScript({ dir: p.dir, command: claudeCommand(a.prompt, a.permission, engine, a.model ?? ''), session, pull: a.pull, title: `${a.name} – ${why}` }), {
         timeoutMs: RUN_TIMEOUT,
       })
       run.ok = r.code === 0
@@ -356,6 +431,11 @@ export class Automations {
       await this.ctx.ssh.exec(`tmux kill-session -t ${sh(`=${session}`)} 2>/dev/null; true`).catch(() => {})
     }
     run.ended = Date.now()
+    const used = takeUsage(run.output)
+    run.output = used.output
+    if (used.usage) run.usage = used.usage
+    // your own model (Ollama) says nothing about your Claude plan
+    if (used.limits && !engine) this.saveLimits(used.limits, run.ended)
     if (run.output.length > MAX_OUTPUT) run.output = '…' + run.output.slice(-MAX_OUTPUT)
     this.running.delete(id)
     this.ctx.store.setSetting(RUNS, [run, ...(this.ctx.store.getSetting<AutomationRun[]>(RUNS) ?? [])].slice(0, MAX_RUNS))
@@ -367,4 +447,33 @@ export class Automations {
     })
     return run
   }
+}
+
+/** The run script's last line (what the run used) taken off its output. */
+export function takeUsage(out: string): { output: string; usage?: RunUsage; limits?: unknown } {
+  const i = out.lastIndexOf('\n' + USAGE_MARK)
+  const at = i >= 0 ? i + 1 : out.startsWith(USAGE_MARK) ? 0 : -1
+  if (at < 0) return { output: out }
+  const end = out.indexOf('\n', at)
+  const line = out.slice(at + USAGE_MARK.length, end < 0 ? undefined : end)
+  const output = (out.slice(0, Math.max(0, at - 1)) + (end < 0 ? '' : out.slice(end))).trim()
+  try {
+    const j = JSON.parse(line) as { usage?: RunUsage; limits?: unknown }
+    return { output, usage: j.usage, limits: j.limits }
+  } catch {
+    return { output }
+  }
+}
+
+/** Claude Code's rate_limit_info, kept short: each window (5-hour, 7-day, …) with how much is used and when it resets. */
+export function limitsFrom(info: unknown, at: number): ClaudeLimits | null {
+  if (!info || typeof info !== 'object') return null
+  const i = info as { status?: string; rateLimitType?: string; resetsAt?: number; utilization?: number; unifiedWindows?: Record<string, { utilization?: number; resetsAt?: number; status?: string }> }
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const windows = i.unifiedWindows
+    ? Object.entries(i.unifiedWindows).map(([name, w]) => ({ name, utilization: num(w?.utilization), resetsAt: num(w?.resetsAt), status: w?.status ?? null }))
+    : i.rateLimitType
+      ? [{ name: i.rateLimitType, utilization: num(i.utilization), resetsAt: num(i.resetsAt), status: i.status ?? null }]
+      : []
+  return { at, status: i.status ?? null, windows }
 }

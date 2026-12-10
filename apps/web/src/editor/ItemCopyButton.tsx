@@ -1,34 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
 import { useEditorState, type Editor } from '@tiptap/react'
-import { Bot, Check, Copy } from 'lucide-react'
+import { ArrowDown, ArrowUp, Bot, Check, Copy, CopyPlus, Cpu, IndentDecrease, IndentIncrease, MoreHorizontal, Plus, Trash2 } from 'lucide-react'
+import type { Transaction } from '@tiptap/pm/state'
 import type * as Y from 'yjs'
 import { copyChecklistItem } from './checklistCopy'
-import { canHandToAi, handToAi, startNow } from './aiTask'
+import { handToAi, startNow } from './aiTask'
+import { itemHere } from './itemButtonsRoom'
+import { addItemBelow, canMove, deleteItem, duplicateItem, itemAt, moveItem } from './itemActions'
+import { Popover } from '../components/Popover'
+import { useYourAi } from '../lib/aiApps'
 import { showActionToast } from '../lib/toast'
 
 /**
- * A small Copy button next to the checklist item the cursor is in – a plain
- * tap, which iOS always lets copy (pressing and holding the checkbox does too,
- * where it can). It sits at the right edge, level with the item's first line,
- * in a margin checklists keep free – so it doesn't move as you type and is
- * never over what you're reading or editing.
+ * A small ⋯ button next to the checklist item the cursor is in, with the item's
+ * menu: copy it (a plain tap, which iOS lets copy – pressing and holding the
+ * checkbox does too, where it can), add an item below, duplicate, move up or
+ * down, indent or outdent, give it to your AI, delete it with what's under it. It sits at the right edge, level with the item's first line,
+ * in room kept free beside that line only (itemButtonsRoom.ts) – so it doesn't
+ * move as you type and is never over what you're reading or editing, while the
+ * rest of the item still uses the note's whole width.
  */
 export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | null }) {
   const at = useEditorState({
     editor,
-    selector: ({ editor: e }) => {
-      const { selection } = e.state
-      if (!selection.empty || !e.isFocused || !e.isEditable) return null
-      const $pos = selection.$from
-      for (let d = $pos.depth; d > 0; d--) {
-        if ($pos.node(d).type.name !== 'taskItem') continue
-        const item = $pos.start(d)
-        const first = $pos.node(d).firstChild
-        if (!first?.isTextblock || !first.content.size) return null
-        return { item, end: item + first.nodeSize - 1, ai: canHandToAi(e, item) }
-      }
-      return null
-    },
+    selector: ({ editor: e }) => (e.isFocused && e.isEditable ? itemHere(e.state) : null),
     equalityFn: (a, b) => a?.item === b?.item && a?.end === b?.end && a?.ai === b?.ai,
   })
   const focused = useEditorState({ editor, selector: ({ editor: e }) => e.isFocused })
@@ -55,9 +50,19 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
   useEffect(() => () => clearTimeout(copiedTimer.current), [])
   useEffect(() => setCopied(false), [shown?.item])
   const copy = (item: number) => copyChecklistItem(editor.view, item, doc, onCopied)
-  const copyRef = useRef(copy)
-  copyRef.current = copy
-  // a touch is the button's own: the note keeps its focus (and keyboard), the copy happens as the finger lifts
+  // the item's menu: kept open for the item it was opened on, even when the note loses focus
+  const [menu, setMenu] = useState<{ item: number; rect: DOMRect } | null>(null)
+  const yourAi = useYourAi()
+  // a tap on ⋯ while its menu is open closes it (the menu already closed itself as the finger went down)
+  const closedAt = useRef(0)
+  const closeMenu = () => ((closedAt.current = Date.now()), setMenu(null))
+  const toggleMenu = (item: number) => {
+    if (menu || Date.now() - closedAt.current < 500) return closeMenu()
+    if (button.current) setMenu({ item, rect: button.current.getBoundingClientRect() })
+  }
+  const toggleRef = useRef(toggleMenu)
+  toggleRef.current = toggleMenu
+  // a touch is the button's own: the note keeps its focus (and keyboard), the menu opens as the finger lifts
   const button = useRef<HTMLButtonElement | null>(null)
   const latest = useRef(shown)
   latest.current = shown
@@ -75,7 +80,7 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
       const d = down
       down = null
       if (!d || !latest.current || Math.hypot(t.clientX - d.x, t.clientY - d.y) > 12) return
-      copyRef.current(latest.current.item)
+      toggleRef.current(latest.current.item)
     }
     b.addEventListener('touchstart', start, { passive: false })
     b.addEventListener('touchend', end, { passive: false })
@@ -98,33 +103,33 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
       window.visualViewport?.removeEventListener('resize', r)
     }
   }, [shown])
-  if (!shown) return null
+  const menuEl = menu && <ItemMenu editor={editor} item={menu.item} rect={menu.rect} yourAi={yourAi} onCopy={copy} onClose={closeMenu} />
+  if (!shown) return menuEl || null
   let pos: { left: number; top: number }
   try {
     const view = editor.view
     // (kept for a tap after the note lost focus: only while it still points at that item's text)
-    if (shown.end > view.state.doc.content.size || view.state.doc.resolve(shown.item).parent.type.name !== 'taskItem') return null
-    // level with the item's first line, in the margin checklists keep free on the right
-    // (styles.css: ul[data-type='taskList'] li > div): it stays put while you type, never over the text
+    if (shown.end > view.state.doc.content.size || view.state.doc.resolve(shown.item).parent.type.name !== 'taskItem') return menuEl || null
+    // level with the item's first line, in the room kept free at its right end
+    // (styles.css: li.item-here): it stays put while you type, never over the text
     const first = view.coordsAtPos(shown.item + 1)
     const box = view.dom.getBoundingClientRect()
     const pad = parseFloat(getComputedStyle(view.dom).paddingRight) || 0
     const right = box.right - pad
-    const height = shown.ai ? 28 * 2 + 4 : 28
     pos = { left: right - 28, top: (first.top + first.bottom) / 2 - 14 }
     // never over the toolbar above the note (or past its bottom): the item is scrolled out of sight
     const scroller = view.dom.closest('.editor-scroll')?.getBoundingClientRect()
-    if (scroller && (pos.top < scroller.top || pos.top + height > scroller.bottom)) return null
+    if (scroller && (pos.top < scroller.top || pos.top + 28 > scroller.bottom)) return menuEl || null
   } catch {
-    return null
+    return menuEl || null
   }
-  // Copy level with the line; Ready for AI, when offered, just under it in the same margin
+  // ⋯ at the right end of the line; Ready for AI, when offered, just left of it
   return (
     <>
       {shown.ai && (
         <button
           className="item-copy item-ai"
-          style={{ left: pos.left, top: pos.top + 32 }}
+          style={{ left: pos.left - 32, top: pos.top }}
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => {
             handToAi(editor, shown.item)
@@ -138,16 +143,109 @@ export function ItemCopyButton({ editor, doc }: { editor: Editor; doc: Y.Doc | n
       )}
       <button
         ref={button}
-        className={copied ? 'item-copy copied' : 'item-copy'}
+        className={copied ? 'item-copy copied' : menu ? 'item-copy open' : 'item-copy'}
         style={{ left: pos.left, top: pos.top }}
         // keep the cursor (and the keyboard) where they are
         onPointerDown={(e) => e.preventDefault()}
-        onClick={() => copy(shown.item)}
-        aria-label={copied ? 'Copied' : 'Copy this item'}
-        title={copied ? 'Copied' : 'Copy this item'}
+        onClick={() => toggleMenu(shown.item)}
+        aria-label={copied ? 'Copied' : 'Item menu: copy, move, delete…'}
+        aria-haspopup="menu"
+        aria-expanded={Boolean(menu)}
+        title={copied ? 'Copied' : 'Copy, move, delete…'}
       >
-        {copied ? <Check size={15} strokeWidth={3} /> : <Copy size={14} />}
+        {copied ? <Check size={15} strokeWidth={3} /> : <MoreHorizontal size={16} />}
       </button>
+      {menuEl}
+    </>
+  )
+}
+
+/** The ⋯ menu of a checklist item. */
+function ItemMenu({
+  editor,
+  item,
+  rect,
+  yourAi,
+  onCopy,
+  onClose,
+}: {
+  editor: Editor
+  item: number
+  rect: DOMRect
+  yourAi: boolean
+  onCopy: (item: number) => void
+  onClose: () => void
+}) {
+  const anchor = useRef<HTMLSpanElement>(null)
+  const state = editor.state
+  const at = itemAt(state, item)
+  if (!at) return null
+  const run = (tr: Transaction | null) => {
+    if (tr) editor.view.dispatch(tr)
+    editor.view.focus()
+  }
+  // indent and outdent work on the item the cursor is in: put it there if it has moved away
+  const inItem = () => {
+    const { from } = editor.state.selection
+    return from > at.from && from < at.to ? editor.chain() : editor.chain().setTextSelection(item + 1)
+  }
+  const canSink = editor.can().chain().setTextSelection(item + 1).sinkListItem('taskItem').run()
+  const canLift = editor.can().chain().setTextSelection(item + 1).liftListItem('taskItem').run()
+  const toDo = !at.node.attrs.aiStatus && at.list.attrs.kind !== 'list'
+  const nested = at.node.childCount > 1
+  return (
+    <>
+      <span ref={anchor} style={{ position: 'fixed', left: rect.left, top: rect.top, width: rect.width, height: rect.height, pointerEvents: 'none' }} />
+      <Popover anchorRef={anchor} align="right" onClose={onClose} keepFocus>
+        <button onClick={() => onCopy(item)}>
+          <Copy size={16} /> Copy
+        </button>
+        <button onClick={() => run(addItemBelow(editor.state, item))}>
+          <Plus size={16} /> Add an item below
+        </button>
+        <button onClick={() => run(duplicateItem(editor.state, item))}>
+          <CopyPlus size={16} /> Duplicate
+        </button>
+        {canMove(state, item, -1) && (
+          <button onClick={() => run(moveItem(editor.state, item, -1))}>
+            <ArrowUp size={16} /> Move up
+          </button>
+        )}
+        {canMove(state, item, 1) && (
+          <button onClick={() => run(moveItem(editor.state, item, 1))}>
+            <ArrowDown size={16} /> Move down
+          </button>
+        )}
+        {canSink && (
+          <button onClick={() => inItem().focus().sinkListItem('taskItem').run()}>
+            <IndentIncrease size={16} /> Indent
+          </button>
+        )}
+        {canLift && (
+          <button onClick={() => inItem().focus().liftListItem('taskItem').run()}>
+            <IndentDecrease size={16} /> Outdent
+          </button>
+        )}
+        {toDo && yourAi && (
+          <button
+            onClick={() => {
+              handToAi(editor, item, true)
+              showActionToast('Your AI is on it – it reports back under the item', 'Undo', () => void editor.commands.undo())
+            }}
+          >
+            <Cpu size={16} /> Give it to your AI
+          </button>
+        )}
+        <button
+          className="danger"
+          onClick={() => {
+            run(deleteItem(editor.state, item))
+            showActionToast(nested ? 'Deleted the item and what was under it' : 'Deleted the item', 'Undo', () => void editor.commands.undo())
+          }}
+        >
+          <Trash2 size={16} /> Delete{nested ? ' with what’s under it' : ''}
+        </button>
+      </Popover>
     </>
   )
 }

@@ -26,6 +26,7 @@ import { startShareInbox } from './lib/shareInbox'
 import { Toaster } from './components/Toaster'
 import { HideKeyboardButton } from './components/HideKeyboardButton'
 import { Panel } from './components/Panel'
+import { refreshAiApps } from './lib/aiApps'
 import { ColumnResizer, savedColumnWidths } from './components/ColumnResizer'
 import { ImageViewerHost } from './components/ImageViewer'
 import { CommandPalette } from './components/CommandPalette'
@@ -327,6 +328,9 @@ export function App() {
   useTheme()
   usePencilInteractions()
   const ws = useWorkspace()
+  // whether the server has an AI of its own ("Give it to your AI"): asked here, not only by the
+  // folder list – on a phone that opens straight into a note, the folder list isn't there
+  useEffect(() => void refreshAiApps(), [])
   const narrow = useMedia('(max-width: 699px)')
   // the folders and notes columns as wide as they were dragged to (see ColumnResizer)
   const [columnWidths] = useState(savedColumnWidths)

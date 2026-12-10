@@ -27,6 +27,29 @@ export interface Automation {
   session: string
   /** get the latest from git before each run */
   pull: boolean
+  /** which Claude model ('' = Claude Code's default) */
+  model?: ClaudeModel
+}
+export type ClaudeModel = '' | 'opus' | 'sonnet' | 'haiku'
+export const MODELS: Record<ClaudeModel, string> = {
+  '': 'Claude Code’s default',
+  opus: 'Opus – the strongest, uses your limits fastest',
+  sonnet: 'Sonnet – strong, uses much less',
+  haiku: 'Haiku – quick small jobs, uses least',
+}
+export interface RunUsage {
+  model: string | null
+  turns: number | null
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  costUsd: number | null
+}
+export interface ClaudeLimits {
+  at: number
+  status: string | null
+  windows: { name: string; utilization: number | null; resetsAt: number | null; status: string | null }[]
 }
 export interface AutomationRun {
   id: string
@@ -36,10 +59,12 @@ export interface AutomationRun {
   why: string
   ok: boolean | null
   output: string
+  usage?: RunUsage
 }
 export interface AutomationList {
   automations: Automation[]
   runs: AutomationRun[]
+  limits?: ClaudeLimits | null
   projects: { id: string; name: string }[]
   engines?: { id: string; name: string; model: string }[]
   defaultPrompt: string
@@ -57,6 +82,73 @@ export const when = (a: Pick<Automation, 'onReady' | 'everyMinutes'>) =>
 export const ago = (t: number) => {
   const m = Math.round((Date.now() - t) / 60_000)
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleDateString()
+}
+
+const tokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+/** a run's size, short: fresh tokens in (what counts most), out, and turns */
+export const usageLine = (u: RunUsage) => `${tokens(u.input + u.cacheWrite)} in · ${tokens(u.output)} out${u.cacheRead ? ` · ${tokens(u.cacheRead)} cached` : ''}${u.turns ? ` · ${u.turns} turns` : ''}${u.model ? ` · ${u.model.replace(/^claude-/, '')}` : ''}`
+
+const WINDOW_NAMES: Record<string, string> = { five_hour: '5 hours', seven_day: 'Week', seven_day_opus: 'Week (Opus)', seven_day_sonnet: 'Week (Sonnet)' }
+const resets = (t: number) => {
+  const d = new Date(t * 1000)
+  const soon = d.getTime() - Date.now() < 86_400_000
+  return d.toLocaleString(undefined, soon ? { hour: 'numeric', minute: '2-digit' } : { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+}
+
+/** How much of the Claude plan is used (seen at each run, or looked at now), and what the automations used this week. */
+function Limits({ limits, runs, onChecked }: { limits: ClaudeLimits | null | undefined; runs: AutomationRun[]; onChecked: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const week = runs.filter((r) => r.usage && r.at > Date.now() - 7 * 86_400_000)
+  const sum = week.reduce((n, r) => n + r.usage!.input + r.usage!.cacheWrite + r.usage!.output, 0)
+  return (
+    <div className="ws-limits">
+      <div className="ws-limits-head">
+        <strong>Your Claude plan</strong>
+        <button
+          className="text"
+          disabled={busy}
+          title="Asks Claude Code (Haiku, one word): it tells the limits only along with an answer, so this uses a sliver of them"
+          onClick={() => {
+            setBusy(true)
+            setError(null)
+            wapi('POST', '/api/automations/limits')
+              .then(onChecked, (e: Error) => setError(e.message))
+              .finally(() => setBusy(false))
+          }}
+        >
+          {busy ? 'Looking…' : 'Look now'}
+        </button>
+      </div>
+      {limits?.windows.length ? (
+        limits.windows.map((w) => {
+          const pct = w.utilization === null ? null : Math.round(w.utilization * 100)
+          return (
+            <div key={w.name} className={`ws-limit${pct !== null && pct >= 80 ? ' high' : ''}`} title={w.status ?? ''}>
+              <span>{WINDOW_NAMES[w.name] ?? w.name.replace(/_/g, ' ')}</span>
+              <span className="ws-limit-bar">
+                <span style={{ width: `${Math.min(100, pct ?? 0)}%` }} />
+              </span>
+              <span>
+                {pct === null ? '?' : `${pct}%`}
+                {w.resetsAt ? <small> · resets {resets(w.resetsAt)}</small> : null}
+              </span>
+            </div>
+          )
+        })
+      ) : (
+        <p className="ws-tree-note">Not seen yet: Claude Code tells it at each run, or look now.</p>
+      )}
+      {limits && <small>As of {ago(limits.at)}.</small>}
+      {week.length > 0 && (
+        <small>
+          {' '}
+          Automations this week: {week.length} run{week.length > 1 ? 's' : ''}, {tokens(sum)} tokens.
+        </small>
+      )}
+      {error && <p className="ws-tree-note">❌ {error}</p>}
+    </div>
+  )
 }
 
 export function AutomationsPanel({ project, onWatch }: { project: string; onWatch: (session: string) => void }) {
@@ -89,6 +181,7 @@ export function AutomationsPanel({ project, onWatch }: { project: string; onWatc
       <div className="ws-side-body">
         <p className="ws-tree-note">Claude, run on the server by itself in this project. It runs only when there’s something to do, in a terminal of its own you can watch, and your devices are told when it finishes.</p>
         {error && <p className="ws-tree-note">❌ {error}</p>}
+        {data && <Limits limits={data.limits} runs={data.runs} onChecked={() => void load()} />}
         {mine.map((a) => {
           const runs = data!.runs.filter((r) => r.automationId === a.id).slice(0, 5)
           return (
@@ -102,7 +195,7 @@ export function AutomationsPanel({ project, onWatch }: { project: string; onWatc
               </div>
               <p>
                 {when(a)} · {PERMISSIONS[a.permission].label}
-                {a.engine && a.engine !== 'claude' ? ` · on ${data!.engines?.find((e) => e.id === a.engine)?.name ?? 'an AI that’s gone'}` : ''}
+                {a.engine && a.engine !== 'claude' ? ` · on ${data!.engines?.find((e) => e.id === a.engine)?.name ?? 'an AI that’s gone'}` : a.model ? ` · ${a.model[0].toUpperCase()}${a.model.slice(1)}` : ''}
                 {a.running ? ' · running now…' : a.lastRun ? ` · last ran ${ago(a.lastRun)}` : ''}
               </p>
               <div className="ws-auto-actions">
@@ -128,6 +221,7 @@ export function AutomationsPanel({ project, onWatch }: { project: string; onWatc
                       <button className="text" onClick={() => setOpenRun(openRun === r.id ? null : r.id)}>
                         {r.ok === null ? '⏳' : r.ok ? '✓' : '✗'} {ago(r.at)} – {r.why}
                       </button>
+                      {r.usage && <small className="ws-run-usage">{usageLine(r.usage)}</small>}
                       {openRun === r.id && <pre>{r.output || (r.ok === null ? 'Running…' : '(no output)')}</pre>}
                     </li>
                   ))}
@@ -212,6 +306,15 @@ function Editor({
             </option>
           ))}
         </select>
+        {(a.engine ?? 'claude') === 'claude' && (
+          <select value={a.model ?? ''} onChange={(e) => set({ model: e.target.value as ClaudeModel })} aria-label="Which Claude model">
+            {(Object.keys(MODELS) as ClaudeModel[]).map((m) => (
+              <option key={m} value={m}>
+                {MODELS[m]}
+              </option>
+            ))}
+          </select>
+        )}
         {!engines.length && <small>Your own AI can run Claude Code too: add an Ollama agent (Ollama 0.14 or newer) in Settings › AI agents.</small>}
       </label>
       <label className="ws-check">

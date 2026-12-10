@@ -3,7 +3,8 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Automations, claudeCommand, runScript, sessionLabel } from '../src/automations'
+import { Automations, claudeCommand, limitsFrom, runScript, sessionLabel, takeUsage } from '../src/automations'
+import { recentMemory } from '../src/projects'
 
 function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = [], gate?: Promise<void>) {
   const settings = new Map<string, unknown>()
@@ -125,7 +126,8 @@ describe('automations', () => {
 echo '{"type":"system","subtype":"init","model":"opus","claude_code_version":"9.0"}'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Looking at the to-dos."},{"type":"tool_use","name":"mcp__reconnotes__list_tasks","input":{}}]}}'
 echo '{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"no such note"}]}}'
-echo '{"type":"result","subtype":"success","is_error":false,"result":"Done: 1 to-do."}'
+echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":1796958600,"status":"allowed"}}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Done: 1 to-do.","num_turns":3,"total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":2000,"cache_read_input_tokens":50000,"cache_creation_input_tokens":12000},"modelUsage":{"claude-sonnet-5-5":{}}}'
 exit 4
 `,
       { mode: 0o755 },
@@ -137,8 +139,34 @@ exit 4
     expect(r.stdout).toContain('Claude Code 9.0 · opus')
     expect(r.stdout).toContain('→ reconnotes: list_tasks')
     expect(r.stdout).toContain('✗ no such note')
-    expect(r.stdout.trim().split('\n').pop()).toBe('✓ Done: 1 to-do.')
+    expect(r.stdout).toContain('Used: 12k tokens in (+50k from the cache), 2000 out, 3 turns')
+    const used = takeUsage(r.stdout)
+    expect(used.output.split('\n').pop()).toBe('✓ Done: 1 to-do.')
+    expect(used.usage).toEqual({ model: 'claude-sonnet-5-5', turns: 3, input: 10, output: 2000, cacheRead: 50000, cacheWrite: 12000, costUsd: 0.5 })
+    expect(limitsFrom(used.limits, 1)).toEqual({ at: 1, status: 'allowed', windows: [{ name: 'five_hour', utilization: 0.25, resetsAt: 1796958600, status: 'allowed' }] })
     fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('runs on the Claude model chosen', () => {
+    expect(claudeCommand('x', 'notes', null, 'sonnet')).toBe(`claude --model 'sonnet' -p 'x' --allowedTools 'mcp__reconnotes'`)
+    const { a } = make()
+    expect(() => a.create({ projectId: 'p1', model: 'gpt' as never })).toThrow(/Opus, Sonnet or Haiku/)
+    expect(a.create({ projectId: 'p1', model: 'haiku' }).model).toBe('haiku')
+  })
+
+  it('leaves output without a usage line as it was', () => {
+    expect(takeUsage('just text\n✓ done')).toEqual({ output: 'just text\n✓ done' })
+  })
+
+  it('starts sessions with only the newest memory entries, cut between entries', () => {
+    const md = '# p – memory\n\nIntro.\n\n## 2026-12-10\n\n' + Array.from({ length: 50 }, (_, i) => `- Entry ${i} ${'x'.repeat(80)}\n  more of ${i}`).join('\n')
+    const out = recentMemory(md, 1000)
+    expect(out.startsWith('# p – memory\n\nIntro.')).toBe(true)
+    expect(out).toContain('older entries left out')
+    expect(out).toContain('- Entry 49')
+    expect(out).not.toContain('- Entry 1 ')
+    expect(out.split('left out: read_note has them all)\n\n')[1].startsWith('- Entry')).toBe(true)
+    expect(recentMemory('short', 1000)).toBe('short')
   })
 
   it('names the terminal tab each automation runs in', () => {

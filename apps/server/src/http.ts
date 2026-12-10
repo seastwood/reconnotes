@@ -355,6 +355,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     json(res, 200, {
       automations: automations.list(),
       runs: automations.runs(),
+      limits: automations.limits(),
       projects: projects.list().map((p) => ({ id: p.id, name: p.name })),
       engines: engines().map(({ id, name, model }) => ({ id, name, model })),
       defaultPrompt: DEFAULT_PROMPT,
@@ -377,6 +378,11 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   route('POST', '/api/automations/check', async (_req, res) => {
     const started = await automations.tick()
     json(res, 200, { started, running: automations.busyOnReady() })
+  })
+  // how much of the Claude plan is used, now (a tiny Haiku call: Claude Code says only along with an answer)
+  route('POST', '/api/automations/limits', async (req, res) => {
+    unlocked(req)
+    json(res, 200, { limits: await automations.checkLimits() })
   })
   route('POST', `/api/automations/${ID}/run`, async (req, res, [id]) => {
     unlocked(req)

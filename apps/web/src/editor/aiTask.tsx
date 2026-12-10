@@ -8,7 +8,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { Archive, Bot, Cpu, CornerDownRight, Eye, Play, RotateCcw, Send, X } from 'lucide-react'
 import { AI_ATTRS, FINISHED_FOLDER, PUT_AWAY_MARK, YOUR_AI, newId, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
-import { useYourAi } from '../lib/aiApps'
+import { refreshAiApps, useYourAi } from '../lib/aiApps'
 import { api } from '../lib/api'
 import { showActionToast, showToast } from '../lib/toast'
 import { watchAiWork } from '../lib/terminal'
@@ -398,6 +398,8 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
     const on = (e: Event) => {
       const t = e.target as HTMLElement
       setOpen({ aiId: (e as CustomEvent).detail.aiId, rect: t.getBoundingClientRect() })
+      // your AI may have been set up (or the app opened offline) since it last asked
+      void refreshAiApps()
     }
     dom.addEventListener('ai-pill', on)
     return () => dom.removeEventListener('ai-pill', on)
@@ -479,10 +481,15 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
             <RotateCcw size={16} /> Take it back, ready for another agent
           </button>
         )}
-        {editable && yourAi && (status === 'ready' || l.cls === 'ready' || status === 'question' || status === 'dropped') && (
+        {editable && (yourAi || a.aiFor === YOUR_AI) && (status === 'ready' || l.cls === 'ready' || status === 'question' || status === 'dropped') && (
           <button onClick={() => act({ ...readyAgain(a), aiFor: a.aiFor === YOUR_AI ? null : YOUR_AI })}>
             {a.aiFor === YOUR_AI ? <Bot size={16} /> : <Cpu size={16} />} {a.aiFor === YOUR_AI ? 'Give it to AI apps instead' : 'Give it to your AI'}
           </button>
+        )}
+        {editable && !yourAi && a.aiFor !== YOUR_AI && isSyncConfigured() && l.cls === 'ready' && (
+          <div className="menu-label">
+            <Cpu size={14} /> To give it to your own AI, set one up for Ask or Compile in Settings › AI agents
+          </div>
         )}
         {editable && (status === 'done' || status === 'dropped') && (
           <button onClick={() => (close(), void putAwayFinished(noteId, [open.aiId]))} title={`Moves it, with everything under it, to “${FINISHED_FOLDER}”; a link stays here`}>

@@ -377,7 +377,8 @@ export class Projects {
     if (memory && v.canRead(memory)) {
       const doc = this.ctx.sync.getDoc(noteDocName(memory.id))
       let md = doc ? noteToMarkdown(doc).trim() : ''
-      if (md.length > 12_000) md = '…(earlier entries left out)\n' + md.slice(-12_000)
+      // every session (and every automation run) starts with this: only the newest entries, the rest is a read_note away
+      md = recentMemory(md, MEMORY_CHARS)
       parts.push(
         `## The project's memory (note “${memory.title}”, id ${memory.id})\n\n${md}\n\nWhen you finish a piece of work, or learn something worth keeping about this project, add a short dated entry to this note with append_to_note: what was done, decisions and why, and what to watch out for. Keep it brief; don't repeat what's there.`,
       )
@@ -592,4 +593,28 @@ export class Projects {
     if (!name.startsWith(this.prefix(p))) throw new ProjectError(400, 'Not one of this project’s sessions.')
     await this.ctx.ssh.exec(`tmux kill-session -t ${sh(name)} 2>/dev/null; true`)
   }
+}
+
+/** How much of the memory note each session starts with (~1,500 tokens). */
+const MEMORY_CHARS = 6_000
+
+/** The memory note's newest entries that fit in max characters, cut between entries (lines starting "- " or "## "), with its heading kept. */
+export function recentMemory(md: string, max: number): string {
+  if (md.length <= max) return md
+  const lines = md.split('\n')
+  const firstEntry = lines.findIndex((l) => /^(- |## )/.test(l))
+  const head = (firstEntry > 0 ? lines.slice(0, firstEntry) : []).join('\n').trim()
+  const kept: string[] = []
+  let size = 0
+  for (let i = lines.length - 1; i >= Math.max(firstEntry, 0); i--) {
+    size += lines[i].length + 1
+    if (size > max && kept.length) {
+      // start at an entry, not in the middle of one
+      while (kept.length && !/^(- |## )/.test(kept[0])) kept.shift()
+      break
+    }
+    kept.unshift(lines[i])
+  }
+  if (!kept.length) kept.push(md.slice(-max))
+  return `${head ? head + '\n\n' : ''}…(older entries left out: read_note has them all)\n\n${kept.join('\n').trim()}`
 }
