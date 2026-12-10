@@ -5,12 +5,12 @@ import type { Editor } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
-import { Archive, Bot, Cpu, Eye, Play, RotateCcw, Send, X } from 'lucide-react'
+import { Archive, Bot, Cpu, CornerDownRight, Eye, Play, RotateCcw, Send, X } from 'lucide-react'
 import { AI_ATTRS, FINISHED_FOLDER, PUT_AWAY_MARK, YOUR_AI, newId, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
 import { useYourAi } from '../lib/aiApps'
 import { api } from '../lib/api'
-import { showToast } from '../lib/toast'
+import { showActionToast, showToast } from '../lib/toast'
 import { watchAiWork } from '../lib/terminal'
 import { isSyncConfigured } from '../lib/settings'
 import { putAwayFinished } from '../lib/putAway'
@@ -119,7 +119,7 @@ function pillPlugin() {
  * The lines under an AI's to-do (its ✅ result, ❓ question, 🚫 reason, your 💬 answers) can run long: each shows two
  * lines, and opens in full when you tap it or put the cursor in it (a read-only note: a tap opens and closes it).
  */
-const REPLY = /^(✅|❓|💬|🚫)/
+const REPLY = /^(✅|❓|💬|🚫|↩)/
 const repliesKey = new PluginKey<{ opened: Set<string>; decos: DecorationSet }>('aiReplies')
 
 function replies(doc: PMNode, sel: { from: number; to: number }, opened: Set<string>): DecorationSet {
@@ -261,13 +261,17 @@ const readyAgain = (attrs: Record<string, unknown>) => ({
 })
 
 /** The AI's question on this item (the last ❓ line under it). */
-function questionOf(editor: Editor, aiId: string): string {
+const questionOf = (editor: Editor, aiId: string) => lastLine(editor, aiId, /^❓\s*/)
+/** The AI's last reply on this item (✅ done, 🚫 dropped). */
+const replyOf = (editor: Editor, aiId: string) => lastLine(editor, aiId, /^(✅|🚫)\s*/)
+
+function lastLine(editor: Editor, aiId: string, re: RegExp): string {
   let q = ''
   editor.state.doc.descendants((n) => {
     if (n.type.name === 'taskItem' && n.attrs.aiId === aiId) {
       n.forEach((c) => {
         const t = c.textContent.trim()
-        if (t.startsWith('❓')) q = t.replace(/^❓\s*/, '')
+        if (re.test(t)) q = t.replace(re, '')
       })
       return false
     }
@@ -291,6 +295,48 @@ function answerItem(editor: Editor, aiId: string, answer: string) {
   const tr = state.tr.insert(found + node.nodeSize - 1, para)
   tr.setNodeMarkup(found, undefined, { ...node.attrs, ...readyAgain(node.attrs) })
   editor.view.dispatch(tr)
+}
+
+const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t)
+
+/** Text with line breaks as a paragraph's content (hardBreaks between the lines). */
+function lines(schema: Editor['state']['schema'], text: string) {
+  const out: PMNode[] = []
+  text.split(/\r?\n/).forEach((l, i) => {
+    if (i) out.push(schema.nodes.hardBreak.create())
+    if (l) out.push(schema.text(l))
+  })
+  return out
+}
+
+/**
+ * Reply to what the AI did: a new to-do right after its item, Ready for AI (for the same AI), with a "↩ Follow-up
+ * to" line under it that quotes the item and the AI's last reply – so whoever claims it knows what it follows.
+ */
+function followUp(editor: Editor, aiId: string, reply: string) {
+  const { state } = editor
+  let found = -1
+  state.doc.descendants((n, pos) => {
+    if (found >= 0) return false
+    if (n.type.name === 'taskItem' && n.attrs.aiId === aiId) found = pos
+    return true
+  })
+  if (found < 0) return
+  const node = state.doc.nodeAt(found)!
+  const { schema } = state
+  let last = ''
+  node.forEach((c, _o, i) => {
+    const t = c.textContent.trim()
+    if (i > 0 && /^(✅|🚫|❓)/.test(t)) last = t
+  })
+  const context = `↩ Follow-up to “${clip(node.firstChild?.textContent.trim() ?? '', 160)}”${last ? ` – ${by(node.attrs)} replied: ${clip(last, 400)}` : ''}`
+  const item = schema.nodes.taskItem.create({ ...readyAgain({}), aiFor: node.attrs.aiFor ?? null }, [
+    schema.nodes.paragraph.create(null, lines(schema, reply)),
+    schema.nodes.paragraph.create(null, schema.text(context)),
+  ])
+  const at = found + node.nodeSize
+  const tr = state.tr.insert(at, item)
+  editor.view.dispatch(tr.scrollIntoView())
 }
 
 /** Is this item a to-do (not in a checklist you tick through), and not handed to AI yet? */
@@ -344,7 +390,7 @@ export async function startNow() {
 export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string }) {
   const [open, setOpen] = useState<{ aiId: string; rect: DOMRect } | null>(null)
   // answering a question: a dialog of its own (a menu closes when the keyboard scrolls the page)
-  const [answering, setAnswering] = useState<{ aiId: string; question: string; by: string } | null>(null)
+  const [answering, setAnswering] = useState<{ aiId: string; question: string; by: string; reply?: boolean } | null>(null)
   const yourAi = useYourAi()
   const anchor = useRef<HTMLSpanElement>(null)
   useEffect(() => {
@@ -356,7 +402,19 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
     dom.addEventListener('ai-pill', on)
     return () => dom.removeEventListener('ai-pill', on)
   }, [editor])
-  const dialog = answering && <AnswerDialog {...answering} onClose={() => setAnswering(null)} onSend={(text) => (answerItem(editor, answering.aiId, text), setAnswering(null))} />
+  const dialog = answering && (
+    <AnswerDialog
+      {...answering}
+      onClose={() => setAnswering(null)}
+      onSend={(text) => {
+        if (answering.reply) {
+          followUp(editor, answering.aiId, text)
+          showActionToast('Follow-up added under it, Ready for AI', 'Start now', () => void startNow())
+        } else answerItem(editor, answering.aiId, text)
+        setAnswering(null)
+      }}
+    />
+  )
   if (!open) return dialog || null
   let attrs: Record<string, unknown> | null = null
   editor.state.doc.descendants((n) => {
@@ -399,6 +457,11 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
         {status === 'working' && l.cls === 'working' && a.aiFor !== YOUR_AI && isSyncConfigured() && (
           <button onClick={() => (close(), watchAiWork({ key: (a.aiKey as string | null) ?? null, by: by(a) }))}>
             <Eye size={16} /> Watch it work
+          </button>
+        )}
+        {editable && (status === 'done' || status === 'dropped') && (
+          <button onClick={() => (setAnswering({ aiId: open.aiId, question: replyOf(editor, open.aiId), by: by(a), reply: true }), close())}>
+            <CornerDownRight size={16} /> Reply with a follow-up…
           </button>
         )}
         {l.cls === 'ready' && a.aiFor !== YOUR_AI && (
@@ -448,14 +511,14 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
 }
 
 /** The AI's question, and a box for your answer – over the whole app, so the keyboard can't close it. */
-function AnswerDialog({ question, by, onClose, onSend }: { question: string; by: string; onClose: () => void; onSend: (text: string) => void }) {
+function AnswerDialog({ question, by, reply, onClose, onSend }: { question: string; by: string; reply?: boolean; onClose: () => void; onSend: (text: string) => void }) {
   const [text, setText] = useState('')
   return createPortal(
     <div className="dialog-backdrop" onClick={onClose}>
       <form
         className="dialog ai-answer"
         role="dialog"
-        aria-label={`${by}’s question`}
+        aria-label={reply ? `Reply to ${by}` : `${by}’s question`}
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
         onSubmit={(e) => {
@@ -463,9 +526,9 @@ function AnswerDialog({ question, by, onClose, onSend }: { question: string; by:
           if (text.trim()) onSend(text.trim())
         }}
       >
-        <h2>{by} asks</h2>
+        <h2>{reply ? `Reply to ${by}` : `${by} asks`}</h2>
         {question && <p className="ai-answer-q">{question}</p>}
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} wrap="soft" placeholder="Your answer…" aria-label="Your answer" autoFocus />
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} wrap="soft" placeholder={reply ? 'What should happen next…' : 'Your answer…'} aria-label={reply ? 'Your follow-up' : 'Your answer'} autoFocus />
         <div className="row">
           <button type="submit" className="primary" disabled={!text.trim()}>
             <Send size={15} /> Send
@@ -474,7 +537,11 @@ function AnswerDialog({ question, by, onClose, onSend }: { question: string; by:
             Cancel
           </button>
         </div>
-        <p className="hint">Your answer goes under the question, and the to-do is ready for AI again: {by} picks it up with your answer.</p>
+        <p className="hint">
+          {reply
+            ? `Your follow-up becomes a new to-do right under this one, Ready for AI, with a line saying what it follows up – so ${by} picks it up knowing what it replied.`
+            : `Your answer goes under the question, and the to-do is ready for AI again: ${by} picks it up with your answer.`}
+        </p>
       </form>
     </div>,
     document.body,
