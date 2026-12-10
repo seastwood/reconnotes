@@ -10,6 +10,9 @@ interface AgentKey {
   all: boolean
   folders: string[]
   tasks: boolean
+  askAi: boolean
+  aiWork: boolean
+  aiTasks: boolean
   createdAt: number
   lastSeen: number | null
   lastTool: string | null
@@ -21,10 +24,18 @@ interface Folder {
   parentId: string | null
   locked: boolean
 }
+interface YourAiInfo {
+  available: boolean
+  settings: { ownOnly: boolean; perHour: number } | null
+  agents: { id: string; name: string; own: boolean }[]
+}
 interface Payload {
   keys: AgentKey[]
   folders: Folder[]
+  yourAi?: YourAiInfo
 }
+type Perms = { tasks: boolean; askAi: boolean; aiWork: boolean; aiTasks: boolean }
+const permsOf = (k: Perms): Perms => ({ tasks: k.tasks, askAi: k.askAi, aiWork: k.aiWork, aiTasks: k.aiTasks })
 
 const TOOL_WORDS: Record<string, string> = {
   connect: 'connected',
@@ -81,7 +92,7 @@ export function AiAppsSection() {
   const [data, setData] = useState<Payload | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   /** the form: a new key (id null) or the folders of one */
-  const [editing, setEditing] = useState<{ id: string | null; name: string; all: boolean; folders: Set<string>; tasks: boolean } | null>(null)
+  const [editing, setEditing] = useState<({ id: string | null; name: string; all: boolean; folders: Set<string> } & Perms) | null>(null)
   const [added, setAdded] = useState<{ name: string; token: string } | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
 
@@ -118,13 +129,17 @@ export function AiAppsSection() {
 
   const tree = useMemo(() => flatTree(data?.folders ?? []), [data])
   const names = useMemo(() => new Map((data?.folders ?? []).map((f) => [f.id, f.name])), [data])
+  const info = data?.yourAi
   const access = (k: AgentKey) =>
     (k.all ? 'All notes' : k.folders.map((id) => names.get(id)).filter(Boolean).join(', ') || 'No folders (they were deleted)') +
-    (k.tasks ? ' · works on tasks' : ' · read only')
+    (k.tasks ? ' · works on tasks' : ' · read only') +
+    (info?.available && (k.askAi || k.aiWork || (k.aiTasks && k.tasks))
+      ? ` · uses your AI (${[k.askAi && 'asks', k.aiWork && 'jobs', k.aiTasks && k.tasks && 'to-dos'].filter(Boolean).join(', ')})`
+      : '')
 
   const save = () => {
     if (!editing) return
-    const body = { name: editing.name, all: editing.all, folders: [...editing.folders], tasks: editing.tasks }
+    const body = { name: editing.name, all: editing.all, folders: [...editing.folders], ...permsOf(editing) }
     if (!body.all && !body.folders.length) return setMessage('Choose at least one folder, or All notes.')
     void act(async () => {
       if (editing.id) await api('PUT', `/api/agent-keys/${editing.id}`, body)
@@ -184,7 +199,7 @@ export function AiAppsSection() {
                 className="icon"
                 title="Name and folders"
                 aria-label={`Change ${k.name}`}
-                onClick={() => (setAdded(null), setEditing({ id: k.id, name: k.name, all: k.all, folders: new Set(k.folders), tasks: k.tasks }))}
+                onClick={() => (setAdded(null), setEditing({ id: k.id, name: k.name, all: k.all, folders: new Set(k.folders), ...permsOf(k) }))}
               >
                 <Pencil size={15} />
               </button>
@@ -212,7 +227,7 @@ export function AiAppsSection() {
       )}
       {!editing && (
         <div className="row">
-          <button onClick={() => (setAdded(null), setEditing({ id: null, name: '', all: false, folders: new Set(), tasks: true }))}>
+          <button onClick={() => (setAdded(null), setEditing({ id: null, name: '', all: false, folders: new Set(), tasks: true, askAi: true, aiWork: true, aiTasks: true }))}>
             <Plus size={15} /> Connect an AI app
           </button>
         </div>
@@ -255,6 +270,23 @@ export function AiAppsSection() {
             <input type="checkbox" checked={editing.tasks} onChange={(e) => setEditing({ ...editing, tasks: e.target.checked })} />
             It may work on to-dos marked Ready for AI: take them, then tick them off with its result, drop them, or ask you something
           </label>
+          {info?.available && (
+            <div className="ai-app-yourai">
+              <div className="ai-app-sub">With your AI (it costs the app none of its tokens):</div>
+              <label className="check">
+                <input type="checkbox" checked={editing.askAi} onChange={(e) => setEditing({ ...editing, askAi: e.target.checked })} />
+                Ask your AI about the notes it can see – a short answer instead of reading them all
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={editing.aiWork} onChange={(e) => setEditing({ ...editing, aiWork: e.target.checked })} />
+                Give your AI text jobs: summarise, pull out names and dates, translate, a first draft
+              </label>
+              <label className={`check${editing.tasks ? '' : ' muted'}`}>
+                <input type="checkbox" disabled={!editing.tasks} checked={editing.aiTasks && editing.tasks} onChange={(e) => setEditing({ ...editing, aiTasks: e.target.checked })} />
+                Pass simple to-dos on to your AI to do by itself
+              </label>
+            </div>
+          )}
           <div className="row">
             <button className="primary" onClick={save}>
               {editing.id ? 'Save' : 'Make a key'}
@@ -318,6 +350,44 @@ export function AiAppsSection() {
               Done
             </button>
           </div>
+        </div>
+      )}
+      {info?.available && info.settings && (
+        <div className="ai-app-limits">
+          <h4>What AI apps may do with your AI</h4>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={info.settings.ownOnly}
+              onChange={(e) => void act(() => api('PUT', '/api/ai-apps/settings', { ownOnly: e.target.checked }))}
+            />
+            Only AI on your own network – never a cloud or paid service (your own AI work isn’t affected)
+          </label>
+          <ul className="ai-app-agents">
+            {info.agents.map((a) => (
+              <li key={a.id} className={info.settings!.ownOnly && !a.own ? 'muted' : ''}>
+                {a.name}: {a.own ? 'on your network' : info.settings!.ownOnly ? 'cloud – not used for apps' : 'cloud – may be used for apps'}
+              </li>
+            ))}
+          </ul>
+          {info.settings.ownOnly && !info.agents.some((a) => a.own) && (
+            <p className="hint">None of your agents for Ask your notes or Compile notes is on your network, so apps can’t use your AI.</p>
+          )}
+          <label className="field ai-app-rate">
+            Requests an hour, for each app
+            <input
+              type="number"
+              min={0}
+              max={1000}
+              defaultValue={info.settings.perHour}
+              key={info.settings.perHour}
+              onBlur={(e) => {
+                const n = Number(e.target.value)
+                if (Number.isFinite(n) && n !== info.settings!.perHour) void act(() => api('PUT', '/api/ai-apps/settings', { perHour: n }))
+              }}
+            />
+          </label>
+          <p className="hint">Asks, text jobs and to-dos passed on all count. An app may have 3 waiting at once. They show in Jobs and take their turn there, one at a time with your other AI work.</p>
         </div>
       )}
       {message && <p className="status">{message}</p>}

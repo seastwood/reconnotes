@@ -7722,6 +7722,33 @@ button.ask-chat-title:disabled {
 .ai-app-tasks {
   margin: 0 0 10px;
 }
+.ai-app-yourai {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+.ai-app-sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+.ai-app-limits {
+  margin-top: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-app-limits h4 {
+  margin: 0;
+}
+.ai-app-agents {
+  margin: 0;
+  padding-left: 26px;
+  font-size: 13px;
+}
+.ai-app-rate input {
+  width: 90px;
+}
 
 /* a folder's menu: the AI apps that can read it */
 .menu-ai-app {

@@ -369,14 +369,17 @@ const HAND_TO_HOME_AI = {
   inputSchema: { type: 'object', properties: { task: TASK_REF }, required: ['task'], additionalProperties: false },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }
-const homeAi = (ctx: Ctx) => Boolean(ctx.yourAi?.available)
-const toolsFor = (ctx: Ctx, key: AgentKeyRow) => [
-  ...TOOLS,
-  LIST_TASKS,
-  ...(key.tasks ? TASK_TOOLS : []),
-  ...(homeAi(ctx) ? HOME_AI_TOOLS : []),
-  ...(homeAi(ctx) && key.tasks ? [HAND_TO_HOME_AI] : []),
-]
+/** The tools for the user's AI this app may use (each needs the user's leave, and an AI it may run on). */
+async function homeAiTools(ctx: Ctx, key: AgentKeyRow) {
+  if (!ctx.yourAi || !(key.askAi || key.aiWork || (key.aiTasks && key.tasks)) || !(await ctx.yourAi.availableForApps())) return []
+  return [
+    ...(key.askAi ? [HOME_AI_TOOLS[0]] : []),
+    ...(key.aiWork ? [HOME_AI_TOOLS[1]] : []),
+    ...(key.askAi || key.aiWork ? [HOME_AI_TOOLS[2]] : []),
+    ...(key.aiTasks && key.tasks ? [HAND_TO_HOME_AI] : []),
+  ]
+}
+const toolsFor = async (ctx: Ctx, key: AgentKeyRow) => [...TOOLS, LIST_TASKS, ...(key.tasks ? TASK_TOOLS : []), ...(await homeAiTools(ctx, key))]
 
 const ago = (t: number | null, now = Date.now()) => {
   if (!t) return ''
@@ -537,6 +540,8 @@ async function callHomeAi(ctx: Ctx, yourAi: YourAi, v: View, key: AgentKeyRow, n
       const question = String(args.question ?? '').trim()
       if (!question) throw new ToolError('Ask a question.')
       const anything = args.about === 'anything'
+      if (anything && !key.aiWork) throw new ToolError('The user lets this app ask their AI about their notes only (not general questions).')
+      if (!anything && !key.askAi) throw new ToolError('The user lets this app give their AI text jobs, but not ask it about their notes.')
       const fid = findFolder(v, args.folder)
       const folders = fid ? [fid] : key.all ? null : [...v.folders.keys()]
       if (!anything && folders && !folders.length) throw new ToolError('No folders are shared with this app.')
@@ -558,14 +563,15 @@ async function callHomeAi(ctx: Ctx, yourAi: YourAi, v: View, key: AgentKeyRow, n
       return reply(await yourAi.waitFor(String(args.job ?? '').trim(), key.id, 60_000))
     case 'hand_to_home_ai': {
       const { note, aiId } = taskRef(v, args.task)
+      yourAi.checkApp(key.id)
       const t = await changeTask(ctx, note.id, aiId, (t) => {
         const mine = t.status === 'working' && t.key === key.id
         const open = (t.status === 'ready' || t.stale) && (!t.for || t.for === key.id || t.for === YOUR_AI)
         if (!mine && !open) throw new ToolError(`This task is ${taskState(t)} – only a task that is Ready for AI, or yours, can be passed on.`)
-        setAiAttrs(t.el, { for: YOUR_AI, status: 'ready', by: null, key: null, lease: null, at: Date.now(), note: `Passed on by ${key.name}` })
+        setAiAttrs(t.el, { for: YOUR_AI, status: 'ready', by: null, key: key.id, lease: null, at: Date.now(), note: `Passed on by ${key.name}` })
         return { id: t.id, text: t.text }
       })
-      yourAi.queue(note.id, t)
+      yourAi.queue(note.id, t, key.id)
       return [{ type: 'text', text: `Passed to the user’s own AI. It works on it in the background and reports in the note; list_tasks with status "all" shows how it went.` }]
     }
   }
@@ -709,15 +715,19 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
 // ---------------------------------------------------------------------------
 // The protocol
 
-const INSTRUCTIONS = (ctx: Ctx, key: AgentKeyRow) =>
-  'Reconnotes is the user’s notes app. Use these tools to find and read their notes: list_folders to see what is shared, list_notes and search_notes to find notes, read_note for a whole note with its pictures. ' +
-  'The user hands to-do items to AI by marking them “Ready for AI”; list_tasks shows them. ' +
-  (key.tasks
-    ? 'To work on one: claim_task, do the work, then complete_task (or drop_task, or ask_user when you need the user). Claim only what you will work on now; report progress with update_task on long tasks. Notes themselves are read only.'
-    : 'This app may only read: it can’t claim or finish tasks.') +
-  (homeAi(ctx)
-    ? ' The user also runs their own AI on the server (ask_home_ai, home_ai_work' + (key.tasks ? ', hand_to_home_ai' : '') + '): it costs none of your tokens, so give it lookups across many notes, routine text jobs and simple tasks, and check what matters.'
-    : '')
+async function instructions(ctx: Ctx, key: AgentKeyRow): Promise<string> {
+  const home = (await homeAiTools(ctx, key)).map((t) => t.name).filter((n) => n !== 'home_ai_result')
+  return (
+    'Reconnotes is the user’s notes app. Use these tools to find and read their notes: list_folders to see what is shared, list_notes and search_notes to find notes, read_note for a whole note with its pictures. ' +
+    'The user hands to-do items to AI by marking them “Ready for AI”; list_tasks shows them. ' +
+    (key.tasks
+      ? 'To work on one: claim_task, do the work, then complete_task (or drop_task, or ask_user when you need the user). Claim only what you will work on now; report progress with update_task on long tasks. Notes themselves are read only.'
+      : 'This app may only read: it can’t claim or finish tasks.') +
+    (home.length
+      ? ` The user also runs their own AI on the server (${home.join(', ')}): it costs none of your tokens, so give it lookups across many notes, routine text jobs and simple tasks, and check what matters. It is limited to ${ctx.yourAi!.appsSettings().perHour} requests an hour.`
+      : '')
+  )
+}
 
 async function answer(ctx: Ctx, key: AgentKeyRow, msg: RpcRequest): Promise<Json | null> {
   const ok = (result: Json) => ({ jsonrpc: '2.0', id: msg.id ?? null, result })
@@ -732,17 +742,17 @@ async function answer(ctx: Ctx, key: AgentKeyRow, msg: RpcRequest): Promise<Json
         protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'reconnotes', title: 'Reconnotes', version: ctx.version },
-        instructions: INSTRUCTIONS(ctx, key),
+        instructions: await instructions(ctx, key),
       })
     }
     case 'ping':
       return notification ? null : ok({})
     case 'tools/list':
-      return ok({ tools: toolsFor(ctx, key) })
+      return ok({ tools: await toolsFor(ctx, key) })
     case 'tools/call': {
       const name = String(msg.params?.name ?? '')
       const args = (msg.params?.arguments ?? {}) as Json
-      if (!toolsFor(ctx, key).some((t) => t.name === name)) return fail(-32602, `Unknown tool: ${name}`)
+      if (!(await toolsFor(ctx, key)).some((t) => t.name === name)) return fail(-32602, `Unknown tool: ${name}`)
       ctx.keys.used(key.id, name)
       try {
         return ok({ content: await callTool(ctx, key, name, args) })

@@ -7,7 +7,8 @@ import type { Ai } from './ai'
 import { RETRY_AFTER, UNREACHABLE, type Job, type Jobs } from './jobs'
 import { STOP, askGeneral, askNotes, excerpt } from './ask'
 import { noteFilter } from './access'
-import { stripThinking } from './agents'
+import { DEFAULT_URLS, NoAgentError, stripThinking, withAgentLimit, type AgentConfig } from './agents'
+import { isPrivateHost } from './netGuard'
 import { TaskError, changeTask, writeOutcome } from './aiTaskWrite'
 import { todayLabel } from './timeRange'
 import { log } from './log'
@@ -37,6 +38,20 @@ const LEASE_MS = 60 * 60_000
 const NOTE_CHARS = 12_000
 const RELATED_NOTES = 3
 const RELATED_CHARS = 1_500
+
+/** What AI apps may do with your AI, for every app (Settings › AI agents › AI apps). */
+export interface AppsSettings {
+  /** only agents on your own network – never a cloud or paid API */
+  ownOnly: boolean
+  /** requests an hour, per app (asks, jobs and to-dos passed on) */
+  perHour: number
+}
+const APPS_KEY = 'yourAi.apps'
+export const APPS_DEFAULTS: AppsSettings = { ownOnly: true, perHour: 30 }
+/** an app's requests waiting in the queue at once */
+const MAX_WAITING = 3
+
+export class AppLimitError extends TaskError {}
 
 export interface McpAiInput {
   tool: 'ask' | 'work'
@@ -99,21 +114,106 @@ export class YourAi {
     return this.ai.agents.available('ask') || this.ai.agents.available('compile')
   }
 
+  appsSettings(): AppsSettings {
+    const s = this.store.getSetting<Partial<AppsSettings>>(APPS_KEY) ?? {}
+    return {
+      ownOnly: s.ownOnly ?? APPS_DEFAULTS.ownOnly,
+      perHour: Number.isFinite(s.perHour) ? Math.max(0, Math.min(1000, Math.round(s.perHour!))) : APPS_DEFAULTS.perHour,
+    }
+  }
+  setAppsSettings(patch: Partial<AppsSettings>): AppsSettings {
+    const cur = this.appsSettings()
+    const next = {
+      ownOnly: typeof patch.ownOnly === 'boolean' ? patch.ownOnly : cur.ownOnly,
+      perHour: patch.perHour !== undefined && Number.isFinite(Number(patch.perHour)) ? Math.max(0, Math.min(1000, Math.round(Number(patch.perHour)))) : cur.perHour,
+    }
+    this.store.setSetting(APPS_KEY, next)
+    return next
+  }
+
+  /** whether each host is on your own network (looked up now and then) */
+  private hostOwn = new Map<string, { own: boolean; at: number }>()
+  /** Does this agent run on your own network (not a cloud or paid API)? */
+  async isOwn(a: AgentConfig): Promise<boolean> {
+    if (a.kind === 'anthropic') return false
+    let host = ''
+    try {
+      host = new URL(a.baseUrl || DEFAULT_URLS[a.kind]).hostname
+    } catch {
+      return false
+    }
+    const hit = this.hostOwn.get(host)
+    if (hit && Date.now() - hit.at < 5 * 60_000) return hit.own
+    const own = await isPrivateHost(host)
+    this.hostOwn.set(host, { own, at: Date.now() })
+    return own
+  }
+
+  /** The agents that answer for AI apps (Ask your notes, then Compile notes), and which are on your own network. */
+  async agentsForApps(): Promise<{ id: string; name: string; own: boolean }[]> {
+    const seen = new Set<string>()
+    const out: { id: string; name: string; own: boolean }[] = []
+    for (const a of [...this.ai.agents.chain('ask'), ...this.ai.agents.chain('compile')]) {
+      if (seen.has(a.id)) continue
+      seen.add(a.id)
+      out.push({ id: a.id, name: a.model ? `${a.name} (${a.model})` : a.name, own: await this.isOwn(a) })
+    }
+    return out
+  }
+
+  /** Can AI apps use your AI at all (an agent they're allowed)? */
+  async availableForApps(): Promise<boolean> {
+    if (!this.available) return false
+    if (!this.appsSettings().ownOnly) return true
+    return (await this.agentsForApps()).some((a) => a.own)
+  }
+
+  /** Run work for an AI app on the agents it may use. */
+  private async asApp<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.appsSettings().ownOnly) return fn()
+    const own = new Set((await this.agentsForApps()).filter((a) => a.own).map((a) => a.id))
+    // embedding models (search by meaning) too
+    for (const a of this.ai.agents.chain('embed')) if (await this.isOwn(a)) own.add(a.id)
+    try {
+      return await withAgentLimit((a) => own.has(a.id), fn)
+    } catch (e) {
+      if (e instanceof NoAgentError)
+        throw new Error('None of your AI agents for this runs on your own network, and AI apps may only use those (Settings › AI agents › AI apps).')
+      throw e
+    }
+  }
+
+  /** May this app start another request now? (throws why not) */
+  checkApp(keyId: string) {
+    const { perHour } = this.appsSettings()
+    const mine = "kind IN ('mcp-ai', 'ai-task') AND json_extract(input, '$.keyId') = ?"
+    const hour = this.store.db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE ${mine} AND created_at > ?`).get(keyId, Date.now() - 3600_000) as { n: number }
+    if (hour.n >= perHour)
+      throw new AppLimitError(
+        perHour === 0
+          ? 'The user hasn’t allowed AI apps any requests to their AI.'
+          : `This app has used its ${perHour} requests to the user’s AI for this hour. Do it yourself, or try again later.`,
+      )
+    const waiting = this.store.db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE ${mine} AND status IN ('queued', 'running', 'paused')`).get(keyId) as { n: number }
+    if (waiting.n >= MAX_WAITING) throw new AppLimitError(`This app already has ${waiting.n} requests waiting for the user’s AI: collect those first (home_ai_result).`)
+  }
+
   /** A note was saved: queue the to-dos in it that wait for your AI. */
   noticeTasks(noteId: string, doc: Y.Doc) {
     const now = Date.now()
     const waiting = findAiTasks(doc, now).filter((t) => t.for === YOUR_AI && (t.status === 'ready' || t.stale))
     if (!waiting.length || this.locked(noteId)) return
-    for (const t of waiting) this.queue(noteId, t)
+    // one an AI app passed on carries its key (while it waits): it runs as that app's work
+    for (const t of waiting) this.queue(noteId, t, t.status === 'ready' ? t.key : null)
   }
 
-  /** Queue a to-do for your AI (once: a second call finds the job already waiting). */
-  queue(noteId: string, t: Pick<AiTask, 'id' | 'text'>) {
+  /** Queue a to-do for your AI (once: a second call finds the job already waiting). `keyId`: the AI app that passed it on. */
+  queue(noteId: string, t: Pick<AiTask, 'id' | 'text'>, keyId: string | null = null) {
     return this.jobs.submit({
       kind: 'ai-task',
       title: t.text.slice(0, 120) || 'A to-do',
       noteId,
-      input: { noteId, aiId: t.id },
+      input: { noteId, aiId: t.id, ...(keyId ? { keyId } : {}) },
       dedupeKey: `ai-task:${noteId}:${t.id}`,
     })
   }
@@ -157,8 +257,10 @@ export class YourAi {
     const ours = (t: AiTask) => {
       if (!(t.status === 'working' && t.key === YOUR_AI)) throw new TaskError('Taken back while your AI worked on it.')
     }
+    const fromApp = typeof job.input.keyId === 'string' ? job.input.keyId : null
     try {
-      const { text, agent } = await this.ai.chat(this.taskPrompt(noteId, task))
+      const prompt = this.taskPrompt(noteId, task)
+      const { text, agent } = await (fromApp ? this.asApp(() => this.ai.chat(prompt)) : this.ai.chat(prompt))
       const out = parseTaskReply(text)
       const { link } = await writeOutcome(this.ctx(), note, aiId, { ...out, by: YOUR_AI_NAME, key: YOUR_AI, guard: ours })
       log.info(`your AI (${agent}) ${out.status} a to-do in “${note.title}”`)
@@ -171,7 +273,7 @@ export class YourAi {
         retrying
           ? // the job tries again by itself: the to-do waits, saying why
             changeTask(this.ctx(), noteId, aiId, (t) => {
-              if (t.status === 'working' && t.key === YOUR_AI) setAiAttrs(t.el, { status: 'ready', by: null, key: null, lease: null, note: `Your AI couldn’t be reached – trying again soon` })
+              if (t.status === 'working' && t.key === YOUR_AI) setAiAttrs(t.el, { status: 'ready', by: null, key: fromApp, lease: null, note: `Your AI couldn’t be reached – trying again soon` })
             })
           : writeOutcome(this.ctx(), note, aiId, { status: 'dropped', words: `Your AI couldn’t do it: ${msg.slice(0, 300)}`, by: YOUR_AI_NAME, key: YOUR_AI, guard: ours })
       ).catch(() => {})
@@ -230,6 +332,9 @@ CANNOT: why, in one sentence.`
 
   /** Work an AI app (MCP) handed to your AI. */
   private async runForApp(job: Job) {
+    return this.asApp(() => this.workForApp(job))
+  }
+  private async workForApp(job: Job) {
     const i = job.input as unknown as McpAiInput
     if (i.tool === 'ask') {
       const q = String(i.question ?? '').slice(0, 2000)
@@ -252,6 +357,7 @@ ${i.text ? `\nThe text:\n<<<\n${String(i.text).slice(0, 60_000)}\n>>>` : ''}`
 
   /** Queue a job for an AI app and wait for it (up to `waitMs`): its result, or null while it still waits its turn. */
   async forApp(input: McpAiInput, title: string, waitMs: number): Promise<{ job: Job; done: boolean }> {
+    this.checkApp(input.keyId)
     const job = this.jobs.submit({ kind: 'mcp-ai', title: title.slice(0, 200), input: input as unknown as Record<string, unknown> })
     return this.waitFor(job.id, input.keyId, waitMs)
   }

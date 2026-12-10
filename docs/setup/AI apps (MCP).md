@@ -29,9 +29,14 @@ If your server has an AI of its own (*Settings › AI agents*, for example Ollam
 
 - **ask_home_ai**: Claude asks your AI a question about your notes, such as "what did we decide about the footer?". Your AI searches and reads the notes itself and answers with the notes it used, so Claude reads a paragraph instead of ten notes. It only sees the folders the app's key may see.
 - **home_ai_work**: Claude hands your AI a routine text job, like summarising, pulling out names or dates, translating or a first draft. It gives the text, or names a note, which your server reads itself.
-- **hand_to_home_ai**: Claude passes a simple to-do on to your AI, which does it in the background and reports in the note. This needs *May work on tasks*.
+- **hand_to_home_ai**: Claude passes a simple to-do on to your AI, which does it in the background and reports in the note. This needs *May work on tasks* too.
 
 These jobs show in **Jobs** and take their turn there, so they never run beside your other AI work. Your AI is slower and less capable than Claude, so Claude is told to check what matters.
+
+**You decide what each app may do with your AI.** When you make or edit a key (the pencil), tick any of: *Ask your AI about the notes it can see*, *Give your AI text jobs*, and *Pass simple to-dos on to your AI*. An app only sees the tools you ticked, and keys made before this have none ticked. Under **What AI apps may do with your AI** you choose for every app:
+
+- **Only AI on your own network** (on by default): apps' work runs only on agents whose address is on your network, such as Ollama at home. It never runs on a cloud or paid service like the Claude API, even if that agent is in your list. The list shows which of your agents count as yours. Your own *Ask your notes* and the to-dos you give your AI yourself aren't affected.
+- **Requests an hour, for each app** (30 by default; 0 switches it off): asks, text jobs and to-dos passed on all count. Each app may also have only 3 requests waiting at once.
 
 ## Hand a to-do to AI
 

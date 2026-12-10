@@ -23,6 +23,12 @@ export interface AgentKeyRow {
   folders: string[]
   /** may claim to-dos marked Ready for AI, finish them and write results */
   tasks: boolean
+  /** may ask your AI (the models on this server) about the notes it may see */
+  askAi: boolean
+  /** may hand your AI text jobs (summarise, extract, draft…) */
+  aiWork: boolean
+  /** may pass to-dos on to your AI (with `tasks`) */
+  aiTasks: boolean
   createdAt: number
   lastSeen: number | null
   /** the last thing it did ("search_notes", "read_note"…) */
@@ -43,14 +49,26 @@ interface Row {
 const hash = (token: string) => crypto.createHash('sha256').update(token).digest('hex')
 const FOLDER_ID = /^[a-z0-9]{8,64}$/
 
-function readAccess(s: string): { all: boolean; folders: string[]; tasks: boolean } {
+/** what a key may do, besides reading (each off unless given) */
+export const KEY_PERMISSIONS = ['tasks', 'askAi', 'aiWork', 'aiTasks'] as const
+export type KeyPermission = (typeof KEY_PERMISSIONS)[number]
+export type KeyAccess = { all: boolean; folders: string[] } & Record<KeyPermission, boolean>
+
+function readAccess(s: string): KeyAccess {
+  let a: Record<string, unknown> = {}
   try {
-    const a = JSON.parse(s) as { all?: unknown; folders?: unknown; tasks?: unknown }
-    return { all: a.all === true, folders: Array.isArray(a.folders) ? a.folders.map(String).filter((f) => FOLDER_ID.test(f)) : [], tasks: a.tasks === true }
+    a = JSON.parse(s) as Record<string, unknown>
   } catch {
-    return { all: false, folders: [], tasks: false }
+    /* nothing allowed */
   }
+  return accessOf(a)
 }
+
+const accessOf = (a: Record<string, unknown>): KeyAccess => ({
+  all: a.all === true,
+  folders: Array.isArray(a.folders) ? [...new Set(a.folders.map(String).filter((f) => FOLDER_ID.test(f)))].slice(0, 500) : [],
+  ...(Object.fromEntries(KEY_PERMISSIONS.map((p) => [p, a[p] === true])) as Record<KeyPermission, boolean>),
+})
 
 const toRow = (r: Row): AgentKeyRow => ({
   id: r.id,
@@ -114,7 +132,7 @@ export class AgentKeys {
   }
 
   /** A new key. The key itself is returned only now. */
-  add(name: string, access: { all?: boolean; folders?: string[]; tasks?: boolean }): { key: AgentKeyRow; token: string } {
+  add(name: string, access: Partial<KeyAccess>): { key: AgentKeyRow; token: string } {
     const id = crypto.randomBytes(9).toString('hex')
     const token = `rna_${crypto.randomBytes(24).toString('base64url')}`
     const now = Date.now()
@@ -125,11 +143,14 @@ export class AgentKeys {
     return { key: this.get(id)!, token }
   }
 
-  update(id: string, patch: { name?: string; all?: boolean; folders?: string[]; tasks?: boolean }): boolean {
+  update(id: string, patch: { name?: string } & Partial<KeyAccess>): boolean {
     const cur = this.get(id)
     if (!cur) return false
     const name = patch.name === undefined ? cur.name : clean(patch.name)
-    const access = accessJson({ all: patch.all ?? cur.all, folders: patch.folders ?? cur.folders, tasks: patch.tasks ?? cur.tasks })
+    const next: Record<string, unknown> = { all: cur.all, folders: cur.folders }
+    for (const p of KEY_PERMISSIONS) next[p] = cur[p]
+    for (const [k, v] of Object.entries(patch)) if (v !== undefined && k !== 'name') next[k] = v
+    const access = accessJson(next)
     return this.store.db.prepare('UPDATE agent_keys SET name = ?, access = ? WHERE id = ?').run(name, access, id).changes > 0
   }
 
@@ -148,5 +169,4 @@ export class AgentKeys {
 }
 
 const clean = (name: string) => String(name ?? '').trim().slice(0, 60) || 'AI app'
-const accessJson = (a: { all?: boolean; folders?: string[]; tasks?: boolean }) =>
-  JSON.stringify({ all: a.all === true, folders: [...new Set((a.folders ?? []).map(String).filter((f) => FOLDER_ID.test(f)))].slice(0, 500), tasks: a.tasks === true })
+const accessJson = (a: Record<string, unknown>) => JSON.stringify(accessOf(a))

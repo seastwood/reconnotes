@@ -196,17 +196,63 @@ describe('AI apps and your AI (MCP)', () => {
   let key = ''
   let reader = ''
   beforeAll(async () => {
-    key = (await api('POST', '/api/agent-keys', { name: 'Claude Desktop', folders: [F.work], tasks: true })).body.token
-    reader = (await api('POST', '/api/agent-keys', { name: 'Reader', folders: [F.work] })).body.token
+    key = (await api('POST', '/api/agent-keys', { name: 'Claude Desktop', folders: [F.work], tasks: true, askAi: true, aiWork: true, aiTasks: true })).body.token
+    reader = (await api('POST', '/api/agent-keys', { name: 'Reader', folders: [F.work], askAi: true })).body.token
   })
 
-  it('offers the tools for your AI, and says what they are for', async () => {
-    const names = (await rpc(key, 'tools/list')).result!.tools!.map((t) => t.name)
-    expect(names).toEqual(expect.arrayContaining(['ask_home_ai', 'home_ai_work', 'home_ai_result', 'hand_to_home_ai']))
-    const readerNames = (await rpc(reader, 'tools/list')).result!.tools!.map((t) => t.name)
-    expect(readerNames).toContain('ask_home_ai')
-    expect(readerNames).not.toContain('hand_to_home_ai')
+  it('offers each app only the tools for your AI the user allowed it', async () => {
+    const names = async (k: string) => (await rpc(k, 'tools/list')).result!.tools!.map((t) => t.name)
+    expect(await names(key)).toEqual(expect.arrayContaining(['ask_home_ai', 'home_ai_work', 'home_ai_result', 'hand_to_home_ai']))
+    expect(await names(reader)).toContain('ask_home_ai')
+    expect(await names(reader)).not.toContain('home_ai_work')
+    expect(await names(reader)).not.toContain('hand_to_home_ai')
+    expect(text(await tool(reader, 'ask_home_ai', { question: 'a recipe', about: 'anything' }))).toContain('about their notes only')
+    // an app not allowed any: none of them
+    const none = (await api('POST', '/api/agent-keys', { name: 'Plain', folders: [F.work], tasks: true })).body.token
+    expect((await names(none)).filter((n: string) => /home_ai/.test(n))).toEqual([])
+    expect((await rpc(none, 'tools/call', { name: 'ask_home_ai', arguments: { question: 'x' } })).error).toBeTruthy()
     expect((await rpc(key, 'initialize', { protocolVersion: '2025-06-18' })).result!.instructions).toContain('ask_home_ai')
+    expect((await rpc(none, 'initialize', { protocolVersion: '2025-06-18' })).result!.instructions).not.toContain('home_ai')
+  })
+
+  it('shows which of your agents count as your own network, and keeps settings', async () => {
+    const r = await api('GET', '/api/agent-keys')
+    expect(r.body.yourAi).toMatchObject({ available: true, settings: { ownOnly: true, perHour: 30 }, agents: [{ name: 'Local (qwen3:8b)', own: true }] })
+    expect(r.body.keys.find((k: { name: string }) => k.name === 'Reader')).toMatchObject({ askAi: true, aiWork: false, aiTasks: false })
+    expect((await api('PUT', '/api/ai-apps/settings', { perHour: 5000 })).body.settings.perHour).toBe(1000)
+    await api('PUT', '/api/ai-apps/settings', { perHour: 30 })
+  })
+
+  it('only your own network: a cloud agent is never used for an app', async () => {
+    const cloud = app.ai.agents.save({ name: 'Claude API', kind: 'anthropic', apiKey: 'sk-test', model: 'claude-x' })
+    const before = app.ai.agents.settings().routing
+    app.ai.agents.updateSettings({ routing: { ...before, ask: [cloud.id], compile: [] } })
+    try {
+      // no agent of its own on the network: the tools aren't offered
+      expect((await rpc(key, 'tools/list')).result!.tools!.map((t) => t.name)).not.toContain('ask_home_ai')
+      // with the local one behind the cloud one: only the local one answers
+      app.ai.agents.updateSettings({ routing: { ...before, ask: [cloud.id, before.ask[0]], compile: [] } })
+      const r = text(await tool(key, 'ask_home_ai', { question: 'When is the launch?' }))
+      expect(r).toContain('(Local')
+      // never even tried
+      expect(app.ai.agents.viewOf(cloud.id)!.status.lastErrorAt).toBeNull()
+    } finally {
+      app.ai.agents.updateSettings({ routing: before })
+      app.ai.agents.remove(cloud.id)
+    }
+  })
+
+  it('an app gets only so many requests an hour', async () => {
+    const limited = (await api('POST', '/api/agent-keys', { name: 'Busy', folders: [F.work], askAi: true })).body.token
+    await api('PUT', '/api/ai-apps/settings', { perHour: 1 })
+    try {
+      expect(text(await tool(limited, 'ask_home_ai', { question: 'When is the launch?' }))).toContain('Friday')
+      const second = await tool(limited, 'ask_home_ai', { question: 'And again?' })
+      expect(second.isError).toBe(true)
+      expect(text(second)).toContain('used its 1 requests')
+    } finally {
+      await api('PUT', '/api/ai-apps/settings', { perHour: 30 })
+    }
   })
 
   it('asks your AI about the notes it may see, and gets the answer with its notes', async () => {

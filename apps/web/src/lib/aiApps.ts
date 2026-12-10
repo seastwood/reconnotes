@@ -14,6 +14,9 @@ export interface AiApp {
   all: boolean
   folders: string[]
   tasks: boolean
+  askAi: boolean
+  aiWork: boolean
+  aiTasks: boolean
   createdAt: number
   lastSeen: number | null
   lastTool: string | null

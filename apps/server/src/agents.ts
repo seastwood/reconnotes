@@ -150,6 +150,15 @@ export function streaming<T>(onText: (soFar: string) => void, run: () => Promise
  * context it was loaded with, and how many tokens it took.
  */
 const howTo = new AsyncLocalStorage<string[]>()
+
+/**
+ * Only some agents, for everything run inside `fn` (whatever task it turns out to need): work an AI
+ * app handed to your AI runs only on the agents you allow it (Settings › AI apps: your own network).
+ */
+const agentLimit = new AsyncLocalStorage<(agent: AgentConfig) => boolean>()
+export function withAgentLimit<T>(allowed: (agent: AgentConfig) => boolean, fn: () => Promise<T>): Promise<T> {
+  return agentLimit.run(allowed, fn)
+}
 export async function tracing<T>(run: () => Promise<T>): Promise<{ value: T; how: string[] }> {
   const how: string[] = []
   const value = await howTo.run(how, run)
@@ -1419,7 +1428,8 @@ export class AgentRegistry {
     /** only some of the task's agents (e.g. leave out the ones that just did the reading) */
     only?: (agent: AgentConfig) => boolean,
   ): Promise<{ result: T; agent: AgentConfig }> {
-    const chain = only ? this.chain(task).filter(only) : this.chain(task)
+    const limit = agentLimit.getStore()
+    const chain = this.chain(task).filter((a) => (!only || only(a)) && (!limit || limit(a)))
     if (!chain.length) throw new NoAgentError(task)
     const failures: string[] = []
     for (const agent of chain) {

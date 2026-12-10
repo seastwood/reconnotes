@@ -233,7 +233,9 @@ Each step is useful on its own:
    question or drop; it retries when the AI server is unreachable). MCP tools `ask_home_ai`
    (Ask your notes, scoped to the key's folders), `home_ai_work` (a text job, a note read on the
    server), `home_ai_result` and `hand_to_home_ai`. These save Claude's tokens on lookups and
-   routine work.
+   routine work. Each key has its own permissions for these (ask, text jobs, passing to-dos on).
+   For all apps: only agents on your own network (default) and a number of requests an hour
+   per app, with at most 3 waiting at once.
    Still to do: general write tools (create and edit notes), and choosing a specific AI app
    per to-do.
 4. **Code folders, read**: clone, upload, link a folder; file tree and a read-only CodeMirror
