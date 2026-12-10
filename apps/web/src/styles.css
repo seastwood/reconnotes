@@ -8468,3 +8468,92 @@ button.ask-chat-title:disabled {
     opacity: 1 !important;
   }
 }
+
+/* the workspace's setup checklist (workspace/Setup.tsx) */
+.ws-scroll {
+  flex: 1;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.ws-setup {
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 20px;
+}
+.ws-setup.compact {
+  padding: 8px 0 0;
+}
+.ws-setup h3 {
+  margin: 0 0 6px;
+}
+.ws-setup .hint {
+  color: var(--ws-soft);
+}
+.ws-setup ol {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ws-setup li {
+  display: flex;
+  gap: 10px;
+}
+.ws-setup li p {
+  margin: 4px 0;
+  color: var(--ws-soft);
+}
+.ws-setup li.done {
+  color: var(--ws-soft);
+}
+.ws-setup-mark {
+  flex: 0 0 auto;
+  padding-top: 1px;
+  color: var(--ws-soft);
+}
+.ws-setup li.done .ws-setup-mark {
+  color: #4cc274;
+}
+.ws-setup-cmd {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  background: #0f1115;
+  border: 1px solid #2c2f36;
+  border-radius: 7px;
+  padding: 4px 4px 4px 10px;
+}
+.ws-setup-cmd code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.ws-overlay .ws-setup-guide {
+  padding: 4px 0;
+  color: #8ab4ff;
+}
+.ws-setup .row,
+.ws-setup-done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.ws-setup-done {
+  justify-content: center;
+  padding-bottom: 20px;
+}
+.terminal-login .ws-setup.compact {
+  margin-top: 16px;
+  border-top: 1px solid #2c2f36;
+}
+.ws-overlay > .terminal-login {
+  margin-top: 8vh;
+  overflow: auto;
+  padding-bottom: 20px;
+}

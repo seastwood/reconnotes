@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { Bot, FileCode, FileDiff, FolderTree, GitBranch, Lock, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
+import { Bot, FileCode, FileDiff, FolderTree, GitBranch, ListChecks, Lock, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
+import { api } from '../../lib/api'
+import { Setup, usable, type WorkspaceCheck } from './Setup'
 import { useMedia } from '../../lib/media'
 import { useStore } from '../../lib/store'
 import { useWorkspace } from '../../lib/workspace'
@@ -52,6 +54,22 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
   const [sessions, setSessions] = useState<Session[]>([])
   const [gitKey, setGitKey] = useState(0)
   const [notice, setNotice] = useState<string[] | null>(null)
+  const [check, setCheck] = useState<WorkspaceCheck | null>(null)
+  const [checkError, setCheckError] = useState<string | null>(null)
+  const [showSetup, setShowSetup] = useState(false)
+  const loadCheck = () =>
+    api<WorkspaceCheck>('GET', '/api/workspace/check').then(
+      (c) => (setCheck(c), setCheckError(null)),
+      (e: Error) => setCheckError(e.message),
+    )
+  useEffect(() => {
+    void loadCheck()
+  }, [])
+  /** a guide from the Reconnotes Setup notes */
+  const openGuide = (title: string) => {
+    const n = ws.notes.find((x) => !x.trashedAt && x.title === title)
+    if (n) onOpenNote(n.id)
+  }
   const handles = useRef(new Map<string, TermHandle>())
   const lastTerm = useRef<Record<string, string>>({})
 
@@ -162,7 +180,33 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
 
   const openNote = (id: string) => onOpenNote(id)
 
-  if (!token) return hidden ? null : <Unlock onClose={onClose} />
+  if (!check || !usable(check)) {
+    if (hidden) return null
+    return (
+      <div className="ws-overlay" role="dialog" aria-label="Workspace">
+        <div className="ws-top">
+          <span className="ws-title">Workspace</span>
+          <span className="ws-grow" />
+          <button className="icon" onClick={onClose} aria-label="Close">
+            <X size={19} />
+          </button>
+        </div>
+        <div className="ws-scroll">
+          {checkError ? (
+            <p className="ws-empty">
+              ❌ {checkError}
+              {/not found/i.test(checkError) && ' – the server is older than the workspace: update it with sudo reconnotes-update.'}
+            </p>
+          ) : !check ? (
+            <p className="ws-empty">Looking at the server…</p>
+          ) : (
+            <Setup check={check} onRecheck={() => void loadCheck()} onOpenGuide={openGuide} onClose={onClose} />
+          )}
+        </div>
+      </div>
+    )
+  }
+  if (!token) return hidden ? null : <Unlock onClose={onClose} extras={<Setup compact check={check} onRecheck={() => void loadCheck()} onOpenGuide={openGuide} />} />
 
   const sideBody = (which: Side) =>
     !project ? null : which === 'files' ? (
@@ -207,6 +251,9 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
                 <button onClick={() => setNewOpen(true)}>
                   <Plus size={15} /> New project…
                 </button>
+                <button onClick={() => (setShowSetup(true), void loadCheck())}>
+                  <ListChecks size={15} /> Setup checklist
+                </button>
                 <button
                   onClick={() => {
                     if (!confirm(`Forget the project “${project.name}”? Its files and notes stay; Claude’s key for it is switched off.`)) return
@@ -237,6 +284,14 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
         </div>
       )}
       {error && <p className="ws-empty">❌ {error}</p>}
+      {showSetup && (
+        <div className="ws-scroll ws-setup-over">
+          <Setup check={check} onRecheck={() => void loadCheck()} onOpenGuide={openGuide} />
+          <div className="row ws-setup-done">
+            <button onClick={() => setShowSetup(false)}>Done</button>
+          </div>
+        </div>
+      )}
       {newOpen && info && (
         <NewProject
           info={info}
@@ -250,7 +305,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
           }}
         />
       )}
-      {!newOpen && project && (
+      {!newOpen && !showSetup && project && (
         <div className="ws-body">
           {(!phone || view !== 'tabs') && (
             <aside className="ws-side">
@@ -346,7 +401,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
           </main>
         </div>
       )}
-      {phone && project && !newOpen && (
+      {phone && project && !newOpen && !showSetup && (
         <nav className="ws-nav">
           {sideTabs.map((t) => (
             <button key={t.id} className={view === t.id ? 'on' : undefined} onClick={() => (setView(t.id), setSide(t.id), t.id === 'git' && setGitKey((k) => k + 1))}>
@@ -365,7 +420,7 @@ export function Workspace({ hidden, onClose, onOpenNote }: { hidden: boolean; on
 }
 
 /** The terminal's password, for the workspace (it works through the terminal on the server). */
-function Unlock({ onClose }: { onClose: () => void }) {
+function Unlock({ onClose, extras }: { onClose: () => void; extras?: React.ReactNode }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -396,6 +451,7 @@ function Unlock({ onClose }: { onClose: () => void }) {
             {busy ? 'Opening…' : 'Open'}
           </button>
         </div>
+        {extras}
       </form>
     </div>
   )

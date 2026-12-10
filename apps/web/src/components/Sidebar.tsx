@@ -14,6 +14,7 @@ import {
   FolderMinus,
   PanelLeftClose,
   Settings as SettingsIcon,
+  FolderCode,
   Trash2,
   Hash,
   LayoutTemplate,
@@ -53,6 +54,7 @@ import { SyncBadge } from './SyncBadge'
 import { useStore } from '../lib/store'
 import { useJobs } from '../lib/jobs'
 import { isSyncConfigured } from '../lib/settings'
+import { openWorkspace, workspaceHidden } from '../lib/terminal'
 import { safeLocalGet, safeLocalSet } from '../lib/store'
 import { lockFolder, useFolderAccess } from '../lib/folderLock'
 import { setSearchFolders, toggleSearchFolder, useSearchScope } from '../lib/searchScope'
@@ -143,6 +145,7 @@ function scrollSmoothly(el: HTMLElement, to: number, ms = 260) {
 }
 
 export function Sidebar({ overlay, onClose, view, onView, onSettings, onCommands, onMoveFolder, search, onSearch, onOpenResult, activeNoteId }: Props) {
+  const workspaceOff = useStore(workspaceHidden, (w) => w.hidden)
   // saved searches shown here (pin them in the search suggestions)
   const smart = useSavedSearches().filter((s) => s.pinned)
   const ws = useWorkspace()
@@ -661,6 +664,11 @@ export function Sidebar({ overlay, onClose, view, onView, onSettings, onCommands
           <div className={`folder-row special${chatsOpen ? ' active' : ''}`} onClick={() => (chatsOpen ? closeAskChat() : browseChats())} title="Every chat with your AI – about all your notes, a folder or a note">
             <MessagesSquare size={16} /> <span className="folder-name">Chats</span>
             <UnreadChats />
+          </div>
+        )}
+        {isSyncConfigured() && !workspaceOff && (
+          <div className="folder-row special" onClick={openWorkspace} title="Your projects: code, terminals that keep running, git and notes – with Claude connected to your notes">
+            <FolderCode size={16} /> <span className="folder-name">Workspace</span>
           </div>
         )}
         {pinnedNotes.length > 0 && (

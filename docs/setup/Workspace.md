@@ -2,25 +2,30 @@
 
 The workspace puts a project's code, terminals and notes on one screen, on a computer, an iPad or a phone. Claude working in a project gets your notes for it, remembers what it learned, and can work on its to-dos.
 
-It works through the terminal on your server, so set that up first: [[Terminal in the app]].
+## Set it up
+
+It works through the terminal on your server. On the plain Linux install (not Docker), run this on the server:
+
+```bash
+sudo reconnotes-server terminal-setup yourname
+```
+
+It makes the user if needed, installs the SSH server, tmux, git, `gh` and Claude Code, sets the terminal's password and restarts Reconnotes. It asks before each step. [[Terminal in the app]] explains every step.
+
+Then open **Workspace** in the sidebar. Until everything is ready, it shows a checklist of what's done and what's left, with the command for each missing piece and a **Check again** button. After that, the checklist is in each project's menu (**⋯ › Setup checklist**). If you don't want the workspace, choose **Hide Workspace from the sidebar** on the checklist. *Settings › Sync › Terminal* brings it back.
 
 ## Open it
 
-- Settings › Sync › Terminal › **Open the workspace**, or
-- the command list (⌘K): **Workspace**.
+- **Workspace** in the sidebar,
+- *Settings › Sync › Terminal › Open the workspace*, or
+- **Workspace** in the command list (⌘K).
 
 It asks for the terminal's password once, then stays open while you use it (up to 12 hours, or 2 hours without using it). **Lock** asks for it again.
 
-## Before the first project, on the server
+## After setup
 
-As the terminal's user (in a terminal tab, or over SSH):
-
-1. Install tmux, so terminal tabs keep running when you close the app:
-   `sudo apt install tmux`
-2. Install Claude Code and sign in once:
-   `curl -fsSL https://claude.ai/install.sh | bash`, then run `claude`.
-3. To clone private GitHub repositories, sign in to GitHub:
-   `sudo apt install gh`, then `gh auth login`.
+- Sign in to Claude once: run `claude` in a terminal tab.
+- To clone private GitHub repositories, sign in to GitHub: `gh auth login`.
 
 ## Make a project
 

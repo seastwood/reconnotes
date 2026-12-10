@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { FolderCode, SquareTerminal } from 'lucide-react'
 import { api } from '../lib/api'
-import { openTerminal, openWorkspace } from '../lib/terminal'
+import { hideWorkspace, openTerminal, openWorkspace, workspaceHidden } from '../lib/terminal'
+import { useStore } from '../lib/store'
 
 interface Status {
   enabled: boolean
@@ -19,6 +20,7 @@ const minutes = (a: number, b: number) => Math.max(1, Math.round((b - a) / 60_00
 export function TerminalSection() {
   const [s, setS] = useState<Status | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
+  const hidden = useStore(workspaceHidden, (w) => w.hidden)
   useEffect(() => {
     api<Status>('GET', '/api/terminal').then(setS, (e: Error) => setFailed(e.message))
   }, [])
@@ -27,15 +29,19 @@ export function TerminalSection() {
   return (
     <section>
       <h3>Terminal</h3>
-      {!s.enabled ? (
-        <p className="hint">
-          A shell on your server, in the app – to run <code>claude</code>, update the server, or anything else. It’s off: switch it on on the server with{' '}
-          <code>sudo reconnotes-server terminal-setup &lt;your user&gt;</code>, which asks for a password of its own, then restart the server.
-        </p>
-      ) : !s.ready ? (
-        <p className="hint">
-          It’s switched on but not set up: on the server run <code>sudo reconnotes-server terminal-setup &lt;your user&gt;</code>.
-        </p>
+      {!s.enabled || !s.ready ? (
+        <>
+          <p className="hint">
+            A shell on your server, in the app, and the <strong>workspace</strong>: your projects’ code, terminals that keep running, git and notes in one place, with Claude connected to
+            your notes. {s.enabled ? 'It’s switched on but not set up' : 'It’s off'}: on the server run <code>sudo reconnotes-server terminal-setup &lt;your user&gt;</code>. It asks
+            for a password of its own and offers to do the rest.
+          </p>
+          <div className="row">
+            <button onClick={openWorkspace}>
+              <FolderCode size={15} /> Set it up step by step
+            </button>
+          </div>
+        </>
       ) : (
         <>
           <p className="hint">
@@ -52,6 +58,14 @@ export function TerminalSection() {
             </button>
           </div>
         </>
+      )}
+      {hidden && (
+        <p className="hint">
+          Workspace is hidden from the sidebar.{' '}
+          <button className="text" onClick={() => hideWorkspace(false)}>
+            Show it again
+          </button>
+        </p>
       )}
       {s.log.length > 0 && (
         <details className="terminal-log">

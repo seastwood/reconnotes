@@ -10,61 +10,37 @@ A shell on your server, inside Reconnotes: run `claude`, update the server with 
 
 ## Switch it on
 
-Do this on the server, as root (or put `sudo` in front of each command). Your app must reach the server over `https://` ([[HTTPS with a private certificate]] or [[HTTPS with your own domain]]), because the terminal won't open over http.
+You need:
 
-**1. Update Reconnotes**, so the server has the terminal:
+- **The plain Linux install** ([[Install the server]], option A). The terminal logs in to the machine itself over SSH, which a Docker container can't do, so a Docker install has no terminal or workspace.
+- **HTTPS**: the app must reach the server over `https://` ([[HTTPS with a private certificate]] or [[HTTPS with your own domain]]). The terminal won't open over http.
 
-```bash
-reconnotes-update
-```
-
-It should end with "Running again on port 8787". If `reconnotes-update` isn't a command yet, run `cd /opt/reconnotes && git pull && bash scripts/update.sh` once.
-
-**2. Make a user for yourself**, if you only have root. The terminal never runs as root:
+Then run two commands on the server. Pick a name for your user instead of `seth`; it must not be root:
 
 ```bash
-adduser seth
-usermod -aG sudo seth
+sudo reconnotes-update
+sudo reconnotes-server terminal-setup seth
 ```
 
-Use any name instead of `seth`. `adduser` asks for that user's login password, then for a full name, room number and phone numbers. Those are leftovers from shared university computers that nothing uses, so press Enter to skip them. `usermod -aG sudo` lets the user run admin commands with `sudo` in the terminal.
+The first updates Reconnotes so it has the terminal. The second does the setup. It asks before each step, and pressing Enter means yes:
 
-**3. Install the SSH server**, which the terminal logs in through:
+1. **Makes the user**, if there isn't one, and lets it use `sudo`. `adduser` asks for the user's own login password, then for a full name, room number and phone numbers. Those are leftovers from shared university computers, so press Enter to skip them.
+2. **Installs the SSH server** if it's missing, and starts it.
+3. **Asks for the terminal's password**, twice, at least 10 characters. It's separate from the user's login password.
+4. **Sets up the login.** It makes a key for the server and adds it to the user's `~/.ssh/authorized_keys`, usable only from the server itself. It records the server's host key, so the terminal can't be pointed at another machine. It switches the terminal on in `/etc/reconnotes.env`, then tries logging in. That should print **"✓ Logged in as seth over SSH: it works."**
+5. **Installs what the [[Workspace]] uses**: tmux, git and GitHub's `gh`, plus Claude Code for your user.
+6. **Restarts Reconnotes** so the terminal is switched on, then prints the address to connect to.
 
-```bash
-apt update
-apt install -y openssh-server
-systemctl enable --now ssh
-```
+Then open the app over HTTPS. Choose **Workspace** in the sidebar, or *Settings › Sync › Terminal*. If anything is still missing, the workspace shows a checklist with the command for each item.
 
-**4. Set up the terminal:**
+The first time you run `claude` in a terminal, it asks you to sign in.
 
-```bash
-reconnotes-server terminal-setup seth
-systemctl restart reconnotes
-```
-
-It asks for the terminal's password twice, at least 10 characters. This password is the terminal's own, separate from the user's login password. Then it:
-
-- makes a key for the server and adds it to the user's `~/.ssh/authorized_keys`, limited to logins from the server itself
-- records the server's host key, so the terminal can't be pointed at another machine
-- sets `RECON_TERMINAL=true` and `RECON_TERMINAL_USER` in `/etc/reconnotes.env`
-- tries logging in
-
-It should end with **"✓ Logged in as seth over SSH: it works."**
-
-**5. Run Claude in it (optional).** Open the terminal (below), then install Claude Code once for your user:
-
-```bash
-curl -fsSL https://claude.ai/install.sh | bash
-claude
-```
-
-The first time, `claude` asks you to sign in.
+For scripts: `RECON_SETUP_YES=1` answers yes to every question, and `RECON_TERMINAL_PASSWORD` gives the password.
 
 ## If something goes wrong
 
 - **`apt` says 404 Not Found:** the server's package list is out of date. Run `apt update`, then the install again.
+- **`terminal-setup` says it runs in Docker:** see above. The terminal needs the plain Linux install.
 - **`terminal-setup` says "RECON_TOKEN must be set":** the server is still running an older build that doesn't know `terminal-setup`. Run `reconnotes-update`, then try again.
 - **`reconnotes-server: command not found`:** run `reconnotes-update` once, which adds it. Or use `cd /opt/reconnotes/apps/server && node dist/index.js terminal-setup seth`.
 - **"✗ Couldn't log in as seth over SSH":** check that SSH is running (`systemctl status ssh`) and allows keys (`PubkeyAuthentication yes` in `/etc/ssh/sshd_config`), then run the setup again.
@@ -73,7 +49,7 @@ The first time, `claude` asks you to sign in.
 
 ## Use it
 
-*Settings › Sync › Terminal › Open the terminal*, or **Terminal on the server** in the command list (⌘K). Enter the password. On a phone or iPad, a row under the terminal gives you the keys a touch keyboard lacks: Esc, Tab, Ctrl (then a letter), ^C and the arrows. Closing the terminal ends the session. Start long jobs in `tmux` or `screen` if you want them to keep running.
+*Settings › Sync › Terminal › Open the terminal*, or **Terminal on the server** in the command list (⌘K). Enter the password. On a phone or iPad, a row under the terminal gives you the keys a touch keyboard lacks: Esc, Tab, Ctrl (then a letter), ^C and the arrows. Closing the terminal ends the session. Start long jobs in `tmux` or `screen` if you want them to keep running, or use the [[Workspace]]: its terminal tabs keep running on their own.
 
 ## Change it or switch it off
 

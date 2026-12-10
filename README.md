@@ -125,6 +125,13 @@ It's built for one person's daily notes, and anyone can run it.
   does it in the background the same way. Connected apps can ask your AI about your notes and hand it routine
   work, so it costs them none of their tokens. See
   [`docs/setup/AI apps (MCP).md`](docs/setup/AI%20apps%20(MCP).md).
+- **A workspace for your code, with Claude connected to your notes.** *Workspace* in the sidebar puts a
+  project's files (browse, find, edit), terminal tabs that keep running (tmux), git's changes and
+  pull request, and the project's notes on one screen, on a computer, iPad or phone. Claude in a
+  project gets your notes about it as each session starts, keeps a memory note of what it learned,
+  and can work on the project's to-dos. "To Claude" hands it a file, the lines you selected or a
+  note. It works through a terminal on the server, which is off until you switch it on, has its own password and opens only
+  over HTTPS. See [`docs/setup/Workspace.md`](docs/setup/Workspace.md).
 - **A key per device.** *Settings › Devices*: give each device its own key and switch a lost one
   off on its own. Setup links connect a new device in one tap.
 - **Quick and versatile.** ⌘K runs any command or opens any note. You can select several notes, or
@@ -205,7 +212,8 @@ cp apps/server/.env.example .env      # set RECON_TOKEN (and the AI options you 
 docker compose up -d
 ```
 
-The image also serves the web app, so `http://your-server:8787` is the app itself.
+The image also serves the web app, so `http://your-server:8787` is the app itself. (The terminal
+and the workspace need option B: a container can't log in to its own machine.)
 
 ### Option B: systemd
 
@@ -217,6 +225,20 @@ sudo cp apps/server/.env.example /etc/reconnotes.env && sudo nano /etc/reconnote
 sudo cp deploy/reconnotes.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now reconnotes
 ```
+
+### The terminal and workspace (optional)
+
+On a systemd install (option B), with HTTPS set up (below), run one command:
+
+```bash
+sudo node /opt/reconnotes/apps/server/dist/index.js terminal-setup yourname   # or: sudo reconnotes-server terminal-setup yourname
+```
+
+It asks before each step. It makes the user if needed, installs the SSH server, sets the terminal's
+password, installs tmux, git, `gh` and Claude Code, and restarts Reconnotes. Then open **Workspace**
+in the sidebar. Until everything is ready, it shows a checklist of what's left, with the command for
+each item. Details:
+[`docs/setup/Terminal in the app.md`](docs/setup/Terminal%20in%20the%20app.md).
 
 ### Reaching the server from your phone
 
@@ -264,6 +286,7 @@ RECON_BACKUP_PASSPHRASE=… node apps/server/dist/index.js decrypt <folder>  # o
 node apps/server/dist/index.js reindex    # rebuild the search index
 node apps/server/dist/index.js gen-token  # print a random token
 node apps/server/dist/index.js https-setup [address …]  # https for a private / WireGuard address
+sudo node apps/server/dist/index.js terminal-setup <user>  # the terminal and workspace in the app
 ```
 
 ## AI agents

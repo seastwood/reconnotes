@@ -41,6 +41,7 @@ import { BUILD, UpdateCheck } from './updates'
 import { Terminal, TerminalError } from './terminal'
 import { UserSsh } from './userSsh'
 import { ProjectError, Projects } from './projects'
+import { checkWorkspace } from './workspaceCheck'
 import { serveMcp } from './mcp'
 import type { YourAi } from './yourAi'
 import { importNotes, unpack } from './importNotes'
@@ -170,6 +171,8 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     json(res, 200, { ok: true })
   })
 
+  // what the workspace needs and what's there (a checklist in the app); no unlock needed, it only says what's installed
+  route('GET', '/api/workspace/check', async (req, res) => json(res, 200, await checkWorkspace(terminal.status(req), userSsh)))
   // --- the workspace: projects, their files, git and terminal tabs (projects.ts), all behind the terminal's unlock
   const unlocked = (req: http.IncomingMessage) => {
     if (!terminal.user) throw new HttpError(409, 'The terminal isn’t set up on the server: the workspace works through it (Settings › Sync › Terminal).')

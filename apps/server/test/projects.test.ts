@@ -11,6 +11,7 @@ import { createApp, type App } from '../src/app'
 import { hashPassword, terminalPaths } from '../src/terminal'
 import { inside, parseStatus, webOf, withHook } from '../src/projects'
 import { sh } from '../src/userSsh'
+import { checkWorkspace } from '../src/workspaceCheck'
 
 describe('project pieces', () => {
   it('keeps every path inside the project', () => {
@@ -58,6 +59,23 @@ describe('project pieces', () => {
   })
 })
 
+describe('the workspace’s setup checklist', () => {
+  const status = { enabled: true, ready: true, user: 'sam', secure: true, lockedUntil: null, log: [] }
+  const ssh = (stdout: string) => ({ exec: async () => ({ code: 0, stdout, stderr: '' }) }) as never
+  it('lists the tools the user has', async () => {
+    expect((await checkWorkspace(status, ssh('tmux\ngit\ngh\n'), false)).tools).toEqual({ tmux: true, git: true, claude: false, gh: true, ghSignedIn: false })
+  })
+  it('says when the server can’t log in, and doesn’t try before the terminal is set up', async () => {
+    const failing = { exec: async () => Promise.reject(new Error('connect ECONNREFUSED')) } as never
+    expect((await checkWorkspace(status, failing, false)).sshError).toContain('ECONNREFUSED')
+    const c = await checkWorkspace({ ...status, ready: false }, failing, false)
+    expect(c).toMatchObject({ ready: false, sshError: null, tools: null })
+  })
+  it('knows Docker can’t have it', async () => {
+    expect((await checkWorkspace({ ...status, enabled: false, ready: false }, ssh(''), true)).docker).toBe(true)
+  })
+})
+
 describe('the workspace on the server', () => {
   const TOKEN = 'test-token-0123456789abcdef'
   let app: App
@@ -87,6 +105,13 @@ describe('the workspace on the server', () => {
       status: r.status,
       body: await r.json(),
     }))
+
+  it('answers the setup checklist without the unlock', async () => {
+    const r = await call('GET', '/api/workspace/check')
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ enabled: true, ready: true, user: 'sam', secure: true, tools: null })
+    expect(r.body.sshError).toContain('ECONNREFUSED')
+  })
 
   it('stays locked without the terminal’s password; an unlock opens it, and locking closes it again', async () => {
     expect((await call('GET', '/api/projects')).status).toBe(423)

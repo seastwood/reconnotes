@@ -26,9 +26,10 @@ Commands:
               WireGuard / private address): https-setup [address or name …]
               (by default every address of this machine)
   terminal-setup <user>
-              Switch on the terminal in the app (Settings › Sync ›
-              Terminal), logging in as <user>; asks for its password.
-              Run with sudo.
+              Switch on the terminal and the workspace in the app,
+              logging in as <user>; asks for its password. Offers to
+              make the user, install the SSH server, tmux, git, gh and
+              Claude Code, and restart Reconnotes. Run with sudo.
 
 Configuration is read from environment variables; see .env.example.
 `
@@ -52,7 +53,7 @@ async function main() {
     const user = process.argv[3]
     if (!user) throw new Error('Usage: sudo reconnotes-server terminal-setup <user>   (the user the terminal logs in as)')
     const config = loadConfig({ ...process.env, RECON_DATA_DIR: process.env.RECON_DATA_DIR || serviceDataDir() })
-    return setupTerminal({ dataDir: config.dataDir, user, password: process.env.RECON_TERMINAL_PASSWORD, host: config.terminalHost, port: config.terminalPort })
+    return setupTerminal({ dataDir: config.dataDir, user, password: process.env.RECON_TERMINAL_PASSWORD, host: config.terminalHost, port: config.terminalPort, httpsPort: config.httpsPort, https: !!loadTls(config) })
   }
 
   if (cmd === 'https-setup') {

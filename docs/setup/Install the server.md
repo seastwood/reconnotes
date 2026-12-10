@@ -37,6 +37,8 @@ cp apps/server/.env.example .env      # set RECON_TOKEN
 docker compose up -d
 ```
 
+Docker is the quickest way to try Reconnotes. But a server in a container can't log in to its own machine, so **the terminal and the [[Workspace]] need option A**. Everything else works the same.
+
 ## Updating
 
 ```bash
