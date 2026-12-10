@@ -758,9 +758,9 @@ The request again: ${request}`
       if (differs(made)) {
         scratch = made
         said = direct.said
-        agent = 'ReconNotes'
+        agent = 'Reconnotes'
       } else {
-        return { answer: `It’s ${direct.said.replace(/^Made it /, '').replace(/\.$/, '')} already.`, sources: [], changed: 0, agent: 'ReconNotes', noteId }
+        return { answer: `It’s ${direct.said.replace(/^Made it /, '').replace(/\.$/, '')} already.`, sources: [], changed: 0, agent: 'Reconnotes', noteId }
       }
     }
     for (const again of scratch ? [] : [false, true]) {

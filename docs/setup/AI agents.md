@@ -28,11 +28,11 @@ Add a **Claude** agent with an Anthropic API key. Set a monthly spending limit o
 
 ## Who does what
 
-Each task has its own list of agents: the first enabled one is tried first, and if it fails the next takes over. An agent's card shows its last error. A GPU with 8 GB holds one vision model at a time; ReconNotes unloads and loads models as jobs need them, and the **Jobs** view shows what's running.
+Each task has its own list of agents: the first enabled one is tried first, and if it fails the next takes over. An agent's card shows its last error. A GPU with 8 GB holds one vision model at a time; Reconnotes unloads and loads models as jobs need them, and the **Jobs** view shows what's running.
 
 ## Recordings
 
 - In the iPhone / iPad app, Apple's speech recognition transcribes on the device.
-- On the server, use any OpenAI-compatible speech-to-text server (e.g. a self-hosted Whisper), or a Home Assistant Whisper (**Wyoming**) agent at `tcp://<address>:10300`, which needs `ffmpeg` on the ReconNotes server.
+- On the server, use any OpenAI-compatible speech-to-text server (e.g. a self-hosted Whisper), or a Home Assistant Whisper (**Wyoming**) agent at `tcp://<address>:10300`, which needs `ffmpeg` on the Reconnotes server.
 
 For the best transcripts, run Whisper on your own GPU: [[Speech to text with Speaches]] sets it up step by step. The README's "AI agents" section covers running it with Docker instead.

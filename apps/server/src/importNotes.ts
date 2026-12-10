@@ -40,7 +40,7 @@ marked.use({
  * ============
  *
  * Markdown files (one, several, or a zip of folders – an export from
- * ReconNotes, Obsidian, Bear, Notion…) become notes in the same folders.
+ * Reconnotes, Obsidian, Bear, Notion…) become notes in the same folders.
  * Pictures and files they link to come along as attachments, [[links]]
  * between them become note links, and other files in a zip become file
  * notes, just like adding files to a folder in the app.
@@ -99,7 +99,7 @@ export async function importNotes(
   // Word, Excel, PowerPoint, Pages, PDF, RTF, HTML, CSV, text…: notes too
   const docs = await convertDocuments(files)
   files = docs.files
-  // one folder around everything (like "ReconNotes/" or "My Vault/"): drop it
+  // one folder around everything (like "Reconnotes/" or "My Vault/"): drop it
   const tops = new Set(files.map((f) => (f.path.includes('/') ? f.path.split('/')[0] : '')))
   if (tops.size === 1 && !tops.has('')) {
     const top = [...tops][0] + '/'

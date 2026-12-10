@@ -91,7 +91,7 @@ async function exchange(uri: string, events: WyomingEvent[], until: string, time
     const timer = setTimeout(() => finish(new Error(`no answer from ${host}:${port} after ${Math.round(timeoutMs / 1000)} s`)), timeoutMs)
     socket.on('error', (err: NodeJS.ErrnoException) => {
       if (err.code === 'ECONNREFUSED') finish(new Error(`nothing is listening on ${host}:${port} – check the address and port of the Wyoming server`))
-      else if (err.code === 'EHOSTUNREACH' || err.code === 'ENETUNREACH') finish(new Error(`can't reach ${host} from the ReconNotes server`))
+      else if (err.code === 'EHOSTUNREACH' || err.code === 'ENETUNREACH') finish(new Error(`can't reach ${host} from the Reconnotes server`))
       else finish(err)
     })
     socket.on('close', () => finish(new Error(`${host}:${port} closed the connection without answering – is it a Wyoming speech-to-text server?`)))
@@ -175,7 +175,7 @@ export async function toPcm(data: Buffer, mime: string): Promise<PcmAudio> {
       ff.stdout.on('data', (c: Buffer) => out.push(c))
       ff.stderr.on('data', (c: Buffer) => (err += c.toString()))
       ff.on('error', (e: NodeJS.ErrnoException) =>
-        reject(e.code === 'ENOENT' ? new Error('ffmpeg is needed to send recordings to a Wyoming server – install it on the ReconNotes server: sudo apt install ffmpeg') : e),
+        reject(e.code === 'ENOENT' ? new Error('ffmpeg is needed to send recordings to a Wyoming server – install it on the Reconnotes server: sudo apt install ffmpeg') : e),
       )
       ff.on('close', (code) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`couldn't decode the ${mime || 'audio'} file: ${err.trim().slice(0, 200)}`))))
     })

@@ -28,7 +28,7 @@ const guideNotes = () => {
 }
 
 describe('setup guides', () => {
-  it('come with the server as notes in a ReconNotes Setup folder, Start here pinned, linked to each other', async () => {
+  it('come with the server as notes in a Reconnotes Setup folder, Start here pinned, linked to each other', async () => {
     const src = guidesDir()!
     expect(src).toBeTruthy()
     const files = fs.readdirSync(src).filter((f) => f.endsWith('.md'))

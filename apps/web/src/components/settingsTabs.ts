@@ -13,13 +13,13 @@ export const SETTINGS_TABS: {
     id: 'general',
     label: 'General',
     icon: SlidersHorizontal,
-    blurb: 'How ReconNotes looks and behaves on this device.',
+    blurb: 'How Reconnotes looks and behaves on this device.',
   },
   {
     id: 'sync',
     label: 'Sync & devices',
     icon: RefreshCw,
-    blurb: 'Your ReconNotes server, and the devices that use it.',
+    blurb: 'Your Reconnotes server, and the devices that use it.',
   },
   {
     id: 'ai',

@@ -8,7 +8,7 @@ import { isSyncConfigured, settings } from './settings'
  * Push notifications in the iPhone / iPad app
  * ===========================================
  *
- * Your ReconNotes server sends them straight through Apple (APNs), so they
+ * Your Reconnotes server sends them straight through Apple (APNs), so they
  * arrive like any other app's – with the app closed or the phone locked.
  * The app registers with Apple, gets a device token and hands it to the server.
  */
@@ -62,7 +62,7 @@ export async function enablePush(): Promise<void> {
   if (!pushSupported()) throw new Error('Only in the iPhone / iPad app.')
   let p = await PushNotifications.checkPermissions()
   if (p.receive !== 'granted') p = await PushNotifications.requestPermissions()
-  if (p.receive !== 'granted') throw new Error('Notifications are blocked: allow them for ReconNotes in the iPhone’s Settings › Notifications.')
+  if (p.receive !== 'granted') throw new Error('Notifications are blocked: allow them for Reconnotes in the iPhone’s Settings › Notifications.')
   const token = await register()
   settings.set({ pushNotifications: true, pushToken: token })
 }

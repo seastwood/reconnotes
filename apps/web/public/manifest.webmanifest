@@ -1,6 +1,6 @@
 {
-  "name": "ReconNotes",
-  "short_name": "ReconNotes",
+  "name": "Reconnotes",
+  "short_name": "Reconnotes",
   "description": "Offline-first notes with Apple Pencil, sync and AI handwriting recognition.",
   "start_url": "/",
   "display": "standalone",

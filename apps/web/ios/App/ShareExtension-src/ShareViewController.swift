@@ -1,8 +1,8 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// "Share → ReconNotes": saves what was shared (links, text, photos, PDFs,
-/// recordings, files) into the App Group inbox and closes. ReconNotes turns
+/// "Share → Reconnotes": saves what was shared (links, text, photos, PDFs,
+/// recordings, files) into the App Group inbox and closes. Reconnotes turns
 /// it into a new note the next time it's opened – or adds it to the end of a
 /// note picked here (your pinned and recent notes, which the app keeps in
 /// ShareTargets.json).
@@ -16,7 +16,7 @@ class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor.black.withAlphaComponent(0.15)
-        banner.text = "Adding to ReconNotes…"
+        banner.text = "Adding to Reconnotes…"
         banner.font = .preferredFont(forTextStyle: .headline)
         banner.textAlignment = .center
         banner.backgroundColor = .secondarySystemBackground
@@ -84,7 +84,7 @@ class ShareViewController: UIViewController {
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
         let head = UILabel()
-        head.text = "Add to ReconNotes"
+        head.text = "Add to Reconnotes"
         head.font = .preferredFont(forTextStyle: .headline)
         head.textAlignment = .center
         head.heightAnchor.constraint(equalToConstant: 48).isActive = true
@@ -126,7 +126,7 @@ class ShareViewController: UIViewController {
 
     private func save(target: (id: String, title: String)?) async {
         guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else {
-            return finish("Turn on the App Group for ReconNotes in Xcode (see the README).", ok: false)
+            return finish("Turn on the App Group for Reconnotes in Xcode (see the README).", ok: false)
         }
         let id = UUID().uuidString
         let dir = container.appendingPathComponent("ShareInbox/\(id)", isDirectory: true)
@@ -150,7 +150,7 @@ class ShareViewController: UIViewController {
         if let data = try? JSONSerialization.data(withJSONObject: share) {
             try? data.write(to: dir.appendingPathComponent("share.json"))
         }
-        finish(target.map { "Added to “\($0.title)” ✓" } ?? "Added to ReconNotes ✓", ok: true)
+        finish(target.map { "Added to “\($0.title)” ✓" } ?? "Added to Reconnotes ✓", ok: true)
     }
 
     /// One shared thing: a file (photo, PDF, recording…), a link, or text.

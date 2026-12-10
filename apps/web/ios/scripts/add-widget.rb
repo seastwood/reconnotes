@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
 # Adds the "Quick capture" Home Screen / Lock Screen widget to the Xcode project:
-#   - a ReconNotesWidget target with ReconNotes' code (ios/App/Widget-src)
+#   - a ReconNotesWidget target with Reconnotes' code (ios/App/Widget-src)
 #   - embedded in the app, built with it, signed with the app's team
 #
 # Run on the Mac (once):  npm run ios:add-extensions -w @reconnotes/web
@@ -58,7 +58,7 @@ ext.build_configurations.each do |config|
   s['PRODUCT_BUNDLE_IDENTIFIER'] = "#{bundle_id}.Widget"
   s['INFOPLIST_FILE'] = "#{NAME}/Info.plist"
   s['GENERATE_INFOPLIST_FILE'] = 'YES'
-  s['INFOPLIST_KEY_CFBundleDisplayName'] = 'ReconNotes'
+  s['INFOPLIST_KEY_CFBundleDisplayName'] = 'Reconnotes'
   s['CODE_SIGN_STYLE'] = 'Automatic'
   s['DEVELOPMENT_TEAM'] = team if team
   s['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'

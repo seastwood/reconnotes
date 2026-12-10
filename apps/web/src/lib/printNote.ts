@@ -19,7 +19,7 @@ import { workspaceDoc } from './workspace'
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-function inkSvg(doc: Y.Doc, drawingId: string, opts: { overlay?: { aspect: number } } = {}): string {
+export function inkSvg(doc: Y.Doc, drawingId: string, opts: { overlay?: { aspect: number } } = {}): string {
   const strokes = getStrokes(doc, drawingId).toArray()
   if (!strokes.length) return ''
   const b = unionBounds(strokes)!

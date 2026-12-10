@@ -1,4 +1,4 @@
-# systemd unit for running ReconNotes without Docker.
+# systemd unit for running Reconnotes without Docker.
 #
 #   sudo useradd --system --home /var/lib/reconnotes --create-home reconnotes
 #   sudo mkdir -p /opt/reconnotes && sudo cp -r . /opt/reconnotes   # after `npm ci && npm run build`
@@ -8,7 +8,7 @@
 #   journalctl -u reconnotes -f
 
 [Unit]
-Description=ReconNotes sync server
+Description=Reconnotes sync server
 After=network-online.target
 Wants=network-online.target
 

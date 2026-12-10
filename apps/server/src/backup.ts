@@ -25,7 +25,7 @@ import { checkIfDue } from './backupCheck'
  *
  *   reconnotes.db   – a consistent copy of the database (restore = copy back)
  *   markdown/       – every note as a Markdown file in its folder structure,
- *                     readable without ReconNotes
+ *                     readable without Reconnotes
  *   manifest.json
  *
  * Attachments are immutable, so they are stored once in a shared `blobs/`

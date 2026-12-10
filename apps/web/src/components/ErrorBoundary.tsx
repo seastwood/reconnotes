@@ -18,7 +18,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; inline?: boo
   }
 
   componentDidCatch(error: Error, info: { componentStack?: string | null }) {
-    console.error('ReconNotes: something failed to draw', error, info.componentStack)
+    console.error('Reconnotes: something failed to draw', error, info.componentStack)
   }
 
   render() {

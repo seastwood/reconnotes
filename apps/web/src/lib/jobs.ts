@@ -68,7 +68,7 @@ export const FINISHED: JobStatus[] = ['done', 'failed', 'cancelled']
 export const isFinished = (j: Job) => FINISHED.includes(j.status)
 
 async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  if (!isSyncConfigured()) throw new Error('Connect a ReconNotes server in Settings to use AI features.')
+  if (!isSyncConfigured()) throw new Error('Connect a Reconnotes server in Settings to use AI features.')
   const res = await fetch(apiUrl(path), {
     method,
     headers: { ...authHeaders(), 'Content-Type': 'application/json' },

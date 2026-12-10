@@ -60,7 +60,7 @@ export function createApp(config: Config, opts: { backups?: boolean; guides?: bo
   sync.embedMissing()
   const stopBackups = opts.backups === false ? () => {} : scheduleBackups(config, store, sync)
   const stopDigest = startDigestSchedule(store, jobs)
-  // the setup guides, as notes in a "ReconNotes Setup" folder (each added once)
+  // the setup guides, as notes in a "Reconnotes Setup" folder (each added once)
   if (opts.guides)
     void seedSetupGuides(config, store, ai, sync)
       .then((ids) => ids.length && log.info(`added ${ids.length} setup guide${ids.length === 1 ? '' : 's'} to the “${GUIDES_FOLDER}” folder`))

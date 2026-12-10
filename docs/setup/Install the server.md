@@ -1,6 +1,6 @@
 # Install the server
 
-ReconNotes runs on any Linux machine with Node.js 20 or newer, or with Docker. Every device syncs through it, and the AI runs on it.
+Reconnotes runs on any Linux machine with Node.js 20 or newer, or with Docker. Every device syncs through it, and the AI runs on it.
 
 ## Option A: systemd (recommended)
 

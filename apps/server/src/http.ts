@@ -741,7 +741,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     if (!mine.length) throw new HttpError(400, 'This device hasn’t registered for notifications yet – turn them on in the app first.')
     let sent = 0
     try {
-      for (const d of mine) if (await apns().sendTo(d, { title: 'ReconNotes', body: 'Notifications work. You’ll get one when a job you started finishes.' })) sent++
+      for (const d of mine) if (await apns().sendTo(d, { title: 'Reconnotes', body: 'Notifications work. You’ll get one when a job you started finishes.' })) sent++
     } catch (e) {
       throw new HttpError(400, (e as Error).message)
     }
@@ -751,7 +751,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
 
   route('POST', '/api/notify/test', async (_req, res) => {
     try {
-      await notifier.send({ title: 'ReconNotes', message: 'Notifications work. You’ll get one when a job you started finishes.', link: 'reconnotes://open', failed: false })
+      await notifier.send({ title: 'Reconnotes', message: 'Notifications work. You’ll get one when a job you started finishes.', link: 'reconnotes://open', failed: false })
     } catch (e) {
       throw new HttpError(400, `Couldn’t send the test notification: ${(e as Error).message}`)
     }
@@ -933,7 +933,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     res.writeHead(200, {
       'Content-Type': 'application/zip',
       'Content-Length': zip.length,
-      'Content-Disposition': `attachment; filename="ReconNotes ${day}.zip"`,
+      'Content-Disposition': `attachment; filename="Reconnotes ${day}.zip"`,
       'Cache-Control': 'no-store',
     })
     res.end(zip)
@@ -1176,7 +1176,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const serveStatic = (req: http.IncomingMessage, res: http.ServerResponse, url: URL) => {
     if (!config.webDir) {
       res.writeHead(200, { 'Content-Type': 'text/plain' })
-      res.end('ReconNotes server is running. Point the app at this address.\n')
+      res.end('Reconnotes server is running. Point the app at this address.\n')
       return
     }
     const rel = path.normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '')
@@ -1209,7 +1209,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       if (url.pathname === '/ca.crt' && (req.method === 'GET' || req.method === 'HEAD')) {
         const ca = caCertificate(config)
         if (!ca) throw new HttpError(404, 'No private CA yet – run: reconnotes-server https-setup')
-        res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="ReconNotes-CA.crt"' })
+        res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="Reconnotes-CA.crt"' })
         return res.end(req.method === 'HEAD' ? undefined : ca)
       }
       // the calendar feed: calendar apps can't send a key, so the address itself is the secret

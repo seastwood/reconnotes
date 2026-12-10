@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-GPU memory for ReconNotes
+GPU memory for Reconnotes
 =========================
 
 Ollama and Speaches don't say how big the GPU is or how full it is, and inside
 an LXC container nvidia-smi can't tell which program uses what. This tiny
 server, run on the machine (or container) with the GPU, answers with each
-card's total and used memory, so ReconNotes' Jobs view can show how much room
+card's total and used memory, so Reconnotes' Jobs view can show how much room
 is left. Python's standard library only; nothing to install.
 
     python3 gpu-stats.py            # serves http://0.0.0.0:9401/
 
-ReconNotes looks for it on port 9401 of each Ollama / speech-to-text address.
+Reconnotes looks for it on port 9401 of each Ollama / speech-to-text address.
 """
 import json
 import os

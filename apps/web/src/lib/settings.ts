@@ -48,7 +48,7 @@ function isPhone(): boolean {
 }
 
 function defaults(): Settings {
-  // When the web app is served by the ReconNotes server itself, sync with it.
+  // When the web app is served by the Reconnotes server itself, sync with it.
   const sameOrigin =
     typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && !import.meta.env.DEV ? location.origin : ''
   return {

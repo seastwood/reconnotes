@@ -39,7 +39,7 @@ export function importSummary(r: ImportOutcome): string {
     [
       r.notes ? `✅ Imported ${r.notes} note${r.notes === 1 ? '' : 's'}.` : '',
       r.skipped.length
-        ? `⚠️ Kept as file${r.skipped.length === 1 ? '' : 's'} (couldn’t be read as a note): ${r.skipped.join(', ')}. Installing LibreOffice on your ReconNotes server lets it read older Office files and Pages, Numbers and Keynote.`
+        ? `⚠️ Kept as file${r.skipped.length === 1 ? '' : 's'} (couldn’t be read as a note): ${r.skipped.join(', ')}. Installing LibreOffice on your Reconnotes server lets it read older Office files and Pages, Numbers and Keynote.`
         : '',
       ...r.errors.map((e) => `❌ ${e}`),
     ]

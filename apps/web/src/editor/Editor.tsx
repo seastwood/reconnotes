@@ -165,7 +165,7 @@ export function NoteEditor({ noteId, doc, folderId, onOpenNote, onFollowLink = o
           // a lot pasted into an empty note: a title and tags are suggested
           if (!files.length) suggestAfterPaste(noteId, event.clipboardData?.getData('text/plain') ?? '', view.state.doc.textContent.trim().length < 3)
           if (!files.length) return false
-          // copied from ReconNotes (a checklist item with its pictures…): the blocks, not just the picture
+          // copied from Reconnotes (a checklist item with its pictures…): the blocks, not just the picture
           if (event.clipboardData?.getData('text/html').includes('data-reconnotes-blocks')) return false
           event.preventDefault()
           void insertFiles(editorRef.current!, files)

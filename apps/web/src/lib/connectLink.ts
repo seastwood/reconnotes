@@ -32,7 +32,7 @@ export function applyConnectData(data: string): boolean {
   const s = settings.get()
   if (s.serverUrl === c.u && s.token === c.t) return true
   const replacing = s.serverUrl && s.token ? `\n\nThis replaces the connection to ${s.serverUrl}.` : ''
-  if (!confirm(`Connect this device to your ReconNotes server at ${c.u}?${replacing}`)) return false
+  if (!confirm(`Connect this device to your Reconnotes server at ${c.u}?${replacing}`)) return false
   settings.set({ serverUrl: c.u, token: c.t })
   return true
 }

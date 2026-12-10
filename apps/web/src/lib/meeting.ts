@@ -150,7 +150,7 @@ export const splitNames = (text: string) => [
 
 /** The meeting's recording is in the note: write the meeting notes (a job). */
 export async function writeMeetingNotes(noteId: string, attachmentId: string, blob: Blob) {
-  if (!isSyncConfigured()) return showToast('Connect your ReconNotes server in Settings to get meeting notes written for you.')
+  if (!isSyncConfigured()) return showToast('Connect your Reconnotes server in Settings to get meeting notes written for you.')
   showToast('Writing the meeting notes – they’ll appear at the end of the note (see Jobs)')
   try {
     // Apple's speech recognition on this device, when it can; otherwise the server transcribes
@@ -170,7 +170,7 @@ export async function writeMeetingNotes(noteId: string, attachmentId: string, bl
  * or uses the transcript it already has. Notes it wrote before are replaced (the server finds them).
  */
 export async function meetingNotesFor(noteId: string, attachmentId: string, opts: { fresh?: boolean; redo?: boolean } = {}) {
-  if (!isSyncConfigured()) return showToast('Connect your ReconNotes server in Settings to get meeting notes written for you.')
+  if (!isSyncConfigured()) return showToast('Connect your Reconnotes server in Settings to get meeting notes written for you.')
   await flushUploads()
   await flushNote(noteId)
   await submitJob({ kind: 'meeting', noteId, input: { attachmentId, tzOffset: new Date().getTimezoneOffset(), ...(opts.fresh ? { retranscribe: true } : {}) } })

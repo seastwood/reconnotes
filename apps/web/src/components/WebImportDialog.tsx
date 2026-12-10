@@ -257,7 +257,7 @@ export function WebImportDialog({
           {tab === 'web' ? <Globe size={18} /> : tab === 'files' ? <FileUp size={18} /> : <Camera size={18} />} Import
         </h2>
         {!isSyncConfigured() ? (
-          <p className="hint">Importing is done by your ReconNotes server – connect one in Settings.</p>
+          <p className="hint">Importing is done by your Reconnotes server – connect one in Settings.</p>
         ) : !jobId ? (
           <>
             <div className="import-tabs" role="tablist" aria-label="What to import">

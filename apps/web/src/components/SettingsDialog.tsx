@@ -326,7 +326,7 @@ function SyncServerSection() {
           .filter(([, v]) => v)
           .map(([k]) => k)
         setStatus(
-          `✅ Connected to ReconNotes ${info.version}. AI: ${ai.length ? ai.join(', ') : 'off'}. Audio transcription: ${info.transcription ? 'on' : 'off'}.` +
+          `✅ Connected to Reconnotes ${info.version}. AI: ${ai.length ? ai.join(', ') : 'off'}. Audio transcription: ${info.transcription ? 'on' : 'off'}.` +
             (unsaved ? ' Press “Save & connect” to start using it.' : ''),
         )
       }
@@ -341,7 +341,7 @@ function SyncServerSection() {
     <section>
       <h3>Sync server</h3>
       <p className="hint">
-        Notes always work offline. Connect your self-hosted ReconNotes server to sync between devices, back up, search attachments and use AI. Leave empty to
+        Notes always work offline. Connect your self-hosted Reconnotes server to sync between devices, back up, search attachments and use AI. Leave empty to
         keep everything on this device.
       </p>
       <label>

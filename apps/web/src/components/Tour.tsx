@@ -26,12 +26,12 @@ function cards(): Card[] {
   return [
     {
       icon: Sparkles,
-      title: 'Welcome to ReconNotes',
+      title: 'Welcome to Reconnotes',
       lines: [
         'Type, write and draw in the same note. Everything works offline and syncs when you’re back online.',
         isSyncConfigured()
           ? 'This device is connected to your server: notes sync and back up on their own.'
-          : 'To sync between devices and back up, connect your ReconNotes server in Settings.',
+          : 'To sync between devices and back up, connect your Reconnotes server in Settings.',
       ],
     },
     {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # After adding the "ShareExtension" target in Xcode (see README › Share to
-# ReconNotes), run this to put ReconNotes' share-extension code in place of
+# Reconnotes), run this to put Reconnotes' share-extension code in place of
 # Xcode's template.
 set -e
 cd "$(dirname "$0")"
@@ -11,4 +11,4 @@ if [ ! -d "$DEST" ]; then
 fi
 cp ShareViewController.swift "$DEST/ShareViewController.swift"
 cp Info.plist "$DEST/Info.plist"
-echo "Done. Now add the App Group to both targets in Xcode (README › Share to ReconNotes) and build."
+echo "Done. Now add the App Group to both targets in Xcode (README › Share to Reconnotes) and build."

@@ -21,7 +21,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window?.rootViewController = ReconBridgeViewController()
         window?.makeKeyAndVisible()
 
-        // Opened with a file ("Open in ReconNotes" / "Copy to ReconNotes") while not running
+        // Opened with a file ("Open in Reconnotes" / "Copy to Reconnotes") while not running
         ShareInboxPlugin.importFiles(connectionOptions.urlContexts.map(\.url).filter(\.isFileURL))
         // …or with a reconnotes:// link (widget, Shortcuts, setup link)
         connectionOptions.urlContexts.map(\.url).filter { !$0.isFileURL }.forEach(AppLinksPlugin.open)
@@ -44,7 +44,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 }
 
-/// Hosts the ReconNotes web app and forwards Apple Pencil side-button gestures to it.
+/// Hosts the Reconnotes web app and forwards Apple Pencil side-button gestures to it.
 ///
 /// Web pages can't see Apple Pencil double-tap (2nd gen / USB-C) or squeeze
 /// (Pencil Pro), so we attach a UIPencilInteraction to the web view and
@@ -74,7 +74,7 @@ class ReconBridgeViewController: CAPBridgeViewController, UIPencilInteractionDel
         bridge?.registerPluginInstance(SpeechRecognitionPlugin())
         // Turn a note into a PDF and open the share sheet (see PdfSharePlugin below).
         bridge?.registerPluginInstance(PdfSharePlugin())
-        // Things shared to ReconNotes (share sheet / Open in…), see ShareInboxPlugin below.
+        // Things shared to Reconnotes (share sheet / Open in…), see ShareInboxPlugin below.
         bridge?.registerPluginInstance(ShareInboxPlugin())
         // Open attached files in Quick Look / share them (see FilePreviewPlugin below).
         bridge?.registerPluginInstance(FilePreviewPlugin())
@@ -347,7 +347,7 @@ public class SpeechRecognitionPlugin: CAPPlugin, CAPBridgedPlugin {
             DispatchQueue.main.async {
                 guard status == .authorized else {
                     cleanup()
-                    call.reject("Speech recognition is turned off for ReconNotes. Allow it in Settings › Privacy & Security › Speech Recognition.")
+                    call.reject("Speech recognition is turned off for Reconnotes. Allow it in Settings › Privacy & Security › Speech Recognition.")
                     return
                 }
                 let locale = call.getString("locale").map { Locale(identifier: $0) } ?? Locale.current
@@ -505,9 +505,9 @@ public class PdfSharePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationDelegate {
     }
 }
 
-/// Things shared to ReconNotes wait in an inbox until the app turns them
+/// Things shared to Reconnotes wait in an inbox until the app turns them
 /// into a note: from the Share Extension (via the App Group container) and
-/// from "Open in / Copy to ReconNotes" (the app's own Library folder).
+/// from "Open in / Copy to Reconnotes" (the app's own Library folder).
 ///
 /// Each share is a folder holding `share.json` and any files:
 ///     { id, createdAt, title?, items: [{ kind: "url" | "text" | "file", url?, text?, name?, mime?, file? }] }
@@ -560,7 +560,7 @@ public class ShareInboxPlugin: CAPPlugin, CAPBridgedPlugin {
                 let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                 items.append(["kind": "file", "name": name, "mime": mime, "file": name])
             } catch {
-                NSLog("ReconNotes: couldn't import \(url): \(error)")
+                NSLog("Reconnotes: couldn't import \(url): \(error)")
             }
         }
         let share: [String: Any] = ["id": id, "createdAt": Date().timeIntervalSince1970 * 1000, "items": items]
@@ -610,6 +610,7 @@ public class ShareInboxPlugin: CAPPlugin, CAPBridgedPlugin {
 /// Keynote, text, pictures…) or hands it to the share sheet:
 ///     FilePreview.open({ data: <base64>, name })
 ///     FilePreview.share({ data: <base64>, name })
+///     FilePreview.shareMany({ files: [{ data: <base64>, name }] })  – several at once (a note's Markdown with its pictures)
 @objc(FilePreviewPlugin)
 public class FilePreviewPlugin: CAPPlugin, CAPBridgedPlugin, QLPreviewControllerDataSource {
     public let identifier = "FilePreviewPlugin"
@@ -617,6 +618,7 @@ public class FilePreviewPlugin: CAPPlugin, CAPBridgedPlugin, QLPreviewController
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "open", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "share", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "shareMany", returnType: CAPPluginReturnPromise),
     ]
     private var previewURL: URL?
 
@@ -656,6 +658,40 @@ public class FilePreviewPlugin: CAPPlugin, CAPBridgedPlugin, QLPreviewController
         DispatchQueue.main.async {
             guard let presenter = self.bridge?.viewController else { return call.reject("Nothing to show the share sheet on") }
             let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+            }
+            sheet.completionWithItemsHandler = { _, _, _, _ in call.resolve() }
+            presenter.present(sheet, animated: true)
+        }
+    }
+
+    /// Several files in one share sheet, each under its own name in one temporary folder.
+    @objc func shareMany(_ call: CAPPluginCall) {
+        guard let list = call.getArray("files", JSObject.self), !list.isEmpty else {
+            call.reject("Nothing to share")
+            return
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        var urls: [URL] = []
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for f in list {
+                guard let b64 = f["data"] as? String, let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else { continue }
+                let name = ((f["name"] as? String) ?? "File").replacingOccurrences(of: "/", with: "-")
+                let url = dir.appendingPathComponent(name)
+                try data.write(to: url, options: .atomic)
+                urls.append(url)
+            }
+        } catch {
+            call.reject("Could not save the files: \(error.localizedDescription)")
+            return
+        }
+        DispatchQueue.main.async {
+            guard let presenter = self.bridge?.viewController else { return call.reject("Nothing to show the share sheet on") }
+            let sheet = UIActivityViewController(activityItems: urls, applicationActivities: nil)
             if let popover = sheet.popoverPresentationController {
                 popover.sourceView = presenter.view
                 popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
@@ -839,12 +875,12 @@ public class AppLinksPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
-/// "New note in ReconNotes", "Record a ReconNotes voice note", "Scan into
-/// ReconNotes" – for Siri, Spotlight, the Action button and the Shortcuts app.
+/// "New note in Reconnotes", "Record a Reconnotes voice note", "Scan into
+/// Reconnotes" – for Siri, Spotlight, the Action button and the Shortcuts app.
 @available(iOS 16.0, *)
 struct NewNoteIntent: AppIntent {
     static var title: LocalizedStringResource = "New Note"
-    static var description = IntentDescription("Start a new note in ReconNotes, optionally with some text in it.")
+    static var description = IntentDescription("Start a new note in Reconnotes, optionally with some text in it.")
     static var openAppWhenRun: Bool = true
 
     @Parameter(title: "Text")
@@ -951,7 +987,7 @@ public class AudioRecorderPlugin: CAPPlugin, CAPBridgedPlugin, AVAudioRecorderDe
         }
         askPermission { granted in
             guard granted else {
-                return call.reject("Microphone access was denied. Allow it in Settings › ReconNotes › Microphone.", "denied")
+                return call.reject("Microphone access was denied. Allow it in Settings › Reconnotes › Microphone.", "denied")
             }
             do {
                 let session = AVAudioSession.sharedInstance()
@@ -1113,7 +1149,7 @@ public class BiometricPlugin: CAPPlugin, CAPBridgedPlugin {
 
 /// Puts text (plain + rich) and pictures on the clipboard at once, like
 /// copying from Notes: a web page can only do that during a tap, and only
-/// one picture. The first item is the text (with ReconNotes' own copy of the
+/// one picture. The first item is the text (with Reconnotes' own copy of the
 /// note content in its HTML, for pasting back into a note); each picture is
 /// an item of its own, so Notes, Messages and Mail paste them too.
 ///

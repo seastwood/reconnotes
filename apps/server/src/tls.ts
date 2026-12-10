@@ -82,7 +82,7 @@ export function setupHttps(config: Config, names: string[]): { ca: string; cert:
       [
         'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
         '-keyout', 'ca.key', '-out', 'ca.crt', '-days', '3650',
-        '-subj', `/CN=ReconNotes private CA (${os.hostname()})`,
+        '-subj', `/CN=Reconnotes private CA (${os.hostname()})`,
         '-addext', 'basicConstraints=critical,CA:TRUE',
         '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
       ],

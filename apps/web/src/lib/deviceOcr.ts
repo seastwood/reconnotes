@@ -19,7 +19,7 @@ import { inkUi } from '../drawing/toolState'
  *
  * In the iOS/iPadOS app, a small native plugin (TextRecognition, in
  * ios/App/App/SceneDelegate.swift) runs Apple's text recognizer on the
- * device: fast, private, free and offline. ReconNotes still works out the
+ * device: fast, private, free and offline. Reconnotes still works out the
  * page structure (lines, bullets, indentation) itself and only asks Vision to
  * read the text.
  */

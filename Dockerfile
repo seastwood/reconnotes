@@ -1,4 +1,4 @@
-# ReconNotes server + web app in one image.
+# Reconnotes server + web app in one image.
 #   docker build -t reconnotes .
 #   docker run -d -p 8787:8787 -v reconnotes-data:/data -e RECON_TOKEN=... reconnotes
 

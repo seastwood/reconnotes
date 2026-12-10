@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Who spoke when, for ReconNotes
+Who spoke when, for Reconnotes
 ==============================
 
 Whisper writes down what was said, not who said it. This small server splits
 a recording into turns by voice ("speaker 1 from 0:00 to 0:07, speaker 2…"),
-so ReconNotes can label the transcript and the meeting notes can say who
+so Reconnotes can label the transcript and the meeting notes can say who
 said and agreed what. It runs on the CPU (it doesn't take GPU memory from
 Whisper or the language model): about 5 seconds per minute of audio.
 
@@ -18,15 +18,15 @@ TitaNet voice model, downloaded once on first start.
                                   the recording (any format ffmpeg reads) as the body;
                                   N (optional): at most this many people spoke;
                                   T (optional): how alike voices must be to count as one
-                                  person, 0.5–1.5 (ReconNotes sends its setting; else DIARIZE_THRESHOLD)
+                                  person, 0.5–1.5 (Reconnotes sends its setting; else DIARIZE_THRESHOLD)
     -> {"segments": [{"start": 0.32, "end": 6.87, "speaker": 0}, ...], "speakers": 3,
         "voices": {"0": [0.012, -0.08, ...], ...}}
 
 "voices" is what each speaker sounds like (a TitaNet voice embedding, from up to a minute of
-their speech): ReconNotes compares them with the voices you've named before, to name people
+their speech): Reconnotes compares them with the voices you've named before, to name people
 it recognises.
 
-ReconNotes looks for it on port 9402 of the speech-to-text server's address.
+Reconnotes looks for it on port 9402 of the speech-to-text server's address.
 Needs: ffmpeg, and `pip install sherpa-onnx numpy`.
 """
 import json

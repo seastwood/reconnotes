@@ -1,4 +1,4 @@
-# ReconNotes
+# Reconnotes
 
 Offline-first notes for **iPhone, iPad and the web**, with **Apple Pencil** drawing, a
 **self-hosted Linux server** for sync and backups, and AI that can run entirely on your own
@@ -111,6 +111,11 @@ It's built for one person's daily notes, and anyone can run it.
 - **Never locked in.** *Settings › Export & import*: every note as Markdown in its folders, with
   pictures, files and drawings, in one zip. It imports Markdown or zips back, including from
   Obsidian, Bear and Notion, with folders, checklists, tables and `[[links]]` – and documents, as above.
+- **Hand a note to an AI.** *⋯ › Copy as Markdown* puts the whole note on the clipboard, with the
+  text read from its handwriting, pictures and recordings written in, ready to paste into Claude or
+  any chat. *⋯ › Export Markdown* brings the pictures, drawings and files along: on iPhone and iPad
+  the share sheet sends the note and each picture straight to the Claude app (or Files, AirDrop…);
+  on a computer you get a zip of the note and its files, to drag into a chat.
 - **A key per device.** *Settings › Devices*: give each device its own key and switch a lost one
   off on its own. Setup links connect a new device in one tap.
 - **Quick and versatile.** ⌘K runs any command or opens any note. You can select several notes, or
@@ -131,7 +136,7 @@ It's built for one person's daily notes, and anyone can run it.
        │  Yjs updates over one WebSocket, when online
        └─────────────────┼─────────────────┘
                 ┌────────▼─────────┐        ┌──────────────────────┐
-                │ ReconNotes server│───────▶│ Claude API (optional)│
+                │ Reconnotes server│───────▶│ Claude API (optional)│
                 │  (your Linux box)│        └──────────────────────┘
                 │  SQLite + files  │        ┌──────────────────────┐
                 │  search, backups │───────▶│ Ollama (optional)    │
@@ -173,7 +178,7 @@ Open the app, go to **Settings**, enter `http://<your-machine>:8787` and the tok
 Step-by-step setup guides (installing, connecting devices, HTTPS with a private certificate or
 with your own domain via Cloudflare + pfSense + HAProxy, AI agents, backups) are in
 [`docs/setup`](docs/setup). They also come with the server: on first start they're added as notes
-in a **ReconNotes Setup** folder (each once; edit or delete them freely – an edited guide keeps your text, and a newer version arrives beside it).
+in a **Reconnotes Setup** folder (each once; edit or delete them freely – an edited guide keeps your text, and a newer version arrives beside it).
 
 You need Node.js 20 or newer (or Docker). Without Docker, also install `ffmpeg` if you'll transcribe
 recordings with a Wyoming (Home Assistant) Whisper server, and `tesseract-ocr` to read photos of
@@ -230,10 +235,10 @@ sudo systemctl restart reconnotes      # now also https on port 8443
 Then, once per device:
 
 1. Open `http://<address>:8787/ca.crt` in Safari and allow the download.
-2. *Settings › General › VPN & Device Management ›* **ReconNotes private CA** *› Install*, then
-   *Settings › General › About › Certificate Trust Settings* › turn on **ReconNotes private CA**. (Mac: open it in Keychain Access ›
+2. *Settings › General › VPN & Device Management ›* **Reconnotes private CA** *› Install*, then
+   *Settings › General › About › Certificate Trust Settings* › turn on **Reconnotes private CA**. (Mac: open it in Keychain Access ›
    Trust › Always Trust.)
-3. In ReconNotes › Settings, change the server address to `https://<address>:8443`.
+3. In Reconnotes › Settings, change the server address to `https://<address>:8443`.
 
 The certificate lasts 825 days (Apple's limit). Run `https-setup` again to renew it or add an
 address; devices keep trusting the same CA. Keep `/var/lib/reconnotes/tls/ca.key` private: whoever
@@ -279,13 +284,13 @@ on the server and never sent back to your devices.
   model, refused), the next one takes over automatically. The last error shows on the agent's
   card.
 - **Reading style.** OCR models read letters well but lose page layout. With *line by line*
-  (the default for non-Claude agents), ReconNotes finds each written line, bullet and indent
+  (the default for non-Claude agents), Reconnotes finds each written line, bullet and indent
   from your pen strokes, reads the lines one at a time and rebuilds the nested lists itself.
   Unchanged lines are not re-read. *Whole page* suits general vision models like Claude.
 - Agents that can't read images still work for *Compile*: the server transcribes the
   handwriting with your handwriting agents first and hands them text.
 
-- **The GPU.** On a small card, ReconNotes unloads one model before loading the next so nothing
+- **The GPU.** On a small card, Reconnotes unloads one model before loading the next so nothing
   runs half on the CPU. With more than one card (or a bigger one), models that fit stay loaded side
   by side. Run `deploy/gpu-stats.py` on the Ollama machine so it can see each card's memory (the
   *In memory* bar in *Jobs*); see the Speaches guide.
@@ -323,7 +328,7 @@ Then add an **Ollama** agent with the address `http://<ollama-machine-ip>:11434`
 
 **Already running Home Assistant's Whisper (`wyoming-faster-whisper`)?** Use it: add an agent of
 kind **Wyoming speech-to-text**, address `tcp://<whisper-ip>:10300` (find the port with
-`ss -tlnp` on that machine) and press **Test connection**. The ReconNotes server converts
+`ss -tlnp` on that machine) and press **Test connection**. The Reconnotes server converts
 recordings with `ffmpeg` (`sudo apt install ffmpeg`), and Home Assistant keeps working as before.
 
 Every recording and audio file has a transcript (*Show transcript*), which search finds too. Its
@@ -371,7 +376,7 @@ and the words you fix in transcripts are learned per top-level folder (with its 
 from your *Work* folder are never looked for, offered or spelled in, say, a *Robotics* folder's
 meetings. Notes outside any folder share their own.
 
-A self-hosted Whisper server next to ReconNotes. Without Docker (e.g. in an LXC container), follow
+A self-hosted Whisper server next to Reconnotes. Without Docker (e.g. in an LXC container), follow
 [`docs/setup/Speech to text with Speaches.md`](docs/setup/Speech%20to%20text%20with%20Speaches.md),
 which includes fixes for the usual GPU-library problems. With Docker (uses the GPU if Docker has access to it):
 
@@ -388,7 +393,7 @@ better accuracy).
 
 Which model: for meetings, use **`deepdml/faster-whisper-large-v3-turbo-ct2`** – far more accurate
 than *small* or *medium* on several people talking at a distance, and fast. It needs about 2 GB of
-GPU memory (int8). On a small card (8 GB) an 8B language model may not fit beside it: ReconNotes
+GPU memory (int8). On a small card (8 GB) an 8B language model may not fit beside it: Reconnotes
 notices and unloads Whisper first for that model (bigger cards keep both loaded). On an older NVIDIA card
 (GTX 10-series) start the container with `-e WHISPER__COMPUTE_TYPE=int8`: those cards are slow at
 16-bit maths. Without a GPU, use `Systran/faster-whisper-small` – large models are too slow on a CPU
@@ -419,16 +424,16 @@ developer account removes that limit and allows TestFlight.
 **Apple's on-device handwriting recognition.** In the iOS/iPadOS app, *Convert to text* (for
 drawings and pictures) and the background recognition that makes handwriting searchable use
 Apple's Vision text recognizer, which runs on the iPad itself: fast, private, free and offline.
-ReconNotes still works out the structure (lines, bullets, indentation) from your strokes and only
+Reconnotes still works out the structure (lines, bullets, indentation) from your strokes and only
 asks Apple to read each line. The text is synced, so it's searchable on every device, and the
 server skips its own recognition for those drawings. Your server's AI agents are used when Apple
 finds nothing, or in the web app. Settings › *Handwriting recognition on this device* switches it
 off or adds a polish pass with your clean-up agent.
 
-**Open in ReconNotes.** Files, Mail and other apps offer *Open in… / Copy to ReconNotes* for
+**Open in Reconnotes.** Files, Mail and other apps offer *Open in… / Copy to Reconnotes* for
 pictures, PDFs, recordings and other files: each becomes a new note. Nothing to set up.
 
-**Share → ReconNotes (share sheet) and the Quick capture widget.** To share links from Safari,
+**Share → Reconnotes (share sheet) and the Quick capture widget.** To share links from Safari,
 photos from Photos, recordings from Voice Memos and so on, and to get the Home Screen and Lock Screen
 widget, add the app extensions once, on the Mac. Sharing offers *New note* or one of your pinned
 and recent notes to add to the end of.
@@ -465,15 +470,15 @@ your signing team can have it: a free Apple ID (Personal Team) can't, so it's le
 off again) – use ntfy or the Home Assistant companion app instead (*Settings › Notifications ›
 Server notifications*). `npm run ios:disable-push` takes it off by hand.
 
-**Siri and Shortcuts.** *"New note in ReconNotes"*, *"Record a ReconNotes voice note"* and
-*"Scan into ReconNotes"* work with Siri, Spotlight, the Action button and the Shortcuts app with no
+**Siri and Shortcuts.** *"New note in Reconnotes"*, *"Record a Reconnotes voice note"* and
+*"Scan into Reconnotes"* work with Siri, Spotlight, the Action button and the Shortcuts app with no
 setup. The links `reconnotes://new?text=…`, `reconnotes://record` and `reconnotes://scan` also work
 from anywhere.
 (By hand instead: *File › New › Target › Share Extension* named **ShareExtension**, run
 `sh apps/web/ios/App/ShareExtension-src/install.sh`, and add the App Group to both targets.)
 
-Shared things land in a new note the next time you open ReconNotes. App Groups need a paid
-Apple developer account; with a free Apple ID, use *Open in ReconNotes* instead.
+Shared things land in a new note the next time you open Reconnotes. App Groups need a paid
+Apple developer account; with a free Apple ID, use *Open in Reconnotes* instead.
 
 **No Mac?** Serve the web app from your server, open it in Safari on the iPad, and use
 *Share › Add to Home Screen*. It works offline and supports Apple Pencil pressure, but Pencil

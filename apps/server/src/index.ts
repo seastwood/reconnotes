@@ -10,7 +10,7 @@ import { VERSION } from './http'
 import { log } from './log'
 import { tesseractAvailable } from './printReader'
 
-const HELP = `ReconNotes server ${VERSION}
+const HELP = `Reconnotes server ${VERSION}
 
 Usage: reconnotes-server [command]
 
@@ -56,10 +56,10 @@ Next:
 1. Restart the server (sudo systemctl restart reconnotes). It serves https on port ${config.httpsPort}.
 2. On each device, install the authority once – open http://${ip}:${config.port}/ca.crt
    iPhone / iPad: Allow → Settings › General › VPN & Device Management ›
-   ReconNotes private CA › Install, then Settings › General › About ›
-   Certificate Trust Settings › turn on “ReconNotes private CA”.
+   Reconnotes private CA › Install, then Settings › General › About ›
+   Certificate Trust Settings › turn on “Reconnotes private CA”.
    Mac: open it in Keychain Access, double-click it › Trust › Always Trust.
-3. In ReconNotes › Settings, change the server address to https://${ip}:${config.httpsPort}
+3. In Reconnotes › Settings, change the server address to https://${ip}:${config.httpsPort}
 ${r.newCa ? '' : '\nDevices that already trust the authority need nothing new.'}`)
     return
   }
@@ -92,7 +92,7 @@ ${r.newCa ? '' : '\nDevices that already trust the authority need nothing new.'}
     app.shareServer.on('error', (err) => log.error(`The share port ${config.sharePort} couldn't start: ${err.message} (set RECON_SHARE_PORT to another port, or 0 for none)`))
   }
   app.server.listen(config.port, config.host, () => {
-    log.info(`ReconNotes server ${VERSION} listening on http://${config.host}:${config.port}`)
+    log.info(`Reconnotes server ${VERSION} listening on http://${config.host}:${config.port}`)
     log.info(`data: ${config.dataDir}  backups: ${config.backupDir}`)
     log.info(
       `AI agents: ${app.ai.enabled ? app.ai.describe() : 'none yet – add them in the app under Settings › AI agents'}`,

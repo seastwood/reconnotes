@@ -165,7 +165,7 @@ export function DevicesSection() {
               <Copy size={15} /> {copied === 'web' ? 'Copied' : 'Copy web link'}
             </button>
             {'share' in navigator && (
-              <button onClick={() => void navigator.share({ title: 'Connect to ReconNotes', url: links.app }).catch(() => undefined)}>
+              <button onClick={() => void navigator.share({ title: 'Connect to Reconnotes', url: links.app }).catch(() => undefined)}>
                 <Share size={15} /> Share
               </button>
             )}

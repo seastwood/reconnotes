@@ -37,7 +37,7 @@ export function TasksList({ activeNoteId, onOpen }: { activeNoteId: string | nul
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    if (!isSyncConfigured()) return setError('Tasks are gathered by your ReconNotes server – connect one in Settings.')
+    if (!isSyncConfigured()) return setError('Tasks are gathered by your Reconnotes server – connect one in Settings.')
     try {
       const r = await fetch(apiUrl(`/api/tasks?state=${state}&unlocked=${encodeURIComponent(unlocked)}`), { headers: authHeaders() })
       if (!r.ok) throw new Error(`The server said ${r.status}`)

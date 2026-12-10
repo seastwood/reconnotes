@@ -290,7 +290,7 @@ export async function convertImage(editor: Editor, noteId: string, attachmentId:
     if (serverError) throw serverError
     if (!isSyncConfigured()) throw new Error('No text was recognised in this picture.')
   }
-  if (!isSyncConfigured()) throw new Error('Connect a ReconNotes server in Settings to use AI features.')
+  if (!isSyncConfigured()) throw new Error('Connect a Reconnotes server in Settings to use AI features.')
   // the downscaled picture goes with the job, so it works before the upload finishes
   await flushNote(noteId)
   await runJob({ kind: 'convert-picture', noteId, input: { attachmentId, mime: image.type || 'image/jpeg' }, file: await toBase64(image) })
@@ -312,7 +312,7 @@ export async function transcribeAudio(noteId: string, attachmentId: string, doc:
     return heard
   }
   if (!isSyncConfigured()) {
-    if (!useDeviceSpeech()) throw new Error('Connect a ReconNotes server in Settings to transcribe audio.')
+    if (!useDeviceSpeech()) throw new Error('Connect a Reconnotes server in Settings to transcribe audio.')
     // no server: kept in the note itself (it syncs once there is one)
     const { text, words } = await apple()
     const times = encodeWordTimes(words)

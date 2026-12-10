@@ -157,7 +157,7 @@ try {
   await p.screenshot({ path: `${SHOTS}/f3-week.png` })
 
   // ---- Undo after deleting a folder
-  const folder = p.locator('.folder-row', { hasText: 'ReconNotes Setup' })
+  const folder = p.locator('.folder-row', { hasText: 'Reconnotes Setup' })
   await folder.hover()
   await folder.locator('.row-menu').click()
   await p.locator('.menu button.danger').last().click()

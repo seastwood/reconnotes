@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>ReconNotes</string>
+	<string>Reconnotes</string>
 	<key>ReconAppGroup</key>
 	<string>group.com.reconnotes.app</string>
 	<key>NSExtension</key>

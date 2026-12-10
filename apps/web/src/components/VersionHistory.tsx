@@ -40,7 +40,7 @@ export function VersionHistory({ noteId, onClose }: { noteId: string; onClose: (
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    if (!isSyncConfigured()) return setError('Version history is kept on your ReconNotes server – connect one in Settings.')
+    if (!isSyncConfigured()) return setError('Version history is kept on your Reconnotes server – connect one in Settings.')
     call<{ versions: Version[] }>('GET', `/api/notes/${noteId}/versions`)
       .then((r) => {
         setVersions(r.versions)

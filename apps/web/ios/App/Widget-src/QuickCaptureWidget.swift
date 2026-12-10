@@ -58,7 +58,7 @@ struct QuickCaptureView: View {
             HStack(spacing: 8) {
                 Image(systemName: "square.and.pencil").font(.title3)
                 VStack(alignment: .leading) {
-                    Text("ReconNotes").font(.headline)
+                    Text("Reconnotes").font(.headline)
                     Text("New note").font(.caption)
                 }
             }
@@ -71,14 +71,14 @@ struct QuickCaptureView: View {
                     .foregroundStyle(accent)
                 Spacer()
                 Text("New note").font(.headline)
-                Text("ReconNotes").font(.caption).foregroundStyle(.secondary)
+                Text("Reconnotes").font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .widgetURL(newNote)
             .widgetBackground(Color(.systemBackground))
         default:
             VStack(alignment: .leading, spacing: 10) {
-                Text("ReconNotes").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Reconnotes").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     CaptureButton(url: newNote, symbol: "square.and.pencil", label: "Note")
                     CaptureButton(url: record, symbol: "mic.fill", label: "Record")

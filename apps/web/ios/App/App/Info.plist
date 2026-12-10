@@ -18,7 +18,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-        <string>ReconNotes</string>
+        <string>Reconnotes</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -117,7 +117,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save images from your notes to Photos.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Sync your notes with your ReconNotes server on the local network.</string>
+	<string>Sync your notes with your Reconnotes server on the local network.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- Lets you sync with a self-hosted server over plain http on your LAN.

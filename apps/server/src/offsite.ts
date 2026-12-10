@@ -82,7 +82,7 @@ export function encrypt(data: Buffer, passphrase: string, salt: Buffer): Buffer 
 }
 
 export function decrypt(data: Buffer, passphrase: string): Buffer {
-  if (!data.subarray(0, 6).equals(MAGIC)) throw new Error('not a ReconNotes encrypted file')
+  if (!data.subarray(0, 6).equals(MAGIC)) throw new Error('not a Reconnotes encrypted file')
   const salt = data.subarray(6, 22)
   const iv = data.subarray(22, 34)
   const tag = data.subarray(34, 50)
@@ -206,7 +206,7 @@ function target(s: OffsiteSettings): Target {
 export async function testOffsite(s: OffsiteSettings): Promise<void> {
   const t = target(s)
   const key = `.reconnotes-test-${Date.now()}`
-  await t.put(key, Buffer.from('ReconNotes can write here.'))
+  await t.put(key, Buffer.from('Reconnotes can write here.'))
   await t.remove(key)
 }
 

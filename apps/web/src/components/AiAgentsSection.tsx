@@ -537,7 +537,7 @@ function AgentForm({ agent, onCancel, onSaved }: { agent?: Agent; onCancel: () =
             {kind === 'ollama'
               ? 'The Ollama machine, e.g. http://192.168.1.50:11434. Use the IP address if the name doesn’t work.'
               : kind === 'wyoming'
-                ? 'The Wyoming Whisper server, e.g. tcp://192.168.1.50:10300 (10300 is the usual port). The ReconNotes server needs ffmpeg to send it recordings.'
+                ? 'The Wyoming Whisper server, e.g. tcp://192.168.1.50:10300 (10300 is the usual port). The Reconnotes server needs ffmpeg to send it recordings.'
                 : 'Usually ends in /v1, e.g. http://192.168.1.50:1234/v1 or https://openrouter.ai/api/v1'}
           </span>
         </label>

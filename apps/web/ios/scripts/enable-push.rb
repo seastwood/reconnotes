@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
 # Switches on push notifications for the app (notifications straight from your
-# ReconNotes server through Apple, like any other app):
+# Reconnotes server through Apple, like any other app):
 #   - the Push Notifications capability (aps-environment) in App.entitlements
 #   - the App target signed with that entitlements file
 #

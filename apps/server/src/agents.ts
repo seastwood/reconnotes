@@ -1178,7 +1178,7 @@ export async function probeAgent(agent: AgentConfig): Promise<ProbeResult> {
       const models = info.asr.flatMap((a) => a.models.map((m) => m.name))
       if (!info.asr.length)
         return { ok: false, message: "Connected, but this Wyoming server doesn't offer speech to text (it may be a text-to-speech or wake-word server).", models, warnings }
-      if (!(await hasFfmpeg())) warnings.push('ffmpeg isn\'t installed on the ReconNotes server, so only WAV files can be transcribed. Install it: sudo apt install ffmpeg')
+      if (!(await hasFfmpeg())) warnings.push('ffmpeg isn\'t installed on the Reconnotes server, so only WAV files can be transcribed. Install it: sudo apt install ffmpeg')
       if (agent.model && models.length && !models.includes(agent.model)) warnings.push(`The server offers ${models.join(', ')} – "${agent.model}" will be ignored.`)
       return { ok: true, message: `Connected to ${info.asr.map((a) => a.name).join(', ')}${models.length ? ` (${models.join(', ')})` : ''}.`, models, warnings }
     }
@@ -1204,7 +1204,7 @@ export async function probeAgent(agent: AgentConfig): Promise<ProbeResult> {
           warnings.push(
             agent.think
               ? `"${agent.model}" is a thinking model, and "Let it think" is on: it reasons before each answer – better answers to questions about rules and manuals, but each takes longer (a minute or more on a small GPU). If it thinks too long, it answers without thinking instead.`
-              : `"${agent.model}" is a thinking model. ReconNotes asks it to answer without thinking (faster), and gives it extra room when it thinks anyway. Turn on "Let it think" for better reasoning – worth it for "Ask your notes", slower for everything else.`,
+              : `"${agent.model}" is a thinking model. Reconnotes asks it to answer without thinking (faster), and gives it extra room when it thinks anyway. Turn on "Let it think" for better reasoning – worth it for "Ask your notes", slower for everything else.`,
           )
         if (info.capabilities && !info.capabilities.includes('vision') && agent.vision)
           warnings.push(`Ollama reports that "${agent.model}" can't read images, so it won't work for handwriting or images. Turn off "Reads images" or pick a vision model.`)

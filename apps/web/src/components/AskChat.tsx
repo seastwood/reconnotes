@@ -343,7 +343,7 @@ function AskChat({
       }
   const send = async (question: string, as: 'notes' | 'general' | 'edit' = edit ? 'edit' : mode) => {
     setError(null)
-    if (!isSyncConfigured()) return setError('Asking uses the AI agents on your ReconNotes server – connect one in Settings.')
+    if (!isSyncConfigured()) return setError('Asking uses the AI agents on your Reconnotes server – connect one in Settings.')
     const input: Record<string, unknown> = {
       ...scope,
       tzOffset: new Date().getTimezoneOffset(),

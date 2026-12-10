@@ -1,8 +1,8 @@
 # Start here
 
-These notes came with your ReconNotes server. They cover setting it up and connecting your devices. Edit or delete them freely: the server won't put them back.
+These notes came with your Reconnotes server. They cover setting it up and connecting your devices. Edit or delete them freely: the server won't put them back.
 
-1. [[Install the server]]: run ReconNotes on a Linux machine (systemd or Docker).
+1. [[Install the server]]: run Reconnotes on a Linux machine (systemd or Docker).
 2. [[Connect your devices]]: the iPhone / iPad app and web app, a key per device.
 3. HTTPS: browsers and iOS want it for the microphone, offline use and the clipboard. Pick one:
     - [[HTTPS with a private certificate]]: nothing extra needed; install a profile on each device once. Good for WireGuard or a home network.

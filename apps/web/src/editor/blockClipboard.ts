@@ -92,7 +92,7 @@ const decode = (s: string): Payload | null => {
   }
 }
 
-/** The clipboard contents: normal HTML and text for other apps, plus the payload for ReconNotes. */
+/** The clipboard contents: normal HTML and text for other apps, plus the payload for Reconnotes. */
 function clipboardContent(view: EditorView, slice: Slice, doc: Y.Doc): { html: string; text: string } {
   const { dom } = view.serializeForClipboard(slice)
   const wrap = document.createElement('div')
@@ -189,7 +189,7 @@ async function inlinePictures(html: string, blobs: Map<string, Blob>): Promise<s
 }
 
 /**
- * Copy some blocks with their pictures: the text (and ReconNotes' own copy,
+ * Copy some blocks with their pictures: the text (and Reconnotes' own copy,
  * to paste back as a checklist with its pictures), and the pictures as
  * pictures for other apps. Call it straight from a tap / release: browsers
  * only allow the clipboard then. Resolves to whether it worked.

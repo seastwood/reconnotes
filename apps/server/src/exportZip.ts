@@ -24,14 +24,14 @@ import { writeZip } from './zip'
  * One zip with every note as a Markdown file in its folders, plus the
  * pictures, recordings and files they contain (`_files/`) and each drawing as
  * a picture (`_drawings/`), linked from the notes. Opens in any Markdown app
- * (Obsidian, Bear, iA Writer, VS Code…) and imports back into ReconNotes.
+ * (Obsidian, Bear, iA Writer, VS Code…) and imports back into Reconnotes.
  */
 export function exportZip(store: Store, sync: SyncEngine): { zip: Buffer; notes: number } {
   sync.hocuspocus.flushPendingStores()
   const ws = sync.getDoc(WORKSPACE_DOC)
   const files: { name: string; data: Buffer; modified?: Date }[] = []
   if (!ws) return { zip: writeZip(files), notes: 0 }
-  const ROOT = 'ReconNotes'
+  const ROOT = 'Reconnotes'
   const folderPath = new Map<string, string>()
   const walk = (nodes: TreeNode[], base: string) => {
     for (const n of nodes) {

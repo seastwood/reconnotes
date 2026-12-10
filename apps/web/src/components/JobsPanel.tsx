@@ -196,7 +196,7 @@ export function JobsPanel({ onOpenNote, onBack, onToggleFolders, onHide, expande
       {/* the title on a line of its own, under the buttons – as in the notes list */}
       <h2 className="list-title">Jobs</h2>
       <div className="notes jobs-scroll">
-        {!isSyncConfigured() && <p className="empty-hint">Jobs run on your ReconNotes server. Connect one in Settings to use AI features.</p>}
+        {!isSyncConfigured() && <p className="empty-hint">Jobs run on your Reconnotes server. Connect one in Settings to use AI features.</p>}
         {error && isSyncConfigured() && <p className="jobs-error">Can’t reach the server: {error}</p>}
         {!error && isSyncConfigured() && <AiHealthLine trigger={`${runningJobs.map((j) => j.id).join(',')}|${finished.length}`} />}
         {paused && (

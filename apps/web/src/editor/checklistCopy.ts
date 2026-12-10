@@ -14,11 +14,11 @@ import { settings } from '../lib/settings'
  *
  * - Copying lists gives Markdown-style plain text ("- [ ] milk", "- [x] eggs",
  *   "- bread", "1. step"), which reads well anywhere and pastes back into
- *   ReconNotes, Obsidian, GitHub… as a real checklist. (Copying inside one
+ *   Reconnotes, Obsidian, GitHub… as a real checklist. (Copying inside one
  *   line still gives just the text.)
  * - Pasting such plain text turns it back into a checklist / list.
  * - Press and hold a checkbox, then let go, to copy that item (and its
- *   sub-items) – with its pictures, for other apps as well as ReconNotes.
+ *   sub-items) – with its pictures, for other apps as well as Reconnotes.
  */
 
 /** Blocks as Markdown-ish lines: lists keep their markers, the rest plain text. */

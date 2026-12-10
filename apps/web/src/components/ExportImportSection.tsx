@@ -19,7 +19,7 @@ export function ExportImportSection() {
     try {
       const res = await fetch(apiUrl('/api/export'), { headers: authHeaders() })
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Server error ${res.status}`)
-      const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'ReconNotes.zip'
+      const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'Reconnotes.zip'
       await saveBlob(await res.blob(), name)
       setMessage('✅ Exported. The zip has a Markdown file for every note, in its folders, with pictures, files and drawings.')
     } catch (e) {
@@ -42,7 +42,7 @@ export function ExportImportSection() {
     <div>
       <p className="hint">
         Your notes are never locked in. Export everything as Markdown files in their folders – they open in any notes or text app. Import
-        Markdown or a zip of it (from ReconNotes, Obsidian, Bear, Notion…) – folders, pictures, checklists and [[links]] come along – or documents
+        Markdown or a zip of it (from Reconnotes, Obsidian, Bear, Notion…) – folders, pictures, checklists and [[links]] come along – or documents
         ({IMPORT_KINDS}): each becomes a note you can edit, with its headings, lists, tables and pictures. Anything else is kept as a file.
       </p>
       <div className="row">

@@ -90,7 +90,7 @@ export function NotificationsSection() {
             <input type="checkbox" checked={local} onChange={(e) => void toggleLocal(e.target.checked)} />
             Notify me when a job I started here finishes or fails while the app is in the background
           </label>
-          {denied && <p className="hint">Notifications are blocked. Allow them for ReconNotes in {native ? 'the iPhone’s Settings › Notifications' : 'your browser’s site settings'}, then try again.</p>}
+          {denied && <p className="hint">Notifications are blocked. Allow them for Reconnotes in {native ? 'the iPhone’s Settings › Notifications' : 'your browser’s site settings'}, then try again.</p>}
           {native && (
             <p className="hint">
               iOS pauses the app soon after you leave it, so for jobs that finish later (or with the app closed) let your server send the
@@ -259,7 +259,7 @@ function PushSection() {
       )}
       {!app && v.ready && (
         <p className="hint">
-          Ready. Turn notifications on in the ReconNotes app on each iPhone / iPad (Settings › Notifications).
+          Ready. Turn notifications on in the Reconnotes app on each iPhone / iPad (Settings › Notifications).
           {v.devices.length > 0 && ` Registered: ${v.devices.map((d) => d.name).join(', ')}.`}
         </p>
       )}

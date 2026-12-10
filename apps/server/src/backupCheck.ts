@@ -92,7 +92,7 @@ export function checkBackup(config: Config, store: Store, name = listBackups(con
       if (!fs.existsSync(path.join(blobs, id.slice(-2), id))) out.missingAttachments++
     }
     if (out.missingAttachments) out.problems.push(`${out.missingAttachments} attachment${out.missingAttachments === 1 ? ' is' : 's are'} missing from the backup.`)
-    // the Markdown copy, readable without ReconNotes
+    // the Markdown copy, readable without Reconnotes
     try {
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as { notes?: number }
       const written = countFiles(path.join(dir, 'markdown'), '.md')

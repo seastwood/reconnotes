@@ -70,7 +70,7 @@ export function AskPanel({
 
   useEffect(() => {
     setError(null)
-    if (!isSyncConfigured()) return setError('Asking your notes uses the AI agents on your ReconNotes server – connect one in Settings.')
+    if (!isSyncConfigured()) return setError('Asking your notes uses the AI agents on your Reconnotes server – connect one in Settings.')
     // wait for the job list, so an earlier ask of the same question is found
     const asking = `${question}|${folders.join(',')}|${notes.join(',')}`
     if (!loaded || job || submitted === asking) return

@@ -377,7 +377,7 @@ export function App() {
   useEffect(() => noteOpened(nav.noteId), [nav.noteId])
   // iOS app: tapping a notification from the server opens what it's about
   useEffect(() => startPush({ note: (id) => openFromReminder.current(id), search: (q) => appRef.current.showSearch(q) }), [])
-  // iOS app: things shared to ReconNotes become notes
+  // iOS app: things shared to Reconnotes become notes
   useEffect(() => startShareInbox((id) => openFromReminder.current(id)), [])
   // widget, Siri / Shortcuts and home-screen shortcuts: new note, record, scan…
   const onLink = useRef<(a: LinkAction) => void>(() => undefined)

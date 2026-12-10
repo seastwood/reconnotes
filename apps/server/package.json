@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Self-hosted sync, backup, search and AI server for ReconNotes.",
+  "description": "Self-hosted sync, backup, search and AI server for Reconnotes.",
   "bin": {
     "reconnotes-server": "dist/index.js"
   },

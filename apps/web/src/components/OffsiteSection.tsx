@@ -45,7 +45,7 @@ export function OffsiteSection() {
   const test = () =>
     run('test', async () => {
       const r = await api<{ ok: boolean; error?: string }>('POST', '/api/offsite/test', s)
-      setResult(r.ok ? { ok: true, text: 'It works – ReconNotes can write there.' } : { ok: false, text: r.error ?? 'It didn’t work.' })
+      setResult(r.ok ? { ok: true, text: 'It works – Reconnotes can write there.' } : { ok: false, text: r.error ?? 'It didn’t work.' })
     })
   const copyNow = () =>
     run('copy', async () => {

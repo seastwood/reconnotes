@@ -8,8 +8,8 @@ import { onRecentNotes, recentNoteIds } from './recentNotes'
 import { isMarkdownFile, noteFromMarkdown } from './markdownNotes'
 
 /**
- * Things shared to ReconNotes (iOS share sheet, or "Open in / Copy to
- * ReconNotes" from other apps) wait in a native inbox; when the app opens
+ * Things shared to Reconnotes (iOS share sheet, or "Open in / Copy to
+ * Reconnotes" from other apps) wait in a native inbox; when the app opens
  * each share becomes a new note: links, text, pictures, recordings, files –
  * or goes at the end of the note picked in the share sheet (it offers your
  * pinned and recent notes, kept up to date here with setTargets).

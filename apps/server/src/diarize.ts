@@ -8,7 +8,7 @@ import { timeoutSignal } from './jobs'
  * ==============
  *
  * deploy/diarize.py, run next to the speech-to-text server, splits a recording
- * into turns by voice. ReconNotes looks for it on port 9402 of the speech
+ * into turns by voice. Reconnotes looks for it on port 9402 of the speech
  * server's address – nothing to set up in the app. Without it, transcripts
  * simply have no speakers.
  */
@@ -52,7 +52,7 @@ export async function diarize(
   try {
     // (how many people were there isn't asked of it: see mergeVoices)
     const q = new URLSearchParams()
-    // set in ReconNotes' AI settings (an older diarize.py ignores it and uses its own)
+    // set in Reconnotes' AI settings (an older diarize.py ignores it and uses its own)
     if (threshold !== undefined) q.set('threshold', String(threshold))
     const res = await fetch(`${base(hostOf(speechUrl))}/diarize${q.size ? `?${q}` : ''}`, {
       method: 'POST',

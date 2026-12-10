@@ -62,7 +62,7 @@ export interface WebImportResult {
   changed?: number
 }
 
-const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 ReconNotes'
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 Reconnotes'
 const MAX_HTML = 15 * 1024 * 1024
 const MAX_PICTURE = 25 * 1024 * 1024
 const MAX_PICTURES = 600

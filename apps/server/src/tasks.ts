@@ -105,7 +105,7 @@ export class Tasks {
       return n.toISOString().slice(0, 10).replace(/-/g, '')
     }
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
-    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ReconNotes//Due dates//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:ReconNotes', 'REFRESH-INTERVAL;VALUE=DURATION:PT1H', 'X-PUBLISHED-TTL:PT1H']
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Reconnotes//Due dates//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Reconnotes', 'REFRESH-INTERVAL;VALUE=DURATION:PT1H', 'X-PUBLISHED-TTL:PT1H']
     for (const t of this.list(allowed, { done: false })) {
       if (!t.due) continue
       const uid = crypto.createHash('sha1').update(`${t.noteId}|${t.i}|${t.text}`).digest('hex').slice(0, 24)

@@ -293,7 +293,7 @@ async function applePreview(data: Buffer, name: string, pictures: Pictures, html
   const jpg = entries.find((e) => /(^|\/)(preview\.jpg|QuickLook\/Thumbnail\.jpg)$/i.test(e.name))
   const pic = jpg ? pictures.add('preview.jpg', jpg.data()) : null
   if (!pic) return null
-  return `![](${pic})\n\nOnly the first page's preview could be read from ${escapeText(name)}. For all of its text, export it as Word, Excel or PowerPoint (File › Export To) and import that – or install LibreOffice on your ReconNotes server.\n`
+  return `![](${pic})\n\nOnly the first page's preview could be read from ${escapeText(name)}. For all of its text, export it as Word, Excel or PowerPoint (File › Export To) and import that – or install LibreOffice on your Reconnotes server.\n`
 }
 
 // --- XML helpers -----------------------------------------------------------------

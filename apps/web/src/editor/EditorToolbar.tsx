@@ -51,6 +51,7 @@ import {
   Undo2,
   ImagePlus,
   Download,
+  ClipboardCopy,
   Search,
   LayoutTemplate,
   ListTodo,
@@ -69,12 +70,12 @@ import {
   Tag,
 } from 'lucide-react'
 import { setNoteReadOnly, type ReadOnlyState } from '../lib/readOnly'
-import { getNotes, noteDocName, noteToMarkdown, readNote, updateNote } from '@reconnotes/core'
+import { getNotes, readNote, updateNote } from '@reconnotes/core'
 import { useUndoManager, useUndoState } from './undo'
 import { checklistInfo, setChecklistKind, uncheckAll } from './checklistKind'
 import { HIGHLIGHTS, TEXT_COLORS, highlight, highlightColor, lastHighlight, setTextColor, textColor } from './colors'
 import { insertFiles } from './nodes'
-import { saveBlob } from '../lib/files'
+import { copyNoteMarkdown, exportNoteMarkdown } from '../lib/noteBundle'
 import { checkForUpdates } from '../lib/webImport'
 import { RecordingError, setRecordingTarget, startRecording, stopRecording, useRecorderSaving, useRecording } from '../lib/recorder'
 import { cleanUpSelection, compileNote, convertAllHandwriting, noteAction } from '../lib/ai'
@@ -346,17 +347,20 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
     if (files.length) void insertFiles(editor, files)
   }
 
-  /** the note as a Markdown file: the share sheet in the iOS app (Save to Files, AirDrop…), a download on the web */
+  const noteTitle = () => ((meta?.get('title') as string) || 'Note')
+
+  /** the note as Markdown on the clipboard, with the text read from its handwriting, pictures and recordings */
+  const copyMarkdown = async () => {
+    const b = await copyNoteMarkdown(noteId, noteTitle())
+    const pics = (b.md.match(/\[(Picture|Drawing)[:\]]/g) ?? []).length + (b.md.match(/> ✍️/g) ?? []).length
+    showToast(pics ? 'Copied as Markdown. For the pictures too, use Export Markdown.' : 'Copied as Markdown')
+  }
+
+  /** the note as Markdown with its pictures and files: the share sheet in the iOS app, a zip (or the lone .md) on the web */
   const exportMarkdown = async () => {
-    const { handle, close } = sync.open(noteDocName(noteId))
-    try {
-      await handle.loaded
-      const md = noteToMarkdown(handle.doc)
-      const name = (((meta?.get('title') as string) || 'Note').split('\n')[0].replace(/[\\/:*?"<>|#]+/g, ' ').trim().slice(0, 80) || 'Note') + '.md'
-      await saveBlob(new Blob([md], { type: 'text/markdown' }), name)
-    } finally {
-      close()
-    }
+    const b = await exportNoteMarkdown(noteId, noteTitle())
+    if (b.as === 'zip') showToast(`Saved “${b.title}.zip”: the note and its ${b.files.length} file${b.files.length === 1 ? '' : 's'}`)
+    if (b.missing) showToast(`${b.missing} picture${b.missing === 1 ? '' : 's'} or file${b.missing === 1 ? ' isn’t' : 's aren’t'} on this device yet, so ${b.missing === 1 ? 'it was' : 'they were'} left out`)
   }
 
   return (
@@ -815,6 +819,9 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
                 <Printer size={16} /> {isNativeApp ? 'Share as PDF…' : 'Print / Save as PDF…'}
               </button>
             )}
+            <button onClick={() => (setMenu(null), void run('Copying…', copyMarkdown))}>
+              <ClipboardCopy size={16} /> Copy as Markdown
+            </button>
             <button onClick={() => (setMenu(null), void run('Exporting…', exportMarkdown))}>
               <Download size={16} /> Export Markdown
             </button>

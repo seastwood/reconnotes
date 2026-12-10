@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
-# Adds the "Share → ReconNotes" extension to the Xcode project:
-#   - a ShareExtension target with ReconNotes' code (ios/App/ShareExtension-src)
+# Adds the "Share → Reconnotes" extension to the Xcode project:
+#   - a ShareExtension target with Reconnotes' code (ios/App/ShareExtension-src)
 #   - embedded in the app, built with it, signed with the app's team
 #   - the App Group both need to hand shared items to the app
 #
@@ -73,7 +73,7 @@ ext.build_configurations.each do |config|
   s['PRODUCT_BUNDLE_IDENTIFIER'] = "#{bundle_id}.#{NAME}"
   s['INFOPLIST_FILE'] = "#{NAME}/Info.plist"
   s['GENERATE_INFOPLIST_FILE'] = 'YES'
-  s['INFOPLIST_KEY_CFBundleDisplayName'] = 'ReconNotes'
+  s['INFOPLIST_KEY_CFBundleDisplayName'] = 'Reconnotes'
   s['CODE_SIGN_ENTITLEMENTS'] = "#{NAME}/#{NAME}.entitlements"
   s['CODE_SIGN_STYLE'] = 'Automatic'
   s['DEVELOPMENT_TEAM'] = team if team
@@ -91,4 +91,4 @@ app.build_configurations.each { |c| c.build_settings['CODE_SIGN_ENTITLEMENTS'] |
 project.save
 puts "Share extension ready (#{bundle_id}.#{NAME}, App Group #{GROUP_ID})."
 puts team ? "Signed with team #{team}." : 'Open Xcode and pick your team for the ShareExtension target (Signing & Capabilities).'
-puts 'App Groups need a paid Apple developer account; with a free Apple ID use "Open in ReconNotes" instead.'
+puts 'App Groups need a paid Apple developer account; with a free Apple ID use "Open in Reconnotes" instead.'

@@ -162,7 +162,7 @@ const folderItem = (link: string, r: Reach, f: FolderData) =>
   `<li><a href="/s/${link}/f/${esc(f.id)}"><div class="t">📁 ${esc(f.name || 'Untitled folder')}</div><div class="d">${count(r, f.id)} note${count(r, f.id) === 1 ? '' : 's'}</div></a></li>`
 const noteItem = (link: string, n: NoteData) =>
   `<li><a href="/s/${link}/n/${esc(n.id)}"><div class="t">${n.pinned ? '📌 ' : ''}${esc(n.title || 'Untitled')}</div>${n.snippet ? `<div class="s">${esc(n.snippet)}</div>` : ''}<div class="d">${day(n.updatedAt || n.createdAt)}</div></a></li>`
-const withWho = (who: string) => `<div class="meta">Shared from ReconNotes${who ? ` with ${esc(who)}` : ''} · read-only, always up to date</div>`
+const withWho = (who: string) => `<div class="meta">Shared from Reconnotes${who ? ` with ${esc(who)}` : ''} · read-only, always up to date</div>`
 
 /** Everything shared with the person: their shared folders and notes. */
 function homePage(link: string, who: string, r: Reach): string {

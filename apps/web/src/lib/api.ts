@@ -1,8 +1,8 @@
 import { apiUrl, authHeaders, isSyncConfigured } from './settings'
 
-/** Call the ReconNotes server's JSON API; throws with the server's message. */
+/** Call the Reconnotes server's JSON API; throws with the server's message. */
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  if (!isSyncConfigured()) throw new Error('Connect a ReconNotes server in Settings first.')
+  if (!isSyncConfigured()) throw new Error('Connect a Reconnotes server in Settings first.')
   const res = await fetch(apiUrl(path), {
     method,
     headers: { ...authHeaders(), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },

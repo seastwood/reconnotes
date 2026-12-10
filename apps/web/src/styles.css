@@ -7597,14 +7597,3 @@ button.ask-chat-title:disabled {
   letter-spacing: 0.02em;
   line-height: 1;
 }
-.app-name-recon {
-  color: #8a6a2c;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .app-name-recon {
-    color: #d2b06c;
-  }
-}
-:root[data-theme='dark'] .app-name-recon {
-  color: #d2b06c;
-}

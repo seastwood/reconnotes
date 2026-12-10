@@ -77,7 +77,7 @@ export function SyncBadge() {
                 {s.state === 'unauthorized' && <p className="sync-warn">The server didn’t accept this device’s key – connect it again in Settings › Sync & devices.</p>}
               </>
             )}
-            {s.state === 'local' && <p className="hint">Connect a ReconNotes server in Settings to sync between devices and back up your notes.</p>}
+            {s.state === 'local' && <p className="hint">Connect a Reconnotes server in Settings to sync between devices and back up your notes.</p>}
             {s.state !== 'local' && (
               <button className="text" onClick={() => (sync.reconnect(), setOpen(false))}>
                 <RefreshCw size={14} /> Sync now
