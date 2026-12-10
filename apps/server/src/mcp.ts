@@ -6,6 +6,7 @@ import {
   WORKSPACE_DOC,
   YOUR_AI,
   YOUR_AI_NAME,
+  createNote,
   effectiveFolderId,
   findAiTasks,
   folderRules,
@@ -13,12 +14,15 @@ import {
   getStrokes,
   listFolders,
   noteDocName,
+  noteReadOnly,
   noteToMarkdown,
+  plainOf,
   readAiTask,
   setAiAttrs,
   type AiStatus,
   type AiTask,
   type FolderData,
+  type FolderRule,
   type NoteData,
 } from '@reconnotes/core'
 import type { AgentKeyRow, AgentKeys } from './agentKeys'
@@ -28,7 +32,10 @@ import type { SyncEngine } from './sync'
 import type { Notifier } from './notify'
 import { renderDrawingPng } from './ai'
 import { fitForAi } from './images'
-import { TaskError, changeTask, writeOutcome } from './aiTaskWrite'
+import { TaskError, changeTask, refreshMeta, writeOutcome } from './aiTaskWrite'
+import { markdownToNodes } from './importNotes'
+import { snapshotNow } from './versions'
+import { CONTEXT_TAG, allContext, contextFor, contextMarkdown, headingTrail, linkedNotes } from './mcpContext'
 import type { YourAi } from './yourAi'
 import { log } from './log'
 
@@ -42,10 +49,13 @@ import { log } from './log'
  * drawings as real images it can look at, and the text read from
  * handwriting, pictures and recordings – while it works on what you asked.
  *
- * Notes are read only. An app may also work on to-dos marked Ready for AI
- * (when its key allows it), and use the AI on the user's own server (yourAi.ts)
- * for lookups, text jobs and simple tasks. Each app has its own key
- * (agentKeys.ts) that sees only the folders chosen for it.
+ * Notes are read only unless the app's key may write: then it can add to a
+ * note or make a new one, in the folders it sees (a version is kept first, so
+ * any change can be undone). An app may also work on to-dos marked Ready for
+ * AI (when its key allows it), and use the AI on the user's own server
+ * (yourAi.ts) for lookups, text jobs and simple tasks. Each app has its own
+ * key (agentKeys.ts) that sees only the folders chosen for it. Notes tagged
+ * #ai-context tell it what to know first (mcpContext.ts).
  *
  * Transport: Streamable HTTP, stateless – each POST carries JSON-RPC and gets
  * a JSON answer (no server-sent stream is needed: nothing here runs long).
@@ -92,6 +102,7 @@ interface View {
   canRead: (n: NoteData) => boolean
   meta: Map<string, NoteData>
   liveFolders: Set<string>
+  rules: Map<string, FolderRule>
 }
 
 export function viewFor(sync: SyncEngine, key: AgentKeyRow): View {
@@ -136,7 +147,7 @@ export function viewFor(sync: SyncEngine, key: AgentKeyRow): View {
     if (!f) return key.all
     return allowed.has(f)
   }
-  return { key, folders, canRead, meta, liveFolders: live }
+  return { key, folders, canRead, meta, liveFolders: live, rules }
 }
 
 const day = (t: number) => new Date(t).toISOString().slice(0, 16).replace('T', ' ')
@@ -246,6 +257,36 @@ const TOOLS = [
         images: { type: 'boolean', default: true, description: 'Include the pictures and drawings as images (up to 12).' },
       },
       required: ['note'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_context',
+    title: 'Context for AI',
+    description: `What the user wants AI apps to know before working in a folder: their notes tagged #${CONTEXT_TAG} (who they are, where a project's code lives, how they like things done). One in a folder applies inside it; one in no folder applies everywhere. Read it before working in a folder you haven't been told about; claim_task gives a task's own.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        folder: { type: 'string', description: 'A folder id, name or path. Leave out (with no note) for every context note.' },
+        note: { type: 'string', description: 'Or: the context for this note’s folder (id or title).' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'recent_changes',
+    title: 'What changed',
+    description:
+      'What changed since a time: notes made or edited, and to-dos for AI that were handed over, taken, answered or finished. Pick up where you left off without listing everything again; the answer ends with the time to pass next time.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        since: { type: 'string', description: 'A time ("2026-12-10T09:00Z") or how long ago ("30m", "6h", "2d", "1w"). Default 24h.' },
+        folder: { type: 'string', description: 'Only this folder (id, name or path) and its subfolders.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+      },
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -369,6 +410,43 @@ const HAND_TO_HOME_AI = {
   inputSchema: { type: 'object', properties: { task: TASK_REF }, required: ['task'], additionalProperties: false },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }
+const WRITE_TOOLS = [
+  {
+    name: 'create_note',
+    title: 'Make a note',
+    description:
+      'Make a new note from Markdown (headings, lists, "- [ ]" to-dos, tables, links; [[Note title]] links to a note), in a folder this app may see. It is marked as written by you. Use it for something the user asked to keep, not for a task’s result (complete_task makes that note).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        markdown: { type: 'string', description: 'The note’s text, without its title.' },
+        folder: { type: 'string', description: 'A folder id, name or path. Needed unless this app sees only one folder.' },
+      },
+      required: ['title', 'markdown'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'append_to_note',
+    title: 'Add to a note',
+    description:
+      'Add Markdown at the end of a note (or at the end of one of its sections, under a heading). Nothing already there is changed, and the note as it was is kept in its version history, so the user can undo it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', description: 'The note’s id or title.' },
+        markdown: { type: 'string' },
+        under: { type: 'string', description: 'Optional: a heading in the note; the text goes at the end of that section.' },
+      },
+      required: ['note', 'markdown'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+]
+
 /** The tools for the user's AI this app may use (each needs the user's leave, and an AI it may run on). */
 async function homeAiTools(ctx: Ctx, key: AgentKeyRow) {
   if (!ctx.yourAi || !(key.askAi || key.aiWork || (key.aiTasks && key.tasks)) || !(await ctx.yourAi.availableForApps())) return []
@@ -379,7 +457,7 @@ async function homeAiTools(ctx: Ctx, key: AgentKeyRow) {
     ...(key.aiTasks && key.tasks ? [HAND_TO_HOME_AI] : []),
   ]
 }
-const toolsFor = async (ctx: Ctx, key: AgentKeyRow) => [...TOOLS, LIST_TASKS, ...(key.tasks ? TASK_TOOLS : []), ...(await homeAiTools(ctx, key))]
+const toolsFor = async (ctx: Ctx, key: AgentKeyRow) => [...TOOLS, LIST_TASKS, ...(key.tasks ? TASK_TOOLS : []), ...(key.write ? WRITE_TOOLS : []), ...(await homeAiTools(ctx, key))]
 
 const ago = (t: number | null, now = Date.now()) => {
   if (!t) return ''
@@ -451,16 +529,22 @@ async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, a
         if (t.status === 'working' && !t.stale) throw new ToolError(`${t.by ?? 'Another agent'} is working on this task.`)
         if (t.status !== 'ready' && !t.stale) throw new ToolError(`This task is ${taskState(t)} – only tasks marked Ready for AI can be claimed.`)
         setAiAttrs(t.el, { status: 'working', by: key.name, key: key.id, at: now, lease: now + LEASE_MS, note: null })
+        const trail = headingTrail(_doc, t.el)
+        const links = linkedNotes(v, t.el)
         return [
-          `Claimed. In “${n.title || 'Untitled'}” (${folderOf(v, n)}), the item reads:`,
+          `Claimed. In “${n.title || 'Untitled'}” (${folderOf(v, n)})${trail.length ? `, under ${trail.map((h) => `“${h}”`).join(' › ')}` : ''}, the item reads:`,
           ``,
           `- [ ] ${t.text}`,
           ...t.details.map((d) => `  ${d}`),
+          ...(links.length ? [``, `It links to: ${links.map((l) => `“${l.title || 'Untitled'}” (id: ${l.id})`).join(', ')}.`] : []),
           ``,
           `read_note("${n.id}") shows the whole note. When you're done: complete_task – or drop_task, or ask_user if you need something. update_task keeps your claim past 30 minutes.`,
         ].join('\n')
       })
-      return [{ type: 'text', text }]
+      // what the user wants AI apps to know about work in this folder
+      const { note } = taskRef(v, args.task)
+      const context = contextFor(ctx.sync, v, effectiveFolderId(note, v.liveFolders))
+      return [{ type: 'text', text: context.length && !text.startsWith('You already') ? `${text}\n\n## Context from the user (#${CONTEXT_TAG} notes)\n\n${contextMarkdown(context)}` : text }]
     }
     case 'update_task': {
       const progress = String(args.progress ?? '').trim().slice(0, 200)
@@ -578,6 +662,77 @@ async function callHomeAi(ctx: Ctx, yourAi: YourAi, v: View, key: AgentKeyRow, n
   throw new ToolError(`No tool called “${name}”.`)
 }
 
+/** "6h", "2d", "30m", "1w" or a time → when; nothing: a day ago. */
+function parseSince(x: unknown, now: number): number {
+  const s = String(x ?? '').trim()
+  if (!s) return now - 86_400_000
+  const m = /^(\d+(?:\.\d+)?)\s*(m|min|h|d|w)$/i.exec(s)
+  if (m) return now - Number(m[1]) * { m: 60_000, min: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }[m[2].toLowerCase() as 'm']
+  const t = Date.parse(s)
+  if (Number.isNaN(t)) throw new ToolError('Give since as a time ("2026-12-10T09:00Z") or how long ago ("30m", "6h", "2d", "1w").')
+  return Math.min(t, now)
+}
+
+/** Markdown → blocks for a note; [[Title]] links to a note this app may read. */
+function blocksFrom(v: View, md: string): Y.XmlElement[] {
+  const byTitle = new Map<string, string>()
+  for (const n of v.meta.values()) if (v.canRead(n) && n.title && !byTitle.has(n.title.toLowerCase())) byTitle.set(n.title.toLowerCase(), n.id)
+  return markdownToNodes(md, { attach: () => null, noteFor: (t) => byTitle.get(t.trim().toLowerCase()) ?? null })
+}
+
+/** Where a section ends: the index of the next heading of its level or higher (or the end). -1: no such heading. */
+function sectionEnd(root: Y.XmlFragment, heading: string): number {
+  const kids = root.toArray()
+  const want = heading.replace(/^#+\s*/, '').trim().toLowerCase()
+  const i = kids.findIndex((c) => c instanceof Y.XmlElement && c.nodeName === 'heading' && plainOf(c).trim().toLowerCase() === want)
+  if (i < 0) return -1
+  const level = Number((kids[i] as Y.XmlElement).getAttribute('level')) || 1
+  for (let j = i + 1; j < kids.length; j++) {
+    const c = kids[j]
+    if (c instanceof Y.XmlElement && c.nodeName === 'heading' && (Number(c.getAttribute('level')) || 1) <= level) return j
+  }
+  return kids.length
+}
+
+async function callWriteTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, args: Json): Promise<Content[]> {
+  if (!key.write) throw new ToolError('The user lets this app read only. They can allow it to write in Settings › AI agents › AI apps.')
+  const md = String(args.markdown ?? '').slice(0, MAX_TEXT).trim()
+  if (name === 'create_note') {
+    const title = String(args.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+    if (!title) throw new ToolError('Give the note a title.')
+    let folderId: string | null
+    if (args.folder) folderId = findFolder(v, args.folder)
+    else if (!key.all && key.folders.length === 1 && v.folders.has(key.folders[0])) folderId = key.folders[0]
+    else if (key.all) folderId = null
+    else throw new ToolError('Say which folder to put it in: list_folders shows them.')
+    if (folderId && v.rules.get(folderId)?.readOnlyBy) throw new ToolError(`The folder “${v.folders.get(folderId)?.path}” is read only.`)
+    let id = ''
+    await ctx.sync.change(WORKSPACE_DOC, (ws) => void (id = createNote(ws, { title, folderId })))
+    await ctx.sync.change(noteDocName(id), (doc) => {
+      getContent(doc).insert(0, [...blocksFrom(v, `# ${title}`), ...blocksFrom(v, `${md}\n\n*Written by ${key.name}*`)])
+    })
+    await refreshMeta(ctx, id, true)
+    return [{ type: 'text', text: `Made “${title}” (id: ${id}) in ${folderId ? `“${v.folders.get(folderId)?.path}”` : 'Notes (no folder)'}.` }]
+  }
+  // append_to_note
+  if (!md) throw new ToolError('Give the Markdown to add.')
+  const n = findNote(v, args.note)
+  if (noteReadOnly(n, v.rules).readOnly) throw new ToolError(`“${n.title || 'Untitled'}” is read only.`)
+  const docName = noteDocName(n.id)
+  const before = ctx.sync.getDoc(docName)
+  if (!before) throw new ToolError('That note couldn’t be opened.')
+  const under = String(args.under ?? '').trim()
+  if (under && sectionEnd(getContent(before), under) < 0) throw new ToolError(`“${n.title || 'Untitled'}” has no heading “${under}”. read_note shows its headings.`)
+  snapshotNow(ctx.store, docName, before, `Before ${key.name} added to it`)
+  await ctx.sync.change(docName, (doc) => {
+    const root = getContent(doc)
+    const at = under ? sectionEnd(root, under) : -1
+    root.insert(at < 0 ? root.length : at, blocksFrom(v, md))
+  })
+  await refreshMeta(ctx, n.id, true)
+  return [{ type: 'text', text: `Added to “${n.title || 'Untitled'}”${under ? ` under “${under}”` : ''}. The note as it was is in its version history.` }]
+}
+
 async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): Promise<Content[]> {
   const v = viewFor(ctx.sync, key)
   if (name === 'list_tasks' || (key.tasks && TASK_TOOLS.some((t) => t.name === name))) {
@@ -585,6 +740,7 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
     if (r) return r
   }
   if (ctx.yourAi && (HOME_AI_TOOLS.some((t) => t.name === name) || name === HAND_TO_HOME_AI.name)) return callHomeAi(ctx, ctx.yourAi, v, key, name, args)
+  if (WRITE_TOOLS.some((t) => t.name === name)) return callWriteTool(ctx, v, key, name, args)
   const num = (x: unknown, d: number, max: number) => Math.max(0, Math.min(max, Number.isFinite(Number(x)) ? Math.floor(Number(x)) : d))
   switch (name) {
     case 'list_folders': {
@@ -599,6 +755,51 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
       const rows = [...v.folders].sort((a, b) => a[1].path.localeCompare(b[1].path)).map(([id, f]) => `- ${f.path} (id: ${id}) – ${count.get(id) ?? 0} note${count.get(id) === 1 ? '' : 's'}`)
       if (key.all && loose) rows.push(`- Notes in no folder – ${loose}`)
       return [{ type: 'text', text: rows.length ? rows.join('\n') : 'No folders are shared with this app yet. In Reconnotes: Settings › AI apps.' }]
+    }
+    case 'get_context': {
+      const list = args.note
+        ? contextFor(ctx.sync, v, effectiveFolderId(findNote(v, args.note), v.liveFolders))
+        : args.folder
+          ? contextFor(ctx.sync, v, findFolder(v, args.folder))
+          : allContext(ctx.sync, v)
+      if (!list.length)
+        return [
+          {
+            type: 'text',
+            text: `No context notes${args.note || args.folder ? ' for that' : ''}. The user can tag a note #${CONTEXT_TAG}: in a folder, it applies to that folder and the folders inside it; in no folder, to everything.`,
+          },
+        ]
+      return [{ type: 'text', text: contextMarkdown(list) }]
+    }
+    case 'recent_changes': {
+      const now = Date.now()
+      const since = parseSince(args.since, now)
+      const fid = findFolder(v, args.folder)
+      const inside = fid ? within(v, fid) : null
+      const limit = num(args.limit, 50, 200) || 50
+      const notes = [...v.meta.values()].filter((n) => v.canRead(n) && (!inside || inside.has(effectiveFolderId(n, v.liveFolders) ?? '')))
+      const edited = notes.filter((n) => n.updatedAt >= since || n.createdAt >= since).sort((a, b) => b.updatedAt - a.updatedAt)
+      const tasks: { at: number; line: string }[] = []
+      for (const n of notes) {
+        const doc = ctx.sync.getDoc(noteDocName(n.id))
+        if (!doc) continue
+        for (const t of findAiTasks(doc, now)) if (t.at && t.at >= since) tasks.push({ at: t.at, line: `- ${n.id}:${t.id} – ${t.text || '(empty item)'}\n  in “${n.title || 'Untitled'}” · ${taskState(t)}, ${ago(t.at, now)}` })
+      }
+      tasks.sort((a, b) => b.at - a.at)
+      const iso = (t: number) => new Date(t).toISOString().slice(0, 16) + 'Z'
+      const more = (shown: number, all: number) => (all > shown ? `\n…and ${all - shown} more.` : '')
+      const parts = [`Since ${iso(since)}:`]
+      parts.push(
+        edited.length
+          ? `\n## Notes made or edited (${edited.length})\n${edited
+              .slice(0, limit)
+              .map((n) => `- ${n.title || 'Untitled'} (id: ${n.id}) – ${folderOf(v, n)}, ${n.createdAt >= since ? 'new' : 'edited'} ${ago(n.updatedAt, now)}`)
+              .join('\n')}${more(Math.min(limit, edited.length), edited.length)}`
+          : '\nNo notes made or edited.',
+      )
+      parts.push(tasks.length ? `\n## To-dos for AI that changed (${tasks.length})\n${tasks.slice(0, limit).map((t) => t.line).join('\n')}${more(Math.min(limit, tasks.length), tasks.length)}` : '\nNo to-dos for AI changed.')
+      parts.push(`\nAs of ${new Date(now).toISOString()}: pass since="${new Date(now).toISOString()}" next time.`)
+      return [{ type: 'text', text: parts.join('\n') }]
     }
     case 'list_notes': {
       const fid = findFolder(v, args.folder)
@@ -717,16 +918,23 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
 
 async function instructions(ctx: Ctx, key: AgentKeyRow): Promise<string> {
   const home = (await homeAiTools(ctx, key)).map((t) => t.name).filter((n) => n !== 'home_ai_result')
+  const context = allContext(ctx.sync, viewFor(ctx.sync, key))
   return (
-    'Reconnotes is the user’s notes app. Use these tools to find and read their notes: list_folders to see what is shared, list_notes and search_notes to find notes, read_note for a whole note with its pictures. ' +
+    'Reconnotes is the user’s notes app. Use these tools to find and read their notes: list_folders to see what is shared, list_notes and search_notes to find notes, read_note for a whole note with its pictures, recent_changes for what changed since you last looked. ' +
     'The user hands to-do items to AI by marking them “Ready for AI”; list_tasks shows them. ' +
     (key.tasks
-      ? 'To work on one: claim_task, do the work, then complete_task (or drop_task, or ask_user when you need the user). Claim only what you will work on now; report progress with update_task on long tasks. Notes themselves are read only.'
-      : 'This app may only read: it can’t claim or finish tasks.') +
+      ? 'To work on one: claim_task (it gives the item, where it sits in its note and the user’s context for its folder), do the work, then complete_task (or drop_task, or ask_user when you need the user). Claim only what you will work on now; report progress with update_task on long tasks. '
+      : 'This app can’t claim or finish tasks. ') +
+    (key.write
+      ? 'You may add to notes (append_to_note) and make notes (create_note) when the user asks you to keep something; each change can be undone from the note’s history. '
+      : 'Notes themselves are read only. ') +
     (home.length
-      ? ` The user also runs their own AI on the server (${home.join(', ')}): it costs none of your tokens, so give it lookups across many notes, routine text jobs and simple tasks, and check what matters. It is limited to ${ctx.yourAi!.appsSettings().perHour} requests an hour.`
-      : '')
-  )
+      ? `The user also runs their own AI on the server (${home.join(', ')}): it costs none of your tokens, so give it lookups across many notes, routine text jobs and simple tasks, and check what matters. It is limited to ${ctx.yourAi!.appsSettings().perHour} requests an hour.`
+      : '') +
+    (context.length
+      ? `\n\nWhat the user wants you to know (their notes tagged #${CONTEXT_TAG}; one in a folder applies to work in that folder; get_context gives them again):\n\n${contextMarkdown(context)}`
+      : `\n\nThe user can tag a note #${CONTEXT_TAG} to tell you what to know before working in its folder; get_context reads them.`)
+  ).trim()
 }
 
 async function answer(ctx: Ctx, key: AgentKeyRow, msg: RpcRequest): Promise<Json | null> {

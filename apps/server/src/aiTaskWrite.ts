@@ -50,12 +50,14 @@ export async function changeTask<T>(ctx: Ctx, noteId: string, aiId: string, fn: 
   return out as T
 }
 
-/** A note's title, preview and tags in the list, after the server wrote in it. */
-async function refreshMeta(ctx: Ctx, noteId: string) {
+/** A note's title, preview and tags in the list, after the server wrote in it (`edited`: and its time of last edit). */
+export async function refreshMeta(ctx: Pick<Ctx, 'sync'>, noteId: string, edited = false) {
   const d = ctx.sync.getDoc(noteDocName(noteId))
   if (!d) return
   const ex = extractNote(d)
-  await ctx.sync.change(WORKSPACE_DOC, (ws) => updateNote(ws, noteId, { title: ex.title, snippet: ex.snippet, tags: ex.tags, links: ex.links }))
+  await ctx.sync.change(WORKSPACE_DOC, (ws) =>
+    updateNote(ws, noteId, { title: ex.title, snippet: ex.snippet, tags: ex.tags, links: ex.links, ...(edited ? { updatedAt: Date.now() } : {}) }),
+  )
 }
 
 /** Paragraphs (from Markdown) to put under an item. */

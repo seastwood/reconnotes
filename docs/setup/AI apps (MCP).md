@@ -11,17 +11,33 @@ Your subscription or tokens in that app pay for the AI. Your Reconnotes server o
 - **search_notes**: the same search as the app's. It covers typed text, handwriting, text in pictures and PDFs, and transcripts. With an embedding model it also finds notes by meaning.
 - **read_note**: a whole note as Markdown, with to-dos as `- [ ]` and `- [x]`, the text read from its handwriting, pictures and recordings, and its pictures and drawings as images.
 
+- **get_context**: your notes tagged `#ai-context` (see *Tell AI apps what to know* below).
+- **recent_changes**: notes made or edited, and to-dos for AI that changed, since a time such as "6h" or "2d". An app picks up where it left off without listing everything again.
+
 - **list_tasks**: the to-dos handed to AI, with their state.
 
 An app whose key has **May work on tasks** ticked can also take those to-dos:
 
-- **claim_task**: takes a *Ready for AI* to-do. It shows *working* in the note at once, and no other app can take it. A claim lasts 30 minutes, and each update renews it.
+- **claim_task**: takes a *Ready for AI* to-do. It shows *working* in the note at once, and no other app can take it. A claim lasts 30 minutes, and each update renews it. The app gets the to-do, the headings it sits under, the notes it links to, and your context notes for its folder.
 - **update_task**: a progress line under the to-do.
 - **complete_task**: ticks the to-do and writes a short summary under it. A longer result goes in its own note, *Result: …*, in the same folder, linked from the to-do.
 - **drop_task**: gives the to-do up and says why.
 - **ask_user**: writes a question under the to-do and waits for your answer.
 
-Your devices get a notification when a task is done, dropped or has a question. Before an app writes in a note, Reconnotes saves a version, so *Versions* can always take it back. An app can't change your text, delete notes, or touch anything it wasn't given. A key without *May work on tasks* is read only.
+An app whose key has **May add to notes and make new ones** ticked (off unless you tick it) can also write, when you ask it to keep something:
+
+- **create_note**: a new note from Markdown, in a folder it may see, marked *Written by* the app.
+- **append_to_note**: adds to the end of a note, or to the end of one of its sections (under a heading). Nothing already there changes.
+
+Your devices get a notification when a task is done, dropped or has a question. Before an app writes in a note, Reconnotes saves a version, so *Versions* can always take it back. An app can't change or delete your text, delete notes, write in a read-only folder, or touch anything it wasn't given. A key with neither *May work on tasks* nor *May add to notes* is read only.
+
+## Tell AI apps what to know
+
+Put `#ai-context` in a note to make it context for AI apps: who you are, where a project's code lives and which branch to use, how you like answers. An app gets these notes as soon as it connects, again with each to-do it takes, and with **get_context**.
+
+- A context note **in a folder** applies to that folder and every folder inside it. For example, a note in *Reconnotes Claude Ready Prompts* saying "The code is github.com/you/reconnotes, branch main" means Claude starts every to-do there in the right place.
+- A context note **in no folder** applies everywhere, but only apps that may read every note get it.
+- An app only gets the context notes it's allowed to read.
 
 ## Your own AI helps
 

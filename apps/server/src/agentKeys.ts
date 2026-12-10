@@ -29,6 +29,8 @@ export interface AgentKeyRow {
   aiWork: boolean
   /** may pass to-dos on to your AI (with `tasks`) */
   aiTasks: boolean
+  /** may add to notes and make notes, in the folders it sees */
+  write: boolean
   createdAt: number
   lastSeen: number | null
   /** the last thing it did ("search_notes", "read_note"…) */
@@ -50,7 +52,7 @@ const hash = (token: string) => crypto.createHash('sha256').update(token).digest
 const FOLDER_ID = /^[a-z0-9]{8,64}$/
 
 /** what a key may do, besides reading (each off unless given) */
-export const KEY_PERMISSIONS = ['tasks', 'askAi', 'aiWork', 'aiTasks'] as const
+export const KEY_PERMISSIONS = ['tasks', 'askAi', 'aiWork', 'aiTasks', 'write'] as const
 export type KeyPermission = (typeof KEY_PERMISSIONS)[number]
 export type KeyAccess = { all: boolean; folders: string[] } & Record<KeyPermission, boolean>
 

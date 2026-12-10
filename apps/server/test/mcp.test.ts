@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import type { AddressInfo } from 'node:net'
 import * as Y from 'yjs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { WORKSPACE_DOC, createFolder, createNote, getContent, noteDocName, updateFolder } from '@reconnotes/core'
+import { WORKSPACE_DOC, createFolder, createNote, getContent, noteDocName, updateFolder, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
 
@@ -112,7 +112,7 @@ describe('MCP for AI apps', () => {
     const note = await fetch(`${base}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${workKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })
     expect(note.status).toBe(202)
     const list = await rpc(workKey, 'tools/list')
-    expect(list.body.result.tools.map((t: { name: string }) => t.name)).toEqual(['list_folders', 'list_notes', 'search_notes', 'read_note', 'list_tasks'])
+    expect(list.body.result.tools.map((t: { name: string }) => t.name)).toEqual(['list_folders', 'list_notes', 'search_notes', 'read_note', 'get_context', 'recent_changes', 'list_tasks'])
     expect((await fetch(`${base}/mcp`, { headers: { Authorization: `Bearer ${workKey}` } })).status).toBe(405)
   })
 
@@ -313,5 +313,111 @@ describe('tasks for AI', () => {
     expect((await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000003' })).isError).toBeFalsy()
     expect(items().aitask0000003).toMatchObject({ aiStatus: 'working', aiBy: 'Home Ollama' })
     expect((await tool(worker, 'complete_task', { task: 'notemcptasks0001:aitask0000003', summary: 'late' })).isError).toBe(true)
+  })
+})
+
+describe('context, richer claims, writing and what changed', () => {
+  let worker = ''
+  let writer = ''
+  let reader = ''
+  const heading = (t: string, level: number) => {
+    const h = new Y.XmlElement('heading')
+    h.setAttribute('level', level as unknown as string)
+    h.insert(0, [new Y.XmlText(t)])
+    return h
+  }
+  const tag = (id: string, tags: string[]) => app.sync.change(WORKSPACE_DOC, (ws) => updateNote(ws, id, { tags }))
+
+  beforeAll(async () => {
+    // context for everything, for Work, for Website, and one in Home (not shared with the worker)
+    await addNote('notemcpctxall001', null, 'About me', [para('I am Sam. Answer briefly. #ai-context')])
+    await addNote('notemcpctxwork01', F.work, 'Work context', [para('Code lives at github.com/sam/site, branch main.')])
+    await addNote('notemcpctxsite01', F.site, 'Website context', [para('Use British spelling on the website.')])
+    await addNote('notemcpctxhome01', F.home, 'Home context', [para('The garden is private.')])
+    for (const id of ['notemcpctxall001', 'notemcpctxwork01', 'notemcpctxsite01', 'notemcpctxhome01']) await tag(id, ['ai-context'])
+    // a to-do under headings, linking to another note
+    const item = new Y.XmlElement('taskItem')
+    item.setAttribute('checked', false as unknown as string)
+    item.setAttribute('aiId', 'aitaskctx00001')
+    item.setAttribute('aiStatus', 'ready')
+    const p = new Y.XmlElement('paragraph')
+    const link = new Y.XmlElement('noteLink')
+    link.setAttribute('noteId', 'notemcpbugs00001')
+    link.setAttribute('title', 'Website bugs')
+    p.insert(0, [new Y.XmlText('Fix what is in '), link])
+    item.insert(0, [p])
+    const list = new Y.XmlElement('taskList')
+    list.insert(0, [item])
+    await addNote('notemcpplan00001', F.site, 'Release plan', [heading('December', 1), heading('Old', 2), para('done'), heading('This week', 2), list, heading('Notes', 1), para('end')])
+    worker = (await api('POST', '/api/agent-keys', { name: 'Claude Code', folders: [F.work], tasks: true })).body.token
+    writer = (await api('POST', '/api/agent-keys', { name: 'Writer', folders: [F.site], write: true })).body.token
+    reader = (await api('POST', '/api/agent-keys', { name: 'Reader', folders: [F.work] })).body.token
+  })
+
+  it('tells an app the context it may read when it connects, nearest folder last', async () => {
+    const init = (await rpc(worker, 'initialize', { protocolVersion: '2025-06-18' })).body.result.instructions as string
+    expect(init).toContain('github.com/sam/site')
+    expect(init).toContain('British spelling')
+    expect(init).not.toContain('garden') // Home isn't shared with it
+    expect(init).not.toContain('I am Sam') // a note in no folder: only keys that see every note
+    const all = (await rpc((await api('POST', '/api/agent-keys', { name: 'All', all: true })).body.token, 'initialize', {})).body.result.instructions as string
+    expect(all).toContain('I am Sam. Answer briefly.')
+    expect(all).not.toContain('briefly. #ai-context') // the tag itself says nothing to the app
+    const ctx = text(await tool(worker, 'get_context', { folder: 'Website' }))
+    expect(ctx.indexOf('github.com/sam/site')).toBeLessThan(ctx.indexOf('British spelling'))
+    expect(text(await tool(worker, 'get_context', { folder: 'Work' }))).not.toContain('British')
+  })
+
+  it('a claim says where the item sits, what it links to, and the context for its folder', async () => {
+    const c = text(await tool(worker, 'claim_task', { task: 'notemcpplan00001:aitaskctx00001' }))
+    expect(c).toContain('under “December” › “This week”')
+    expect(c).not.toContain('“Old”')
+    expect(c).toContain('It links to: “Website bugs” (id: notemcpbugs00001)')
+    expect(c).toContain('## Context from the user')
+    expect(c).toContain('British spelling')
+  })
+
+  it('only a key allowed to write gets the tools that write', async () => {
+    const names = async (k: string) => (await rpc(k, 'tools/list')).body.result.tools.map((t: { name: string }) => t.name)
+    expect(await names(writer)).toEqual(expect.arrayContaining(['create_note', 'append_to_note', 'get_context', 'recent_changes']))
+    expect(await names(worker)).not.toContain('create_note')
+    expect((await rpc(reader, 'tools/call', { name: 'append_to_note', arguments: { note: 'Work plan zebra', markdown: 'x' } })).body.error).toBeTruthy()
+  })
+
+  it('makes a note in its folder, marked as its own', async () => {
+    const r = text(await tool(writer, 'create_note', { title: 'Meeting summary', markdown: '- Ship on Friday\n- See [[Website bugs]]' }))
+    expect(r).toContain('Made “Meeting summary”')
+    const made = [...app.sync.noteMeta().values()].find((n) => n.title === 'Meeting summary')!
+    expect(made.folderId).toBe(F.site)
+    expect(made.links).toContain('notemcpbugs00001')
+    const read = text(await tool(writer, 'read_note', { note: made.id }))
+    expect(read).toContain('Ship on Friday')
+    expect(read).toContain('Written by Writer')
+    expect((await tool(writer, 'create_note', { title: 'Elsewhere', markdown: 'x', folder: 'Home' })).isError).toBe(true)
+  })
+
+  it('adds to a note, at the end or under a heading, keeping the note as it was', async () => {
+    const r = await tool(writer, 'append_to_note', { note: 'Release plan', markdown: 'Moved to Monday.', under: 'This week' })
+    expect(r.isError).toBeFalsy()
+    const blocks = getContent(app.sync.getDoc(noteDocName('notemcpplan00001'))!)
+      .toArray()
+      .map((b) => (b as Y.XmlElement).toString())
+    const at = blocks.findIndex((b) => b.includes('Moved to Monday.'))
+    expect(at).toBeGreaterThan(blocks.findIndex((b) => b.includes('This week')))
+    expect(at).toBeLessThan(blocks.findIndex((b) => b.includes('>Notes<')))
+    await tool(writer, 'append_to_note', { note: 'Release plan', markdown: 'The very end.' })
+    expect(getContent(app.sync.getDoc(noteDocName('notemcpplan00001'))!).toArray().at(-1)!.toString()).toContain('The very end.')
+    expect((await tool(writer, 'append_to_note', { note: 'Release plan', markdown: 'x', under: 'Nowhere' })).isError).toBe(true)
+    expect(JSON.stringify((await api('GET', '/api/notes/notemcpplan00001/versions')).body)).toContain('Before Writer added to it')
+  })
+
+  it('says what changed since a time', async () => {
+    const r = text(await tool(writer, 'recent_changes', { since: '1h' }))
+    expect(r).toContain('Meeting summary')
+    expect(r).toContain('Release plan')
+    expect(r).toContain('notemcpplan00001:aitaskctx00001')
+    expect(r).toMatch(/pass since="\d{4}-/)
+    expect(text(await tool(writer, 'recent_changes', { since: new Date(Date.now() + 60_000).toISOString() }))).toContain('No notes made or edited.')
+    expect((await tool(writer, 'recent_changes', { since: 'yesterday-ish' })).isError).toBe(true)
   })
 })

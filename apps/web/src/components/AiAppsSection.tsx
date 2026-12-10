@@ -13,6 +13,7 @@ interface AgentKey {
   askAi: boolean
   aiWork: boolean
   aiTasks: boolean
+  write: boolean
   createdAt: number
   lastSeen: number | null
   lastTool: string | null
@@ -34,8 +35,8 @@ interface Payload {
   folders: Folder[]
   yourAi?: YourAiInfo
 }
-type Perms = { tasks: boolean; askAi: boolean; aiWork: boolean; aiTasks: boolean }
-const permsOf = (k: Perms): Perms => ({ tasks: k.tasks, askAi: k.askAi, aiWork: k.aiWork, aiTasks: k.aiTasks })
+type Perms = { tasks: boolean; askAi: boolean; aiWork: boolean; aiTasks: boolean; write: boolean }
+const permsOf = (k: Perms): Perms => ({ tasks: k.tasks, askAi: k.askAi, aiWork: k.aiWork, aiTasks: k.aiTasks, write: k.write })
 
 const TOOL_WORDS: Record<string, string> = {
   connect: 'connected',
@@ -43,6 +44,10 @@ const TOOL_WORDS: Record<string, string> = {
   list_notes: 'listed notes',
   search_notes: 'searched',
   read_note: 'read a note',
+  get_context: 'read your context notes',
+  recent_changes: 'looked at what changed',
+  create_note: 'made a note',
+  append_to_note: 'added to a note',
   list_tasks: 'looked at tasks',
   claim_task: 'took a task',
   update_task: 'reported progress',
@@ -132,7 +137,9 @@ export function AiAppsSection() {
   const info = data?.yourAi
   const access = (k: AgentKey) =>
     (k.all ? 'All notes' : k.folders.map((id) => names.get(id)).filter(Boolean).join(', ') || 'No folders (they were deleted)') +
-    (k.tasks ? ' · works on tasks' : ' · read only') +
+    (k.tasks ? ' · works on tasks' : '') +
+    (k.write ? ' · writes notes' : '') +
+    (!k.tasks && !k.write ? ' · read only' : '') +
     (info?.available && (k.askAi || k.aiWork || (k.aiTasks && k.tasks))
       ? ` · uses your AI (${[k.askAi && 'asks', k.aiWork && 'jobs', k.aiTasks && k.tasks && 'to-dos'].filter(Boolean).join(', ')})`
       : '')
@@ -227,7 +234,7 @@ export function AiAppsSection() {
       )}
       {!editing && (
         <div className="row">
-          <button onClick={() => (setAdded(null), setEditing({ id: null, name: '', all: false, folders: new Set(), tasks: true, askAi: true, aiWork: true, aiTasks: true }))}>
+          <button onClick={() => (setAdded(null), setEditing({ id: null, name: '', all: false, folders: new Set(), tasks: true, askAi: true, aiWork: true, aiTasks: true, write: false }))}>
             <Plus size={15} /> Connect an AI app
           </button>
         </div>
@@ -270,6 +277,11 @@ export function AiAppsSection() {
             <input type="checkbox" checked={editing.tasks} onChange={(e) => setEditing({ ...editing, tasks: e.target.checked })} />
             It may work on to-dos marked Ready for AI: take them, then tick them off with its result, drop them, or ask you something
           </label>
+          <label className="check ai-app-tasks">
+            <input type="checkbox" checked={editing.write} onChange={(e) => setEditing({ ...editing, write: e.target.checked })} />
+            It may add to notes and make new ones in these folders, when you ask it to keep something (a version is saved first, so you can undo it)
+          </label>
+          <div className="ai-app-sub">Tip: tag a note #ai-context to tell AI apps what to know first – where a project's code lives, how you like things done. It applies to its folder and the folders inside it.</div>
           {info?.available && (
             <div className="ai-app-yourai">
               <div className="ai-app-sub">With your AI (it costs the app none of its tokens):</div>
