@@ -68,8 +68,24 @@ export interface McpAiInput {
   text?: string
 }
 
+/**
+ * Your AI here only writes text, yet small models often say they ran something
+ * ("Committed and pushed.") when nothing ran. Such a reply is flagged, so it
+ * isn't taken for done work.
+ */
+const FIRST_PERSON_DONE = /\b(?:I(?:'ve| have)?|I’ve)\s+(?:\w+\s+){0,2}(?:committed|pushed|merged|deployed|installed|restarted|executed|ran|rebased|uploaded|sent|emailed)\b|\b(?:changes|code|it|everything|branch|commit)\s+(?:has|have|was|were|is|are)\s+(?:now\s+|been\s+|successfully\s+)*(?:committed|pushed|merged|deployed)\b|^\W*(?:done[.!]?\s*)?(?:committed|pushed|merged|deployed)\b/im
+export const NOTHING_RAN = '⚠ Your AI can’t run commands, so nothing was run:'
+export function claimsAction(text: string): boolean {
+  return FIRST_PERSON_DONE.test(text)
+}
+
 /** What your AI's reply to a to-do comes to. */
 export function parseTaskReply(raw: string): { status: 'done' | 'dropped' | 'question'; words: string; details: string } {
+  const out = readTaskReply(raw)
+  if (out.status === 'done' && claimsAction(`${out.words}\n${out.details}`)) return { ...out, words: `${NOTHING_RAN} ${out.words}`.slice(0, 600) }
+  return out
+}
+function readTaskReply(raw: string): { status: 'done' | 'dropped' | 'question'; words: string; details: string } {
   const text = stripThinking(raw)
     .replace(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i, '$1')
     .trim()
@@ -309,7 +325,9 @@ ${task.details.map((d) => `  ${d}`).join('\n')}
 
 (Lines under the to-do may hold earlier questions, marked ❓, with the user's answers below them.)
 
-Do it now, as well as you can, in this one reply. You can't browse the web, run code or do anything outside this reply: produce the result as text – an answer, a draft, a list, a plan, a summary. Be practical and complete, without filler.
+Do it now, as well as you can, in this one reply. You can't browse the web, run code or commands, or do anything outside this reply: produce the result as text – an answer, a draft, a list, a plan, a summary. Be practical and complete, without filler.
+
+Never say you did something you can't do here: you haven't run, committed, pushed, merged, installed, deployed or sent anything. If the to-do asks for that (git, a server, a terminal, an email), write the exact steps or commands for the user to run, and start the summary with "Steps for you:".
 
 The note it's in, for context:
 <<<

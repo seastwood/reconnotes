@@ -46,7 +46,16 @@ export interface GitStatus {
   branches: string[]
   defaultBranch: string | null
   github: 'ok' | 'signed-out' | 'missing' | null
+  /** git knows who commits */
+  identity: boolean
 }
+/** Connect GitHub in the app (server: githubLogin.ts) */
+export type GithubLogin =
+  | { state: 'idle' }
+  | { state: 'waiting'; code: string; url: string; expiresAt: number }
+  | { state: 'finishing' }
+  | { state: 'done'; login: string | null; identity: string | null }
+  | { state: 'failed'; error: string }
 export interface Session {
   name: string
   label: string

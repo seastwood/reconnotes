@@ -7,6 +7,7 @@ import { canIndentAt, indentAt } from './indent'
 import { useEffect, useRef, useState } from 'react'
 import { insertModel3d } from './model3d'
 import { Popover } from '../components/Popover'
+import { MenuGroup } from '../components/MenuGroup'
 import { useEditorState, type Editor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import type { Node as PMNode } from '@tiptap/pm/model'
@@ -245,6 +246,10 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
   const yourAi = useYourAi()
   const { canUndo, canRedo } = useUndoState(um)
   const [menu, setMenu] = useState<'style' | 'more' | 'table' | 'lists' | 'format' | 'color' | null>(null)
+  // the ⋯ menu's open submenu (one at a time); closed again whenever the menu closes
+  const [sub, setSub] = useState<string | null>(null)
+  const toggleSub = (g: string) => setSub((s) => (s === g ? null : g))
+  useEffect(() => setSub(null), [menu])
   // the chat open on this note (the button shows it's on, and closes it)
   const chatOpen = useStore(askChat, (s) => Boolean(s.target?.noteId === noteId && !s.browsing && !s.hidden))
   const [busy, setBusy] = useState<string | null>(null)
@@ -692,56 +697,6 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
                 <div className="menu-sep" />
               </>
             )}
-            <div className="menu-label">AI</div>
-            <button
-              disabled={Boolean(busy)}
-              title="Compile into a clean document with AI (handwriting + typing)"
-              onClick={() => (setMenu(null), void run('Compiling…', async () => onOpenNote(await compileNote(editor, noteId))))}
-            >
-              <Sparkles size={16} /> Compile into a clean document
-            </button>
-            {!readOnly && (
-              <>
-            <button onClick={() => (setMenu(null), void run('Summarising…', () => noteAction(editor, noteId, 'summary')))}>
-              <ScrollText size={16} /> Summarise note
-            </button>
-            <button onClick={() => (setMenu(null), void run('Finding to-dos…', () => noteAction(editor, noteId, 'todos')))}>
-              <ListTodo size={16} /> Extract to-dos
-            </button>
-            <button onClick={() => (setMenu(null), void run('Asking…', () => suggestTitle(noteId)))} title="A title and #tags from your AI – shown above the note to use or leave">
-              <Tag size={16} /> Suggest a title and tags
-            </button>
-            <button onClick={() => (setMenu(null), void run('Cleaning up…', () => cleanUpSelection(editor, noteId)))} title="Fix spelling, grammar and clarity of the selected text">
-              <WandSparkles size={16} /> Clean up wording{editor.state.selection.empty ? ' (select text first)' : ''}
-            </button>
-              </>
-            )}
-            {source && !readOnly && (
-              <button onClick={() => (setMenu(null), void tidy())} title="Take out the website’s leftovers – share buttons, ratings, ads, newsletter boxes. Nothing is rewritten; Undo puts it back.">
-                <Eraser size={16} /> Tidy with AI
-              </button>
-            )}
-            <button onClick={() => (setMenu(null), openRefs(noteId))} title="The notes Ask reads with this one (the documents it refers to) – add, import, remove">
-              <BookOpen size={16} /> References…{refCount > 0 && <span className="menu-shortcut">{refCount}</span>}
-            </button>
-            {recipe && (
-              <>
-                <div className="menu-sep" />
-                <div className="menu-label">Recipe</div>
-                <button onClick={() => (setMenu(null), cook())}>
-                  <ChefHat size={16} /> Cook mode
-                </button>
-                {!readOnly && (
-                  <button onClick={() => (setMenu(null), scale())}>
-                    <Scale size={16} /> Scale servings…
-                  </button>
-                )}
-                <button onClick={() => (setMenu(null), void shop())}>
-                  <ShoppingCart size={16} /> Add ingredients to shopping list
-                </button>
-              </>
-            )}
-            <div className="menu-sep" />
             {onLinkNote && (
               <button
                 onClick={() => {
@@ -762,44 +717,9 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
                 <Search size={16} /> Find in note <span className="menu-shortcut">⌘F</span>
               </button>
             )}
-            {isTemplate ? (
-              <>
-                <button onClick={() => run('Creating note…', async () => onOpenNote(await newNoteFromTemplate(noteId, null)))}>
-                  <LayoutTemplate size={16} /> New note from this template
-                </button>
-                <button onClick={() => updateNote(workspaceDoc, noteId, { template: false })}>
-                  <LayoutTemplate size={16} /> Turn into a normal note
-                </button>
-              </>
-            ) : (
-              <button onClick={() => run('Saving template…', async () => void (await saveAsTemplate(noteId)))}>
-                <LayoutTemplate size={16} /> Save as template
-              </button>
-            )}
-            {source && !readOnly && (
-              <button onClick={() => (setMenu(null), void checkForUpdates({ noteId }))} title={`Fetch ${source} again and bring this note up to date if the page changed`}>
-                <RefreshCw size={16} /> Check page for updates
-              </button>
-            )}
-            <button onClick={() => (setMenu(null), void run('Duplicating…', async () => onOpenNote(await duplicateNote(noteId))))}>
-              <Copy size={16} /> Duplicate note
-            </button>
             <button onClick={() => updateNote(workspaceDoc, noteId, { pinned: !pinned })}>
               {pinned ? <PinOff size={16} /> : <Pin size={16} />} {pinned ? 'Unpin' : 'Pin to top'}
             </button>
-            {!readOnly && (
-            <button
-              onClick={() =>
-                run('Converting handwriting…', async () => {
-                  const { converted, errors } = await convertAllHandwriting(editor, noteId)
-                  if (!converted && !errors.length) throw new Error('This note has no handwriting to convert.')
-                  if (errors.length) throw new Error(`Converted ${converted} drawing(s); ${errors.length} failed: ${errors[0]}`)
-                })
-              }
-            >
-              <ScanText size={16} /> Convert all handwriting to text
-            </button>
-            )}
             {onHistory && (
               <button
                 onClick={() => {
@@ -810,70 +730,163 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
                 <History size={16} /> Version history…
               </button>
             )}
-            {onShareWith && (
+            <div className="menu-sep" />
+            <MenuGroup icon={<Sparkles size={16} />} label="AI" open={sub === 'ai'} onToggle={() => toggleSub('ai')}>
               <button
-                onClick={() => {
-                  setMenu(null)
-                  onShareWith()
-                }}
+                disabled={Boolean(busy)}
+                title="Compile into a clean document with AI (handwriting + typing)"
+                onClick={() => (setMenu(null), void run('Compiling…', async () => onOpenNote(await compileNote(editor, noteId))))}
               >
-                <Users size={16} /> Share with…
+                <Sparkles size={16} /> Compile into a clean document
               </button>
-            )}
-            {onShareLink && (
-              <button
-                onClick={() => {
-                  setMenu(null)
-                  onShareLink()
-                }}
-              >
-                <Globe size={16} /> Share a read-only link…
+              {!readOnly && (
+                <>
+                  <button onClick={() => (setMenu(null), void run('Summarising…', () => noteAction(editor, noteId, 'summary')))}>
+                    <ScrollText size={16} /> Summarise note
+                  </button>
+                  <button onClick={() => (setMenu(null), void run('Finding to-dos…', () => noteAction(editor, noteId, 'todos')))}>
+                    <ListTodo size={16} /> Extract to-dos
+                  </button>
+                  <button onClick={() => (setMenu(null), void run('Asking…', () => suggestTitle(noteId)))} title="A title and #tags from your AI – shown above the note to use or leave">
+                    <Tag size={16} /> Suggest a title and tags
+                  </button>
+                  <button onClick={() => (setMenu(null), void run('Cleaning up…', () => cleanUpSelection(editor, noteId)))} title="Fix spelling, grammar and clarity of the selected text">
+                    <WandSparkles size={16} /> Clean up wording{editor.state.selection.empty ? ' (select text first)' : ''}
+                  </button>
+                  <button
+                    onClick={() =>
+                      run('Converting handwriting…', async () => {
+                        const { converted, errors } = await convertAllHandwriting(editor, noteId)
+                        if (!converted && !errors.length) throw new Error('This note has no handwriting to convert.')
+                        if (errors.length) throw new Error(`Converted ${converted} drawing(s); ${errors.length} failed: ${errors[0]}`)
+                      })
+                    }
+                  >
+                    <ScanText size={16} /> Convert all handwriting to text
+                  </button>
+                </>
+              )}
+              {source && !readOnly && (
+                <button onClick={() => (setMenu(null), void tidy())} title="Take out the website’s leftovers – share buttons, ratings, ads, newsletter boxes. Nothing is rewritten; Undo puts it back.">
+                  <Eraser size={16} /> Tidy with AI
+                </button>
+              )}
+              <button onClick={() => (setMenu(null), openRefs(noteId))} title="The notes Ask reads with this one (the documents it refers to) – add, import, remove">
+                <BookOpen size={16} /> References…{refCount > 0 && <span className="menu-shortcut">{refCount}</span>}
               </button>
-            )}
-            {onPrint && (
-              <button
-                onClick={() => {
-                  setMenu(null)
-                  void run('Preparing PDF…', onPrint)
-                }}
-              >
-                <Printer size={16} /> {isNativeApp ? 'Share as PDF…' : 'Print / Save as PDF…'}
-              </button>
-            )}
+            </MenuGroup>
             {!readOnly && (
-              <button
-                onClick={() => {
-                  setMenu(null)
-                  const n = handAllToAi(editor)
-                  if (n) showActionToast(`${n} to-do${n === 1 ? ' is' : 's are'} ready for AI`, 'Start now', () => void startNow())
-                  else showToast('No open to-dos to hand to AI (checklists you tick through stay yours)')
-                }}
-              >
-                <Bot size={16} /> Hand open to-dos to AI
-              </button>
+              <MenuGroup icon={<Bot size={16} />} label="AI to-dos" open={sub === 'todos'} onToggle={() => toggleSub('todos')}>
+                <button
+                  onClick={() => {
+                    setMenu(null)
+                    const n = handAllToAi(editor)
+                    if (n) showActionToast(`${n} to-do${n === 1 ? ' is' : 's are'} ready for AI`, 'Start now', () => void startNow())
+                    else showToast('No open to-dos to hand to AI (checklists you tick through stay yours)')
+                  }}
+                >
+                  <Bot size={16} /> Hand open to-dos to AI
+                </button>
+                {yourAi && (
+                  <button
+                    onClick={() => {
+                      setMenu(null)
+                      const n = handAllToAi(editor, true)
+                      showToast(n ? `Your AI is on ${n === 1 ? 'it' : `${n} to-dos`} – it reports back in the note` : 'No open to-dos to hand over (checklists you tick through stay yours)')
+                    }}
+                  >
+                    <Cpu size={16} /> Hand open to-dos to your AI
+                  </button>
+                )}
+                {hasFinishedAi(editor.state.doc) && (
+                  <button onClick={() => (setMenu(null), void putAwayFinished(noteId))} title="Moves done and dropped AI to-dos to “Finished AI prompts” (a note per day); a line with links stays here">
+                    <Archive size={16} /> Put away finished AI to-dos
+                  </button>
+                )}
+              </MenuGroup>
             )}
-            {!readOnly && hasFinishedAi(editor.state.doc) && (
-              <button onClick={() => (setMenu(null), void putAwayFinished(noteId))} title="Moves done and dropped AI to-dos to “Finished AI prompts” (a note per day); a line with links stays here">
-                <Archive size={16} /> Put away finished AI to-dos
-              </button>
+            {recipe && (
+              <MenuGroup icon={<ChefHat size={16} />} label="Recipe" open={sub === 'recipe'} onToggle={() => toggleSub('recipe')}>
+                <button onClick={() => (setMenu(null), cook())}>
+                  <ChefHat size={16} /> Cook mode
+                </button>
+                {!readOnly && (
+                  <button onClick={() => (setMenu(null), scale())}>
+                    <Scale size={16} /> Scale servings…
+                  </button>
+                )}
+                <button onClick={() => (setMenu(null), void shop())}>
+                  <ShoppingCart size={16} /> Add ingredients to shopping list
+                </button>
+              </MenuGroup>
             )}
-            {!readOnly && yourAi && (
-              <button
-                onClick={() => {
-                  setMenu(null)
-                  const n = handAllToAi(editor, true)
-                  showToast(n ? `Your AI is on ${n === 1 ? 'it' : `${n} to-dos`} – it reports back in the note` : 'No open to-dos to hand over (checklists you tick through stay yours)')
-                }}
-              >
-                <Cpu size={16} /> Hand open to-dos to your AI
-              </button>
+            {(onShareWith || onShareLink) && (
+              <MenuGroup icon={<Users size={16} />} label="Share" open={sub === 'share'} onToggle={() => toggleSub('share')}>
+                {onShareWith && (
+                  <button
+                    onClick={() => {
+                      setMenu(null)
+                      onShareWith()
+                    }}
+                  >
+                    <Users size={16} /> Share with…
+                  </button>
+                )}
+                {onShareLink && (
+                  <button
+                    onClick={() => {
+                      setMenu(null)
+                      onShareLink()
+                    }}
+                  >
+                    <Globe size={16} /> Share a read-only link…
+                  </button>
+                )}
+              </MenuGroup>
             )}
-            <button onClick={() => (setMenu(null), void run('Copying…', copyMarkdown))}>
-              <ClipboardCopy size={16} /> Copy as Markdown
-            </button>
-            <button onClick={() => (setMenu(null), void run('Exporting…', exportMarkdown))}>
-              <Download size={16} /> Export Markdown
-            </button>
+            <MenuGroup icon={<Download size={16} />} label="Export" open={sub === 'export'} onToggle={() => toggleSub('export')}>
+              {onPrint && (
+                <button
+                  onClick={() => {
+                    setMenu(null)
+                    void run('Preparing PDF…', onPrint)
+                  }}
+                >
+                  <Printer size={16} /> {isNativeApp ? 'Share as PDF…' : 'Print / Save as PDF…'}
+                </button>
+              )}
+              <button onClick={() => (setMenu(null), void run('Copying…', copyMarkdown))}>
+                <ClipboardCopy size={16} /> Copy as Markdown
+              </button>
+              <button onClick={() => (setMenu(null), void run('Exporting…', exportMarkdown))}>
+                <Download size={16} /> Export Markdown
+              </button>
+            </MenuGroup>
+            <MenuGroup icon={<Copy size={16} />} label="Copy & templates" open={sub === 'note'} onToggle={() => toggleSub('note')}>
+              <button onClick={() => (setMenu(null), void run('Duplicating…', async () => onOpenNote(await duplicateNote(noteId))))}>
+                <Copy size={16} /> Duplicate note
+              </button>
+              {isTemplate ? (
+                <>
+                  <button onClick={() => run('Creating note…', async () => onOpenNote(await newNoteFromTemplate(noteId, null)))}>
+                    <LayoutTemplate size={16} /> New note from this template
+                  </button>
+                  <button onClick={() => updateNote(workspaceDoc, noteId, { template: false })}>
+                    <LayoutTemplate size={16} /> Turn into a normal note
+                  </button>
+                </>
+              ) : (
+                <button onClick={() => run('Saving template…', async () => void (await saveAsTemplate(noteId)))}>
+                  <LayoutTemplate size={16} /> Save as template
+                </button>
+              )}
+              {source && !readOnly && (
+                <button onClick={() => (setMenu(null), void checkForUpdates({ noteId }))} title={`Fetch ${source} again and bring this note up to date if the page changed`}>
+                  <RefreshCw size={16} /> Check page for updates
+                </button>
+              )}
+            </MenuGroup>
+            <div className="menu-sep" />
             <button className="danger" onClick={() => trashNotes([noteId])}>
               <Trash2 size={16} /> Move to Trash
             </button>

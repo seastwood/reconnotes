@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { useEdgeSwipeClose } from './edgeSwipe'
 import { Bot, Columns2, FileCode, FileDiff, FolderTree, GitBranch, ListChecks, Zap, Lock, Maximize2, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
 import { api } from '../../lib/api'
 import { Setup, usable, type WorkspaceCheck } from './Setup'
@@ -80,6 +81,8 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     </>
   )
   const touch = useMedia('(pointer: coarse)')
+  // swipe right from the left edge: the workspace slides away to the notes
+  useEdgeSwipeClose(!hidden && !docked, onClose)
   const ws = useWorkspace()
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [info, setInfo] = useState<{ home: string; dirs: string[]; tmux: boolean; user: string | null; engines: Engine[] } | null>(null)

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WORKSPACE_DOC, createFolder, createNote, getContent, getNotes, listFolders, noteDocName, readNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
-import { parseTaskReply } from '../src/yourAi'
+import { NOTHING_RAN, claimsAction, parseTaskReply } from '../src/yourAi'
 
 const TOKEN = 'test-token-0123456789abcdef'
 let app: App
@@ -132,6 +132,15 @@ describe('reading your AI’s reply to a to-do', () => {
   it('a question, or can’t be done', () => {
     expect(parseTaskReply('QUESTION: Which one?')).toEqual({ status: 'question', words: 'Which one?', details: '' })
     expect(parseTaskReply('CANNOT: Needs a person.')).toEqual({ status: 'dropped', words: 'Needs a person.', details: '' })
+  })
+  it('says so when it claims to have run something it can’t', () => {
+    expect(parseTaskReply('SUMMARY: Committed, pushed, and merged to main.').words).toBe(`${NOTHING_RAN} Committed, pushed, and merged to main.`)
+    expect(parseTaskReply('SUMMARY: Done.\n\nI have committed and pushed your changes.').words.startsWith(NOTHING_RAN)).toBe(true)
+    expect(parseTaskReply('SUMMARY: Your changes have been pushed to GitHub.').words.startsWith(NOTHING_RAN)).toBe(true)
+    // steps for the user, or a commit message to use, are fine
+    expect(parseTaskReply('SUMMARY: Steps for you: commit and push.\n\n```\ngit commit -am "x"\ngit push\n```').words).toBe('Steps for you: commit and push.')
+    expect(parseTaskReply('SUMMARY: A commit message for the menu work.').words).toBe('A commit message for the menu work.')
+    expect(claimsAction('Run git push once you have committed.')).toBe(false)
   })
 })
 

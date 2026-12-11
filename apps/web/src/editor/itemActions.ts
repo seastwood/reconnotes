@@ -115,3 +115,22 @@ export function addItemBelow(state: EditorState, item: number): Transaction | nu
   const tr = state.tr.insert(at.to, taskItem.create({ checked: false }, paragraph.create()))
   return tr.setSelection(TextSelection.create(tr.doc, at.to + 2)).scrollIntoView()
 }
+
+/**
+ * A new item at the end of the list that ends at `listEnd` (the position just after
+ * it), with the cursor in it – or, when its last item is still empty, the cursor
+ * there instead of a second empty one.
+ */
+export function addItemAtEnd(state: EditorState, listEnd: number): Transaction | null {
+  if (listEnd < 1 || listEnd > state.doc.content.size) return null
+  const list = state.doc.resolve(listEnd).nodeBefore
+  if (!list || list.type.name !== 'taskList') return null
+  const last = list.lastChild
+  const inside = listEnd - 1 // just inside the list's end
+  if (last && last.childCount === 1 && last.firstChild?.isTextblock && !last.firstChild.content.size) {
+    return state.tr.setSelection(TextSelection.create(state.doc, inside - last.nodeSize + 2)).scrollIntoView()
+  }
+  const { taskItem, paragraph } = state.schema.nodes
+  const tr = state.tr.insert(inside, taskItem.create({ checked: false }, paragraph.create()))
+  return tr.setSelection(TextSelection.create(tr.doc, inside + 2)).scrollIntoView()
+}

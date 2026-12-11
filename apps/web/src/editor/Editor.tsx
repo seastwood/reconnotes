@@ -12,6 +12,7 @@ import { Uncertain } from './uncertain'
 import { ChecklistClipboard } from './checklistCopy'
 import { ItemCopyButton } from './ItemCopyButton'
 import { ItemButtonsRoom } from './itemButtonsRoom'
+import { ItemAddRow } from './itemAddRow'
 import { ColorMarks } from './colors'
 import { BlockClipboard } from './blockClipboard'
 import type * as Y from 'yjs'
@@ -130,6 +131,7 @@ export function NoteEditor({ noteId, doc, folderId, onOpenNote, onFollowLink = o
         TaskList,
         AiTaskItem.configure({ nested: true }),
         ItemButtonsRoom,
+        ItemAddRow,
         BlockIndent,
         JobTag,
         Uncertain,

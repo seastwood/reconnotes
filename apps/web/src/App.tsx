@@ -124,7 +124,7 @@ function useSideSwipe(
       if (!ref.current.enabled || e.touches.length !== 1 || !t || (t as Touch & { touchType?: string }).touchType === 'stylus') return
       const target = e.target as Element
       // the picture viewer and the chat have their own gestures
-      if (target.closest?.('.image-viewer, .ask-chat, .ask-dock, .dialog, .menu, .cook-mode') || document.querySelector('.ask-chat:not(.docked)')) return
+      if (target.closest?.('.image-viewer, .ask-chat, .ask-dock, .dialog, .menu, .cook-mode, .ws-overlay:not(.ws-docked)') || document.querySelector('.ask-chat:not(.docked)')) return
       const fromEdge = t.clientX <= EDGE
       const onPanel = Boolean(target.closest?.('.sidebar, .list-col')) && !target.closest?.('input, textarea, [contenteditable="true"]')
       if (!fromEdge && !onPanel) return
@@ -254,7 +254,7 @@ function usePaneSwipe(
       if (!ref.current.enabled || e.touches.length !== 1 || !t || (t as Touch & { touchType?: string }).touchType === 'stylus') return
       const el = e.target as Element
       // the chat, the picture viewer and cook mode have their own gestures
-      if (el.closest?.('.ask-chat, .image-viewer, .cook-mode, .dialog, .menu') || document.querySelector('.ask-chat:not(.docked)')) return
+      if (el.closest?.('.ask-chat, .image-viewer, .cook-mode, .dialog, .menu, .ws-overlay:not(.ws-docked)') || document.querySelector('.ask-chat:not(.docked)')) return
       const edge = t.clientX <= EDGE ? 'left' : t.clientX >= W() - EDGE ? 'right' : null
       const onPanel = Boolean(el.closest?.('.sidebar, .list-col')) && !el.closest?.('input, textarea, [contenteditable="true"]')
       if (!edge && !onPanel) return

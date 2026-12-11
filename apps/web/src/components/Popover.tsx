@@ -35,6 +35,8 @@ export function Popover({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null)
+  /** places the menu at its anchor again (set by the layout effect below) */
+  const placeRef = useRef<() => void>(() => {})
 
   useLayoutEffect(() => {
     const place = () => {
@@ -57,11 +59,18 @@ export function Popover({
       let left = align === 'right' ? a.right - w : a.left
       // inside the screen; the left edge wins if it's somehow still too wide
       left = Math.max(margin, Math.min(left, innerWidth - w - margin))
-      setPos({ top, left, maxHeight })
+      setPos((p) => (p && p.top === top && p.left === left && p.maxHeight === maxHeight ? p : { top, left, maxHeight }))
     }
+    placeRef.current = place
     place()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
+    // placed again when it changes size (a submenu opening in it: MenuGroup.tsx)
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    if (ref.current) ro?.observe(ref.current)
+    return () => {
+      window.removeEventListener('resize', place)
+      ro?.disconnect()
+    }
   }, [anchorRef, align])
 
   useEffect(() => {
@@ -71,9 +80,23 @@ export function Popover({
       onClose()
     }
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    // close if the anchor scrolls away
+    // Scrolling elsewhere moves the menu with its anchor; it closes only once the anchor is off
+    // screen. Closing on any scroll shut menus as soon as they opened on phones: the keyboard
+    // closing (or opening) scrolls the page, which main.tsx's pinToViewport scrolls straight
+    // back, and the toolbar's sideways strip can scroll the tapped button into view.
+    let frame = 0
     const onScroll = (e: Event) => {
-      if (!ref.current?.contains(e.target as Node)) onClose()
+      if (ref.current?.contains(e.target as Node)) return
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const a = anchorRef.current
+        const r = a?.getBoundingClientRect()
+        const gone = !a?.isConnected || !r || (!r.width && !r.height)
+        const cx = r ? r.left + r.width / 2 : 0
+        const cy = r ? r.top + r.height / 2 : 0
+        if (gone || cx < 0 || cx > innerWidth || cy < 0 || cy > innerHeight) onClose()
+        else placeRef.current()
+      })
     }
     document.addEventListener('pointerdown', onDown, true)
     document.addEventListener('keydown', onKey)
@@ -82,6 +105,7 @@ export function Popover({
       document.removeEventListener('pointerdown', onDown, true)
       document.removeEventListener('keydown', onKey)
       document.removeEventListener('scroll', onScroll, true)
+      cancelAnimationFrame(frame)
     }
   }, [anchorRef, onClose])
 

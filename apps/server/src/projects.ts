@@ -66,6 +66,8 @@ export interface GitStatus {
   defaultBranch: string | null
   /** for a GitHub remote: is gh signed in on this machine ('missing': gh isn't installed) */
   github: 'ok' | 'signed-out' | 'missing' | null
+  /** git knows who commits (user.email is set) */
+  identity: boolean
 }
 
 /** git push that can't hang on a password prompt; a new branch is pushed and linked to origin. */
@@ -444,13 +446,14 @@ export class Projects {
 
   async git(id: string): Promise<GitStatus> {
     const p = this.get(id)
-    const none: GitStatus = { git: false, branch: null, upstream: null, ahead: 0, behind: 0, files: [], remote: null, web: null, pr: null, log: [], branches: [], defaultBranch: null, github: null }
+    const none: GitStatus = { git: false, branch: null, upstream: null, ahead: 0, behind: 0, files: [], remote: null, web: null, pr: null, log: [], branches: [], defaultBranch: null, github: null, identity: false }
     const r = await this.ctx.ssh.exec(
       `cd ${sh(p.dir)} || exit 3; git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo NOGIT; exit 0; }; ` +
         `printf '@@status\\n'; git status --porcelain=v1 -b -z; printf '\\n@@remote\\n'; git remote get-url origin 2>/dev/null; ` +
         `printf '@@branches\\n'; git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null; ` +
         `printf '@@default\\n'; git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null; ` +
         `printf '@@unpushed\\n'; git log --format=%h -n 30 HEAD --not --remotes 2>/dev/null; ` +
+        `printf '@@who\\n'; git config user.email 2>/dev/null; ` +
         `printf '@@gh\\n'; if command -v gh >/dev/null; then timeout 6 gh auth status -h github.com >/dev/null 2>&1 && echo ok || echo signed-out; else echo missing; fi; ` +
         `printf '@@pr\\n'; command -v gh >/dev/null && timeout 8 gh pr view --json url,number,title,state 2>/dev/null; ` +
         `printf '\\n@@log\\n'; git log -n 30 --format='%h%x1f%s%x1f%an%x1f%ct' 2>/dev/null; true`,
@@ -483,6 +486,7 @@ export class Projects {
       branches: lines('branches'),
       defaultBranch: section('default').trim().replace(/^origin\//, '') || null,
       github: web && /github\.com/.test(web) ? (gh === 'ok' || gh === 'missing' ? gh : 'signed-out') : null,
+      identity: !!section('who').trim(),
     }
   }
 
@@ -496,11 +500,22 @@ export class Projects {
       { input: msg, timeoutMs: 60_000 },
     )
     if (r.code === 3) throw new ProjectError(404, `${p.dir} doesn’t exist any more.`)
-    if (r.code === 4) throw new ProjectError(409, 'git doesn’t know who you are yet. In a terminal tab: git config --global user.name "Your Name" and git config --global user.email you@example.com')
+    if (r.code === 4) throw new ProjectError(409, 'git doesn’t know who you are yet: fill in your name and email above the commit button, then commit again.')
     if (r.code === 5) throw new ProjectError(409, 'Nothing changed since the last commit.')
     const said = (r.stdout + r.stderr).trim()
     if (r.code !== 0) throw new ProjectError(409, `Couldn’t commit: ${said.split('\n').slice(-3).join(' ').slice(0, 400) || 'git failed'}`)
     return `Committed ${said.split('\n').pop()}`
+  }
+
+  /** Who commits, for every project of this user (git config --global user.name / user.email). */
+  async setIdentity(name: string, email: string): Promise<string> {
+    const n = name.trim()
+    const e = email.trim()
+    if (!n || /[\n<>]/.test(n)) throw new ProjectError(400, 'Write your name.')
+    if (!/^[^\s@<>]+@[^\s@<>]+$/.test(e)) throw new ProjectError(400, 'That isn’t an email address.')
+    const r = await this.ctx.ssh.exec(`git config --global user.name ${sh(n)} && git config --global user.email ${sh(e)}`, { timeoutMs: 15_000 })
+    if (r.code !== 0) throw new ProjectError(409, `Couldn’t save it: ${(r.stdout + r.stderr).trim().slice(0, 300) || 'git failed'}`)
+    return `Commits are now by ${n} <${e}>.`
   }
 
   /** Send this branch's commits to origin (a new branch is pushed and linked); never asks for a password. */

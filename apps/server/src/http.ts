@@ -41,6 +41,7 @@ import { BUILD, UpdateCheck } from './updates'
 import { Terminal, TerminalError } from './terminal'
 import { UserSsh, sh } from './userSsh'
 import { ProjectError, Projects } from './projects'
+import { GithubLoginFlow } from './githubLogin'
 import { checkWorkspace } from './workspaceCheck'
 import { AutomationError, Automations, DEFAULT_PROMPT, engineEnv, type Engine } from './automations'
 import { Models3d } from './models3d'
@@ -132,6 +133,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   // the terminal's user, for the workspace's files, git and Claude (userSsh.ts, projects.ts)
   const userSsh = new UserSsh(config)
   const localHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host
+  const githubLogin = new GithubLoginFlow(userSsh)
   const projects: Projects = new Projects({ store, sync, keys: agentKeys, ssh: userSsh, mcpUrl: `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${config.port}/mcp` })
   // your own AI for Claude Code: Ollama (0.14+) speaks the API Claude Code uses, so Claude Code runs on your models
   const engines = (): Engine[] =>
@@ -255,6 +257,30 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     unlocked(req)
     const b = await readJson<{ message?: string }>(req)
     json(res, 200, { said: await projects.commit(id, String(b.message ?? '').slice(0, 10_000)) })
+  })
+  route('POST', `/api/projects/${ID}/identity`, async (req, res, [id]) => {
+    unlocked(req)
+    projects.get(id)
+    const b = await readJson<{ name?: string; email?: string }>(req)
+    json(res, 200, { said: await projects.setIdentity(String(b.name ?? '').slice(0, 200), String(b.email ?? '').slice(0, 200)) })
+  })
+  // Connect GitHub in the app: a one-time code to enter at github.com/login/device, then gh is signed in as the terminal's user (githubLogin.ts)
+  route('GET', '/api/github/login', async (req, res) => {
+    unlocked(req)
+    json(res, 200, githubLogin.status())
+  })
+  route('POST', '/api/github/login', async (req, res) => {
+    unlocked(req)
+    try {
+      json(res, 200, await githubLogin.start())
+    } catch (e) {
+      throw new HttpError(502, (e as Error).message)
+    }
+  })
+  route('DELETE', '/api/github/login', async (req, res) => {
+    unlocked(req)
+    githubLogin.cancel()
+    json(res, 200, githubLogin.status())
   })
   route('POST', `/api/projects/${ID}/push`, async (req, res, [id]) => {
     unlocked(req)
