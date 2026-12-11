@@ -85,6 +85,7 @@ interface JobContext {
   signal: AbortSignal
   setAgent(name: string): void
   setProgress(text: string): void
+  getProgress(): string | undefined
   setPartial(value: Record<string, unknown>): void
 }
 const context = new AsyncLocalStorage<JobContext>()
@@ -132,6 +133,11 @@ export function reportPartial(value: Record<string, unknown>) {
 /** Say how far the running job has got ("sample 2 of 5"). */
 export function reportProgress(text: string) {
   context.getStore()?.setProgress(text)
+}
+
+/** What the running job says it's doing now (to put back after a passing "Loading …"). */
+export function currentProgress(): string | undefined {
+  return context.getStore()?.getProgress()
 }
 
 export class JobCancelledError extends Error {
@@ -582,6 +588,7 @@ export class Jobs {
         this.progress.set(job.id, text)
         this.changed()
       },
+      getProgress: () => this.progress.get(job.id),
       setPartial: (value) => {
         this.partial.set(job.id, value)
         // every app following the jobs fetches them again on a change: at most a few times a second
@@ -676,6 +683,11 @@ export class Jobs {
 
   private dropFiles(id: string) {
     fs.rmSync(this.filePath(id), { force: true })
+  }
+
+  /** Something shown beside the jobs changed (an automation started or finished): wake the waiting apps. */
+  poke() {
+    this.changed()
   }
 
   private changed() {

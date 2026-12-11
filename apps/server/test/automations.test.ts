@@ -63,6 +63,19 @@ describe('automations', () => {
     expect(d.note).toContain('OLLAMA_CONTEXT_LENGTH')
   })
 
+  it('says what’s running, for the app’s spinners', async () => {
+    let open!: () => void
+    const { a } = make([], [], new Promise<void>((r) => (open = r)))
+    const made = a.create({ projectId: 'p1', name: 'Work on to-dos', prompt: 'x', onReady: true, everyMinutes: null, permission: 'notes', engine: 'claude', pull: false } as never)
+    expect(a.runningNow()).toEqual([])
+    const run = a.run(made.id)
+    await settle()
+    expect(a.runningNow()).toMatchObject([{ id: made.id, name: 'Work on to-dos', projectId: 'p1', projectName: 'Site' }])
+    open()
+    await run
+    expect(a.runningNow()).toEqual([])
+  })
+
   it('builds the claude command for what it may do without asking', () => {
     expect(claudeCommand("it's", 'notes')).toBe(`claude -p 'it'\\''s' --allowedTools 'mcp__reconnotes'`)
     expect(claudeCommand('x', 'edit')).toContain('--permission-mode acceptEdits')

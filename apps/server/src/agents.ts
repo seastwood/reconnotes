@@ -4,7 +4,7 @@ import type { Config } from './config'
 import type { Store } from './store'
 import { log } from './log'
 import { gpuAt, hostOf } from './gpu'
-import { jobSignal, reportAgent, reportProgress, timeoutSignal } from './jobs'
+import { currentProgress, jobSignal, reportAgent, reportProgress, timeoutSignal } from './jobs'
 import { parseWyomingUri, toPcm, wyomingDescribe, wyomingTranscribe } from './wyoming'
 import { spawn } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -337,6 +337,17 @@ const sameModel = (loaded: string, model: string) => loaded === model || loaded 
 const MB = 1048576
 
 /**
+ * A copy of `model` with a bigger context, as Automations make for Claude Code
+ * ("qwen3:8b-ctx32k": the same weights, only its num_ctx differs). Its context, or null.
+ */
+export function contextCopyOf(loaded: string, model: string): number | null {
+  const [name, tag = 'latest'] = model.split(/:(?=[^:/]*$)/)
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = new RegExp(`^${esc(name)}:${esc(tag)}-ctx(\\d+)k$`).exec(loaded)
+  return m ? Number(m[1]) * 1024 : null
+}
+
+/**
  * What's been learned about each Ollama server's GPU (kept across restarts):
  * `tight` once a model was seen squeezed partly onto the CPU; `fitMb` the most
  * that was seen loaded with everything on the GPU.
@@ -583,8 +594,23 @@ export async function ensureFits(agent: AgentConfig, ctx: number) {
   // Whisper's known not to leave room for it: out before it loads
   const speech = speechMaybe() ? await speechHolding() : []
   if (speech.length && needsSpeechOut(base, agent.model)) await clearSpeech(speech, agent.model)
+  const was = currentProgress()
   reportProgress(`Loading ${agent.model}…`)
-  if (!(await loadOllama(base, agent.model, ctx))) return
+  // Ollama won't unload a model in the middle of an answer (an Automation's Claude Code on it, say):
+  // the load waits for that. Say so, instead of a "Loading" that looks stuck.
+  const started = Date.now()
+  const watch = setInterval(() => {
+    void loadedModels(base).then((now) => {
+      if (!now || now.some((m) => sameModel(m.name, agent.model))) return
+      const busy = now.filter((m) => !EMBED_MODEL.test(m.name)).map((m) => m.name)
+      const mins = Math.round((Date.now() - started) / 60_000)
+      if (busy.length)
+        reportProgress(`Waiting for Ollama to free the GPU: ${busy.join(', ')} is still answering something else${mins ? ` (${mins} min so far)` : ''}…`)
+    })
+  }, 15_000)
+  const ok = await loadOllama(base, agent.model, ctx).finally(() => clearInterval(watch))
+  if (was !== undefined) reportProgress(was)
+  if (!ok) return
   loadedCtx.set(key, ctx)
   howTo.getStore()?.push(`${self ? 'reloaded' : 'loaded'} ${agent.model} with context ${ctx}`)
   const now = await loadedModels(base)
@@ -666,7 +692,11 @@ async function makeRoom(agent: AgentConfig): Promise<string[]> {
 }
 
 class OllamaBackend implements Backend {
-  constructor(private agent: AgentConfig) {}
+  constructor(
+    private agent: AgentConfig,
+    /** a context it's already loaded with (a copy with its own num_ctx): always ask for that */
+    private fixedCtx?: number,
+  ) {}
 
   async embed(texts: string[]): Promise<number[][]> {
     const body = await this.post('/api/embed', { input: texts, keep_alive: KEEP_ALIVE, truncate: true })
@@ -698,6 +728,22 @@ class OllamaBackend implements Backend {
     if (parts.some((p) => 'pdf' in p)) throw new Error('Ollama models cannot read PDFs')
     const text = parts.filter((p): p is { text: string } => 'text' in p).map((p) => p.text).join('\n\n')
     const images = parts.filter((p): p is { image: Buffer; mime: string } => 'image' in p).map((p) => p.image.toString('base64'))
+    // a bigger-context copy of this model already in memory (an Automation's): use it as it is,
+    // rather than pushing it out to load the same weights again – which waits for whatever it's doing
+    if (!this.fixedCtx) {
+      const base = trimSlash(this.agent.baseUrl)
+      const loaded = await loadedModels(base)
+      const mine = loaded?.find((m) => sameModel(m.name, this.agent.model))
+      const need = Math.ceil(text.length / 3) + images.length * 1500 + Math.min(maxTokens, 8192) + 512
+      const fits = (m: OllamaLoaded) => (contextCopyOf(m.name, this.agent.model) ?? 0) >= need && !spilled(m)
+      const copy = !mine || spilled(mine) ? loaded?.find(fits) : undefined
+      if (copy) {
+        const ctx = contextCopyOf(copy.name, this.agent.model)!
+        loadedCtx.set(`${base}|${copy.name}`, ctx)
+        howTo.getStore()?.push(`used ${copy.name} (already in memory: the same model with context ${ctx})`)
+        return new OllamaBackend({ ...this.agent, model: copy.name }, ctx).generate(parts, maxTokens, opts)
+      }
+    }
     const info = await this.info()
     // room for the answer itself (callers size it to the job, e.g. small per handwritten line)
     const limit = Math.min(maxTokens, 8192)
@@ -706,6 +752,8 @@ class OllamaBackend implements Backend {
     const inputTokens = Math.ceil(text.length / 3) + images.length * 1500
     const ctxFor = (predict: number) => {
       const need = inputTokens + predict + 512
+      // on a loaded copy: its own context, so Ollama doesn't load it again
+      if (this.fixedCtx) return this.fixedCtx
       const cap = Math.min(info.contextLength ?? 32768, 32768)
       const want = Math.min(cap, [8192, 16384, 32768].find((b) => b >= need) ?? 32768)
       // a different size makes Ollama load the model again: keep a bigger one it already has –

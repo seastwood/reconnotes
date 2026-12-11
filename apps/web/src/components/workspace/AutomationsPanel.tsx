@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useRunningAutomations } from '../../lib/jobs'
 import { Pencil, Play, Plus, RotateCw, SquareTerminal, Trash2, Zap } from 'lucide-react'
 import { api } from '../../lib/api'
 import { wapi } from '../../lib/workspaceApi'
@@ -162,6 +163,14 @@ export function AutomationsPanel({ project, onWatch }: { project: string; onWatc
     const t = setInterval(() => void load(), 15_000)
     return () => clearInterval(t)
   }, [project])
+  // one started or finished (the jobs list follows them live): look again now
+  const runningKey = useRunningAutomations()
+    .map((a) => a.id)
+    .join(',')
+  useEffect(() => {
+    void load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runningKey])
 
   const mine = data?.automations.filter((a) => a.projectId === project) ?? []
   const act = (p: Promise<unknown>) => p.then(load, (e: Error) => setError(e.message))

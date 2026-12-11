@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useEdgeSwipeClose } from './edgeSwipe'
-import { Bot, Columns2, FileCode, FileDiff, FolderTree, GitBranch, ListChecks, Zap, Lock, Maximize2, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
+import { Bot, Columns2, FileCode, FileDiff, FolderTree, GitBranch, ListChecks, Loader2, Zap, Lock, Maximize2, MoreHorizontal, NotebookText, Plus, SquareTerminal, X } from 'lucide-react'
 import { api } from '../../lib/api'
 import { Setup, usable, type WorkspaceCheck } from './Setup'
 import { useMedia } from '../../lib/media'
@@ -14,6 +14,7 @@ import { DiffTab, GitPanel } from './GitPanel'
 import { NotesPanel } from './NotesPanel'
 import { AutomationsPanel, type AutomationList } from './AutomationsPanel'
 import { takeWatch, type WatchRequest } from '../../lib/terminal'
+import { useRunningAutomations } from '../../lib/jobs'
 
 const CodeTab = lazy(() => import('./CodeTab').then((m) => ({ default: m.CodeTab })))
 
@@ -170,7 +171,7 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
   }, [])
   useEffect(() => {
     if (!watch || !token || !projects) return
-    const p = watch.key ? projects.find((x) => x.keyId === watch.key) : undefined
+    const p = watch.project ? projects.find((x) => x.id === watch.project) : watch.key ? projects.find((x) => x.keyId === watch.key) : undefined
     if (!p) {
       setWatch(null)
       setNotice([`${watch.by} isn’t working from one of your workspace projects (it’s an AI app of its own), so there’s nothing here to watch. Its progress shows on the to-do.`])
@@ -194,6 +195,9 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
   }, [watch, token, projects, current])
 
   const project = projects?.find((p) => p.id === current) ?? null
+  // an automation of this project running now: Auto spins, as Jobs does
+  const runningAutos = useRunningAutomations()
+  const autoBusy = Boolean(current && runningAutos.some((a) => a.projectId === current))
   const tabs = (current && tabsBy[current]) || []
   const active = (current && activeBy[current]) || null
   const setTabs = (fn: (t: Tab[]) => Tab[]) => current && setTabsBy((m) => ({ ...m, [current]: fn(m[current] ?? []) }))
@@ -348,7 +352,7 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     { id: 'files', icon: <FolderTree size={16} />, label: 'Files' },
     { id: 'git', icon: <GitBranch size={16} />, label: 'Git' },
     { id: 'notes', icon: <NotebookText size={16} />, label: 'Notes' },
-    { id: 'auto', icon: <Zap size={16} />, label: 'Auto' },
+    { id: 'auto', icon: autoBusy ? <Loader2 size={16} className="spin" /> : <Zap size={16} />, label: 'Auto' },
   ]
   const shownSide: Side = phone ? (view === 'tabs' ? side : view) : side
 

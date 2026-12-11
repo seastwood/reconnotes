@@ -117,6 +117,9 @@ export function tidyScript(script: string): string {
   return script
     .split('\n')
     .map((line) => (edgesNamed ? line : line.replace(/\bbevel\(\s*edges\s*(?=[,)])/g, 'bevel(all')))
+    // `def seat = box(…)`: the spec shows `def f(a=1)=expr` and small models put def (or JS's let/var/const)
+    // before a plain name – Sculta then wants the def's "(" ("expected '(', got '='")
+    .map((line) => line.replace(/^(\s*)(?:def|let|var|const)\s+([A-Za-z_]\w*)\s*=(?!=)/, '$1$2 ='))
     .map((line) => {
       let quoted = false
       for (let i = 0; i < line.length; i++) {
@@ -371,6 +374,9 @@ export function withLine(messages: string, script: string): string {
     const head = /^\s*(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_]\w*)\s*\|/.exec(line)?.[1]
     const def = head ? lines.slice(0, Number(m![1]) - 1).reverse().map((l) => new RegExp(`^\\s*${head}\\s*=(?!=)\\s*(.*)$`).exec(l)?.[1]).find(Boolean) : undefined
     out += `\n\n${head && def ? `'${head}' is \`${def.trim().slice(0, 120)}\`, which` : 'What comes before the first |'} isn't a part (a shape like box, cyl, tube, revolve, loft or sweep). Changes after | (move, rot, add, mat…) only work on a part, not on a number, a point (x,y,z), a list [...] or a path from bezier(...). Make the part first, e.g. \`leg = tube(bezier([...]), r=12) | move(0,0,10)\` or \`seat = box(400, 400, 30) | move(0,0,450)\`, and write each part on its own line (no lists of parts).`
+  }
+  else if (/expected '\(', got '='/.test(messages) && /^\s*def\b/.test(line)) {
+    out += `\n\ndef is only for a function with parameters: \`def leg(x=0) = cyl(15, 450) | move(x, 0, 0)\`, used as \`leg(100)\`. For a part or a number, write the name alone: \`seat = box(400, 400, 30)\`.`
   }
   else if (/sweep\(\): expected list of \(a, b\) pairs/.test(messages)) {
     out += `\n\nsweep's first argument is the cross-section: a list of 2D points [(x,y), ...] (no z, no circle()); the second is the 3D path: bezier([...]) or [(x,y,z), ...]. E.g. \`rail = sweep([(-10,-5),(10,-5),(10,5),(-10,5)], bezier([(0,0,0),(0,80,120),(0,0,240)]))\`. For a round rod along a path, use tube(path, r=10) instead.`

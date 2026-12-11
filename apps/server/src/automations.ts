@@ -276,6 +276,8 @@ export class Automations {
       ready: () => boolean
       /** your own AI agents Claude Code can run on */
       engines?: () => Engine[]
+      /** an automation started or finished (the jobs list shows what's running) */
+      onChange?: () => void
       /** your model with room for Claude Code's instructions (tests replace it) */
       engineContext?: (e: Engine) => Promise<{ engine: Engine; note: string | null }>
     },
@@ -445,6 +447,26 @@ export class Automations {
     return this.limits()
   }
 
+  /** What's running now, for the app's "AI at work" signs (Workspace in the sidebar, Auto). */
+  runningNow(): { id: string; name: string; projectId: string; projectName: string; session: string; since: number }[] {
+    return this.list()
+      .filter((a) => a.running)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        projectId: a.projectId,
+        projectName: (() => {
+          try {
+            return this.ctx.projects.get(a.projectId).name
+          } catch {
+            return ''
+          }
+        })(),
+        session: a.session,
+        since: this.running.get(a.id)?.at ?? Date.now(),
+      }))
+  }
+
   /** Names of the switched-on automations that start on Ready for AI and are running right now. */
   busyOnReady(): string[] {
     return this.list().filter((a) => a.enabled && a.onReady && a.running).map((a) => a.name)
@@ -459,6 +481,7 @@ export class Automations {
     if (a.engine && a.engine !== 'claude' && !chosen) throw new AutomationError(409, 'Its AI agent is gone or switched off: choose another in the automation.')
     const run: AutomationRun = { id: crypto.randomBytes(6).toString('hex'), automationId: id, at: Date.now(), ended: null, why, ok: null, output: '' }
     this.running.set(id, run)
+    this.ctx.onChange?.()
     this.save(this.list().map((x) => (x.id === id ? { ...x, lastRun: run.at } : x)))
     log.info(`automation “${a.name}” (${p.name}): ${why}`)
     // in a terminal tab of its own (tmux), to watch live or read afterwards from the Workspace
@@ -486,6 +509,7 @@ export class Automations {
     if (used.limits && !engine) this.saveLimits(used.limits, run.ended)
     if (run.output.length > MAX_OUTPUT) run.output = '…' + run.output.slice(-MAX_OUTPUT)
     this.running.delete(id)
+    this.ctx.onChange?.()
     this.ctx.store.setSetting(RUNS, [run, ...(this.ctx.store.getSetting<AutomationRun[]>(RUNS) ?? [])].slice(0, MAX_RUNS))
     this.ctx.notifier.alert({
       title: run.ok ? `Claude finished: ${a.name}` : `Claude couldn’t finish: ${a.name}`,

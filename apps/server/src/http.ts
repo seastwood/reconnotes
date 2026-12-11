@@ -142,7 +142,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       .filter((a) => a.enabled && a.kind === 'ollama' && a.model)
       // the address as the terminal's user reaches it: a Docker-only name means this machine
       .map((a) => ({ id: a.id, name: a.name, model: a.model, apiUrl: a.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, ''), baseUrl: a.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '').replace(/\/\/(host\.docker\.internal|gateway\.docker\.internal)(?=[:/]|$)/, '//127.0.0.1') }))
-  const automations = new Automations({ store, sync, keys: agentKeys, ssh: userSsh, projects, notifier, ready: () => Boolean(terminal.user), engines })
+  const automations = new Automations({ store, sync, keys: agentKeys, ssh: userSsh, projects, notifier, ready: () => Boolean(terminal.user), engines, onChange: () => jobs.poke() })
   automations.start()
   // 3D models in notes (models3d.ts): your AI writes Sculta scripts, Sculta builds them
   const models3d = new Models3d({
@@ -840,7 +840,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     const c = callers.get(req)
     return c?.kind === 'device' ? (devices.list().find((d) => d.id === c.id)?.name ?? 'Device') : null
   }
-  const jobsPayload = () => ({ jobs: jobs.list(), paused: jobs.queuePaused, version: jobs.version, counts: jobs.counts(), kinds: JOB_KINDS })
+  const jobsPayload = () => ({ jobs: jobs.list(), paused: jobs.queuePaused, version: jobs.version, counts: jobs.counts(), kinds: JOB_KINDS, automations: automations.runningNow() })
   const jobOr404 = (id: string) => {
     const j = jobs.get(id)
     if (!j) throw new HttpError(404, 'job not found')

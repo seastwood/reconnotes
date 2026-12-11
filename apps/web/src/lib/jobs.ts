@@ -43,8 +43,21 @@ export interface Job {
   attempts: number
 }
 
+/** An automation (Claude Code in a workspace project) running now. */
+export interface RunningAutomation {
+  id: string
+  name: string
+  projectId: string
+  projectName: string
+  /** its terminal (tmux session) */
+  session: string
+  since: number
+}
+
 interface JobsState {
   jobs: Job[]
+  /** automations running now (servers from before this don't send it) */
+  automations?: RunningAutomation[]
   paused: boolean
   counts: { queued: number; paused: number; running: number }
   kinds: Record<string, string>
@@ -63,6 +76,9 @@ export const jobsStore = new Store<JobsState>({
   error: null,
 })
 export const useJobs = <S,>(select: (s: JobsState) => S) => useStore(jobsStore, select)
+const NONE: RunningAutomation[] = []
+/** The automations running now (kept live with the jobs). */
+export const useRunningAutomations = () => useJobs((s) => s.automations ?? NONE)
 
 export const FINISHED: JobStatus[] = ['done', 'failed', 'cancelled']
 export const isFinished = (j: Job) => FINISHED.includes(j.status)

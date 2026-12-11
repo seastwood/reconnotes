@@ -200,6 +200,15 @@ done
   })
 })
 
+describe('def before a plain name', () => {
+  it('is dropped, so Sculta reads it as a name', () => {
+    expect(tidyScript('def seat = box(400, 400, 30)\n  let back = box(1,1,1)\ndef leg(x=0) = cyl(15, 450)')).toBe('seat = box(400, 400, 30)\n  back = box(1,1,1)\ndef leg(x=0) = cyl(15, 450)')
+  })
+  it('gets a hint when it’s left', () => {
+    expect(withLine("ERR: line 1: expected '(', got '='", 'def f = 1')).toContain('def is only for a function with parameters')
+  })
+})
+
 describe('fixSweeps', () => {
   const sq = '[(-5,-5),(5,-5),(5,5),(-5,5)]'
   const path = 'bezier([(0,0,0),(0,50,100),(0,0,200)])'

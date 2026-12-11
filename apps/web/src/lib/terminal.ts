@@ -10,6 +10,8 @@ export const openWorkspace = () => window.dispatchEvent(new Event('reconnotes:wo
 export interface WatchRequest {
   key: string | null
   by: string
+  /** or straight to this project (a running automation's) */
+  project?: string
 }
 let pendingWatch: WatchRequest | null = null
 /** Open the workspace on the work of the AI that claimed a to-do: its project, and the automation's terminal if one is running. */
@@ -18,6 +20,10 @@ export function watchAiWork(w: WatchRequest) {
   openWorkspace()
   // already open (or hidden): it takes the request now; just mounted: it takes it when it starts
   window.dispatchEvent(new Event('reconnotes:watch-ai'))
+}
+/** Open the workspace on a running automation's terminal. */
+export function watchAutomation(a: { name: string; projectId: string }) {
+  watchAiWork({ key: null, by: a.name, project: a.projectId })
 }
 /** Workspace.tsx: the waiting request, once. */
 export function takeWatch(): WatchRequest | null {

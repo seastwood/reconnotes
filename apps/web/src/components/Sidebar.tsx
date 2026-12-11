@@ -52,9 +52,9 @@ import { isKeptOffline, setKeepOffline, useOffline } from '../lib/offline'
 import { moveNotes, trashFolderUndoable, trashNotes } from '../lib/noteActions'
 import { SyncBadge } from './SyncBadge'
 import { useStore } from '../lib/store'
-import { useJobs } from '../lib/jobs'
+import { useJobs, useRunningAutomations } from '../lib/jobs'
 import { isSyncConfigured } from '../lib/settings'
-import { openWorkspace, workspaceHidden } from '../lib/terminal'
+import { openWorkspace, watchAutomation, workspaceHidden } from '../lib/terminal'
 import { safeLocalGet, safeLocalSet } from '../lib/store'
 import { lockFolder, useFolderAccess } from '../lib/folderLock'
 import { setSearchFolders, toggleSearchFolder, useSearchScope } from '../lib/searchScope'
@@ -667,9 +667,7 @@ export function Sidebar({ overlay, onClose, view, onView, onSettings, onCommands
           </div>
         )}
         {isSyncConfigured() && !workspaceOff && (
-          <div className="folder-row special" onClick={openWorkspace} title="Your projects: code, terminals that keep running, git and notes – with Claude connected to your notes">
-            <FolderCode size={16} /> <span className="folder-name">Workspace</span>
-          </div>
+          <WorkspaceRow />
         )}
         {pinnedNotes.length > 0 && (
           <>
@@ -823,6 +821,29 @@ function JobsRow({ active, onClick }: { active: boolean; onClick: () => void }) 
             !
           </span>
         )
+      )}
+    </div>
+  )
+}
+
+/** "Workspace" in the sidebar: a spinner and how many while automations are running, as Jobs does. */
+function WorkspaceRow() {
+  const running = useRunningAutomations()
+  const busy = running.length > 0
+  const title = busy
+    ? `Running now: ${running.map((a) => `${a.name}${a.projectName ? ` (${a.projectName})` : ''}`).join(', ')}. Open to watch it.`
+    : 'Your projects: code, terminals that keep running, git and notes – with Claude connected to your notes'
+  return (
+    <div
+      className="folder-row special"
+      onClick={() => (running.length === 1 ? watchAutomation(running[0]) : openWorkspace())}
+      title={title}
+    >
+      {busy ? <Loader2 size={16} className="spin" /> : <FolderCode size={16} />} <span className="folder-name">Workspace</span>
+      {busy && (
+        <span className="count" aria-label={`${running.length} automation${running.length === 1 ? '' : 's'} running`}>
+          {running.length}
+        </span>
       )}
     </div>
   )
