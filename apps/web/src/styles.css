@@ -7782,7 +7782,7 @@ button.ask-chat-title:disabled {
   line-clamp: 3;
   overflow: hidden;
 }
-.item-folded > div > :not(:first-child):not(.item-fold):not(.ai-answer-row) {
+.item-folded > div > :not(:first-child):not(.item-fold):not(.ai-chat) {
   display: none;
 }
 .item-fold {
@@ -9723,24 +9723,342 @@ body.col-resizing .ws-dock-resizer {
   flex-wrap: wrap;
 }
 
-/* an AI's question: an Answer button right under it (aiTask.tsx), not only the pill at the top */
-.ai-answer-row {
-  margin: 4px 0 2px;
+/* The box at the bottom of an AI's to-do (aiTask.tsx chatBox): answer its question, tell it more while it
+   works, or follow up on what it did. Like a chat app's composer: one rounded line that grows, a picture
+   button and a round send button that lights up once there's something to send. */
+.ai-chat {
+  margin: 6px 0 4px;
   user-select: none;
+  -webkit-user-select: none;
+  --chat-tint: var(--accent);
 }
-.ai-answer-row button {
-  padding: 5px 12px;
-  border-radius: 999px;
-  border: 1px solid #d9480f;
-  background: color-mix(in srgb, #d9480f 12%, transparent);
+.ai-chat.answer {
+  --chat-tint: #d9480f;
+}
+.ai-chat-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  max-width: 560px;
+  padding: 3px 3px 3px 12px;
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--chat-tint) 35%, var(--line));
+  background: color-mix(in srgb, var(--chat-tint) 6%, var(--bg));
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.ai-chat-box:focus-within {
+  border-color: var(--chat-tint);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-tint) 18%, transparent);
+}
+.ai-chat textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 30px;
+  max-height: 160px;
+  margin: 0;
+  padding: 5px 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: none;
   color: var(--text);
   font: inherit;
-  font-size: 0.88em;
+  /* 16px: iOS doesn't zoom into it */
+  font-size: 16px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ai-chat textarea::placeholder {
+  color: var(--muted);
+}
+.ai-chat-pic,
+.ai-chat-send {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  font: inherit;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.12s ease,
+    opacity 0.15s ease;
 }
-.ai-answer-row button:hover {
-  background: color-mix(in srgb, #d9480f 22%, transparent);
+.ai-chat-pic {
+  background: none;
+  color: var(--muted);
 }
-.ProseMirror[contenteditable='false'] .ai-answer-row {
+.ai-chat-pic:hover {
+  color: var(--text);
+}
+.ai-chat-send {
+  background: var(--chat-tint);
+  color: #fff;
+}
+.ai-chat-send:disabled {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  color: var(--muted);
+  cursor: default;
+}
+.ai-chat-send:not(:disabled):active,
+.ai-chat-pic:active {
+  transform: scale(0.9);
+}
+/* a finished to-do: a small Follow up button, opening into the box */
+.ai-chat-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85em;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.ai-chat-open svg {
+  width: 15px;
+  height: 15px;
+}
+.ai-chat-open:hover {
+  color: var(--accent-text);
+  border-color: var(--line);
+}
+.ai-chat.reply:not(.opened) .ai-chat-box,
+.ai-chat.reply.opened .ai-chat-open {
   display: none;
+}
+.ai-chat.reply.opened .ai-chat-box {
+  animation: ai-chat-in 0.18s ease-out;
+}
+@keyframes ai-chat-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+.ProseMirror[contenteditable='false'] .ai-chat {
+  display: none;
+}
+
+/* ── Phones: the bar along the bottom (PhoneNav) ──────────────────────────────────────────────
+   A frosted capsule floating just above the home indicator, like the tab bars of iOS apps.
+   Scrolling down (or a swipe down on it) shrinks it to one round button; the pills that used to
+   float on their own ("Back to chat", "Back to …", a recording) sit just above it, or beside the
+   round button when it's shrunk. */
+:root:has(.phone-nav) {
+  /* from the bottom edge: clear of the home indicator, never flush with the screen's edge */
+  --nav-b: max(10px, calc(env(safe-area-inset-bottom) - 8px));
+  --nav-h: 62px;
+  --nav-ease: cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.phone-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0;
+  /* over the screens, under the chat (90), dialogs (100) and the workspace (190) */
+  z-index: 85;
+}
+.phone-nav-bar,
+.phone-nav-mini {
+  position: absolute;
+  bottom: var(--nav-b);
+  background: color-mix(in srgb, var(--paper) 76%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  border: 0.5px solid color-mix(in srgb, var(--text) 14%, transparent);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.16),
+    0 2px 6px rgba(0, 0, 0, 0.08);
+  transition:
+    transform 0.34s var(--nav-ease),
+    opacity 0.22s ease;
+}
+.phone-nav-bar {
+  left: max(12px, calc(env(safe-area-inset-left) + 8px));
+  right: max(12px, calc(env(safe-area-inset-right) + 8px));
+  max-width: 460px;
+  margin: 0 auto;
+  height: var(--nav-h);
+  border-radius: 999px;
+  padding: 5px;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  /* it shrinks into the round button at the left */
+  transform-origin: 26px 50%;
+  touch-action: none;
+}
+.phone-nav-tab {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.15s ease;
+}
+.phone-nav-tab:active {
+  transform: scale(0.93);
+}
+.phone-nav-tab.on {
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+.phone-nav-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.1;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phone-nav-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.phone-nav-badge {
+  position: absolute;
+  top: -4px;
+  left: calc(100% - 8px);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.phone-nav-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--paper);
+  animation: phone-nav-pulse 1.6s ease-in-out infinite;
+}
+@keyframes phone-nav-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+/* shrunk: one round button with the place you're in */
+.phone-nav-mini {
+  left: max(14px, calc(env(safe-area-inset-left) + 10px));
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--accent-text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  opacity: 0;
+  transform: scale(0.5);
+  pointer-events: none;
+}
+.phone-nav.min .phone-nav-bar {
+  opacity: 0;
+  transform: scale(0.3, 0.75);
+  pointer-events: none;
+}
+.phone-nav.min .phone-nav-mini {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.phone-nav.min .phone-nav-mini:active {
+  transform: scale(0.92);
+}
+/* the keyboard is up, or a drawing's tools are there: out of the way */
+.phone-nav.away .phone-nav-bar,
+.phone-nav.away .phone-nav-mini {
+  opacity: 0;
+  transform: translateY(calc(100% + 40px));
+  pointer-events: none;
+}
+:root:has(.ink-toolbar) .phone-nav {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .phone-nav-bar,
+  .phone-nav-mini,
+  .phone-nav-tab {
+    transition: opacity 0.15s ease;
+  }
+}
+
+/* lists end clear of the bar */
+.app.narrow .folders,
+.app.narrow .notes:not(.sidebar-results .notes) {
+  padding-bottom: calc(var(--nav-b, 0px) + var(--nav-h, 0px) + 32px);
+}
+
+/* the pills: just above the bar… */
+body:has(.phone-nav:not(.away)) :is(.ask-chat-pill, .link-back) {
+  --pill-gap: calc(var(--nav-b) + var(--nav-h) + 10px);
+}
+body:has(.phone-nav:not(.away)) .link-back.above-chat {
+  --pill-gap: calc(var(--nav-b) + var(--nav-h) + 62px);
+}
+body:has(.phone-nav:not(.away)) .recording-pill {
+  bottom: calc(var(--nav-b) + var(--nav-h) + 10px);
+}
+body:has(.phone-nav:not(.away)) .toast {
+  bottom: calc(var(--nav-b) + var(--nav-h) + 12px);
+}
+/* …or, with it shrunk, beside the round button */
+body:has(.phone-nav.min:not(.away)) :is(.ask-chat-pill, .link-back, .recording-pill) {
+  left: calc(50% + 33px);
+  max-width: calc(100vw - 104px);
+}
+body:has(.phone-nav.min:not(.away)) :is(.ask-chat-pill, .link-back) {
+  --pill-gap: calc(var(--nav-b) + 4px);
+}
+body:has(.phone-nav.min:not(.away)) .link-back.above-chat {
+  --pill-gap: calc(var(--nav-b) + 56px);
+}
+body:has(.phone-nav.min:not(.away)) .recording-pill {
+  bottom: calc(var(--nav-b) + 4px);
+}
+body:has(.phone-nav.min:not(.away)) .toast {
+  bottom: calc(var(--nav-b) + 64px);
 }

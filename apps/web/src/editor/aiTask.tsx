@@ -6,7 +6,7 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { Archive, ArrowLeft, Bot, CheckSquare, Cpu, CornerDownRight, Eye, ImagePlus, ListOrdered, Play, RotateCcw, Send, Square, X } from 'lucide-react'
-import { AI_ATTRS, FINISHED_FOLDER, PUT_AWAY_MARK, YOUR_AI, newId, parseAfter, type AiStatus } from '@reconnotes/core'
+import { AI_ATTRS, FINISHED_FOLDER, MESSAGE_PREFIX, PUT_AWAY_MARK, YOUR_AI, newId, parseAfter, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
 import { refreshAiApps, useYourAi } from '../lib/aiApps'
 import { api } from '../lib/api'
@@ -153,36 +153,177 @@ function pills(doc: PMNode): DecorationSet {
           { side: a.folded ? -1 : 1, ignoreSelection: true, key: `ai:${a.aiId}:${l.cls}:${l.text}:${l.title}:${a.folded ? 'f' : ''}` },
         ),
       )
-      // a question: answer it right under it too (the pill is at the top, far away in a long item)
-      if (a.aiStatus === 'question')
+      // a box to write to it, built into the bottom of the item: answer its question, tell it more while it
+      // works, or follow up on what it did
+      const mode = chatMode(a, l.cls)
+      if (mode)
         decos.push(
-          Decoration.widget(
-            pos + node.nodeSize - 1,
-            () => {
-              const row = document.createElement('div')
-              row.className = 'ai-answer-row'
-              row.contentEditable = 'false'
-              const b = document.createElement('button')
-              b.type = 'button'
-              b.textContent = `Answer ${by(a)}…`
-              b.title = 'Write your answer (you can add pictures)'
-              b.addEventListener('mousedown', (e) => e.preventDefault())
-              b.addEventListener('click', (e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                b.dispatchEvent(new CustomEvent('ai-answer', { bubbles: true, detail: { aiId: a.aiId } }))
-              })
-              row.append(b)
-              return row
-            },
-            { side: -1, ignoreSelection: true, stopEvent: () => true, key: `ai-answer:${a.aiId}:${by(a)}` },
-          ),
+          Decoration.widget(pos + node.nodeSize - 1, () => chatBox(a.aiId as string, mode, by(a)), {
+            side: -1,
+            ignoreSelection: true,
+            stopEvent: () => true,
+            key: `ai-chat:${a.aiId}:${mode}:${by(a)}`,
+          }),
         )
     }
     return true
   })
   return DecorationSet.create(doc, decos)
 }
+
+type ChatMode = 'answer' | 'message' | 'reply'
+
+/** What the box under an AI's to-do does: answer its question, tell it more while it works, or follow up. */
+function chatMode(a: Record<string, unknown>, cls: string): ChatMode | null {
+  if (a.aiStatus === 'question') return 'answer'
+  // your AI writes one reply in seconds: nothing to tell it meanwhile
+  if (a.aiStatus === 'working' && cls === 'working' && a.aiFor !== YOUR_AI) return 'message'
+  if (a.aiStatus === 'done' || a.aiStatus === 'dropped') return 'reply'
+  return null
+}
+
+/** What's typed in a to-do's box, kept while the box is drawn again (the AI changed the item meanwhile). */
+const drafts = new Map<string, string>()
+/** The to-do whose box has the cursor (it gets it back when drawn again); a finished one's box, opened. */
+let chatFocus: string | null = null
+const chatOpened = new Set<string>()
+
+export interface ChatSend {
+  aiId: string
+  mode: ChatMode
+  text: string
+  /** pictures pasted or picked: the dialog opens with them */
+  files?: File[]
+  /** open the dialog (to add pictures) */
+  dialog?: boolean
+}
+
+const coarse = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+
+/**
+ * The box at the bottom of an AI's to-do: one line that grows as you write, a picture button and a send button.
+ * A finished to-do shows only a small "Follow up" button until it's tapped, so done lists stay calm.
+ */
+function chatBox(aiId: string, mode: ChatMode, who: string): HTMLElement {
+  const row = document.createElement('div')
+  row.className = `ai-chat ${mode}`
+  row.contentEditable = 'false'
+  const send = (detail: Omit<ChatSend, 'aiId' | 'mode'>) => row.dispatchEvent(new CustomEvent('ai-chat', { bubbles: true, detail: { aiId, mode, ...detail } }))
+
+  const box = document.createElement('div')
+  box.className = 'ai-chat-box'
+  const input = document.createElement('textarea')
+  input.rows = 1
+  input.enterKeyHint = 'send'
+  input.placeholder = mode === 'answer' ? `Answer ${who}…` : mode === 'message' ? `Message ${who} while it works…` : `Follow up with ${who}…`
+  input.setAttribute('aria-label', input.placeholder.replace('…', ''))
+  input.value = drafts.get(aiId) ?? ''
+  const pic = document.createElement('button')
+  pic.type = 'button'
+  pic.className = 'ai-chat-pic'
+  pic.title = 'Add a picture or screenshot'
+  pic.setAttribute('aria-label', pic.title)
+  pic.innerHTML = ICON_IMAGE
+  const go = document.createElement('button')
+  go.type = 'button'
+  go.className = 'ai-chat-send'
+  go.title = mode === 'answer' ? 'Send your answer' : mode === 'message' ? `Send – ${who} reads it before it finishes` : 'Send – it becomes a new to-do under this one, Ready for AI'
+  go.setAttribute('aria-label', go.title)
+  go.innerHTML = ICON_SEND
+  const sync = () => {
+    drafts.set(aiId, input.value)
+    if (!input.value) drafts.delete(aiId)
+    go.disabled = !input.value.trim()
+    // one line that grows with what's written (up to a few lines, then it scrolls)
+    input.style.height = 'auto'
+    input.style.height = `${Math.min(input.scrollHeight, 160)}px`
+  }
+  const submit = () => {
+    const text = input.value.trim()
+    if (!text) return
+    drafts.delete(aiId)
+    chatOpened.delete(aiId)
+    input.value = ''
+    sync()
+    input.blur()
+    send({ text })
+  }
+  input.addEventListener('input', sync)
+  input.addEventListener('focus', () => (chatFocus = aiId))
+  input.addEventListener('blur', () => {
+    if (chatFocus === aiId) chatFocus = null
+    // a follow-up box left empty folds back to its button
+    if (mode === 'reply' && !input.value.trim())
+      setTimeout(() => {
+        if (document.activeElement !== input && !input.value.trim()) (chatOpened.delete(aiId), row.classList.remove('opened'))
+      }, 150)
+  })
+  input.addEventListener('keydown', (e) => {
+    // Enter sends (Shift+Enter: a new line); on a phone Enter is a new line, the button sends
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !coarse()) (e.preventDefault(), submit())
+    if (e.key === 'Escape') input.blur()
+  })
+  input.addEventListener('paste', (e) => {
+    const files = imagesIn(e.clipboardData?.items)
+    if (!files.length) return
+    e.preventDefault()
+    const t = e.clipboardData?.getData('text/plain') ?? ''
+    const text = input.value + (t && !/^https?:\/\/\S+$/.test(t.trim()) ? t : '')
+    drafts.delete(aiId)
+    input.value = ''
+    sync()
+    send({ text, files, dialog: true })
+  })
+  for (const b of [pic, go]) b.addEventListener('mousedown', (e) => e.preventDefault())
+  // pick pictures in the tap itself (iOS only opens the picker from a tap), then on to the dialog with them
+  const picker = document.createElement('input')
+  picker.type = 'file'
+  picker.accept = 'image/*'
+  picker.multiple = true
+  picker.hidden = true
+  picker.addEventListener('change', () => {
+    const files = imagesIn(picker.files)
+    picker.value = ''
+    if (!files.length) return
+    const text = input.value
+    drafts.delete(aiId)
+    input.value = ''
+    sync()
+    send({ text, files, dialog: true })
+  })
+  pic.addEventListener('click', (e) => (e.preventDefault(), picker.click()))
+  go.addEventListener('click', (e) => (e.preventDefault(), submit()))
+  box.append(input, pic, go, picker)
+
+  if (mode === 'reply') {
+    const open = document.createElement('button')
+    open.type = 'button'
+    open.className = 'ai-chat-open'
+    open.innerHTML = `${ICON_REPLY}<span>Follow up</span>`
+    open.title = `Reply to ${who}: your follow-up becomes a new to-do under this one`
+    open.addEventListener('mousedown', (e) => e.preventDefault())
+    open.addEventListener('click', (e) => {
+      e.preventDefault()
+      chatOpened.add(aiId)
+      row.classList.add('opened')
+      input.focus()
+    })
+    row.append(open)
+    if (chatOpened.has(aiId) || input.value) row.classList.add('opened')
+  }
+  row.append(box)
+  requestAnimationFrame(() => {
+    sync()
+    if (chatFocus === aiId && document.activeElement !== input) input.focus({ preventScroll: true })
+  })
+  return row
+}
+
+// lucide's icons, as markup for the box (it's plain DOM, drawn by the editor)
+const svg = (d: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const ICON_SEND = svg('<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>')
+const ICON_IMAGE = svg('<path d="M16 5h6"/><path d="M19 2v6"/><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/><circle cx="9" cy="9" r="2"/>')
+const ICON_REPLY = svg('<path d="M15 10 20 15 15 20"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/>')
 
 function pillPlugin() {
   return new Plugin<DecorationSet>({
@@ -404,10 +545,25 @@ function answerItem(editor: Editor, aiId: string, answer: string, pictures: PMNo
   })
   if (found < 0) return
   const node = state.doc.nodeAt(found)!
-  const para = state.schema.nodes.paragraph.create(null, state.schema.text(`💬 Answer: ${answer || '(the pictures below)'}`))
+  const para = state.schema.nodes.paragraph.create(null, [state.schema.text('💬 Answer: '), ...lines(state.schema, answer || '(the pictures below)')])
   const tr = state.tr.insert(found + node.nodeSize - 1, [para, ...pictures])
   tr.setNodeMarkup(found, undefined, { ...node.attrs, ...readyAgain(node.attrs) })
   editor.view.dispatch(tr)
+}
+
+/** Tell the agent working on it something: a 💬 Message line under it (update_task and complete_task show it to the agent). */
+function messageItem(editor: Editor, aiId: string, text: string, pictures: PMNode[] = []) {
+  const { state } = editor
+  let found = -1
+  state.doc.descendants((n, pos) => {
+    if (found >= 0) return false
+    if (n.type.name === 'taskItem' && n.attrs.aiId === aiId) found = pos
+    return true
+  })
+  if (found < 0) return
+  const node = state.doc.nodeAt(found)!
+  const para = state.schema.nodes.paragraph.create(null, [state.schema.text(`${MESSAGE_PREFIX} `), ...lines(state.schema, text || '(the pictures below)')])
+  editor.view.dispatch(state.tr.insert(found + node.nodeSize - 1, [para, ...pictures]))
 }
 
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t)
@@ -568,7 +724,7 @@ function toggleAfter(editor: Editor, aiId: string, pos: number) {
 export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string }) {
   const [open, setOpen] = useState<{ aiId: string; rect: DOMRect } | null>(null)
   // answering a question: a dialog of its own (a menu closes when the keyboard scrolls the page)
-  const [answering, setAnswering] = useState<{ aiId: string; question: string; by: string; reply?: boolean } | null>(null)
+  const [answering, setAnswering] = useState<{ aiId: string; question: string; by: string; mode: ChatMode; text?: string; files?: File[] } | null>(null)
   // the menu's second page: priority and what it comes after
   const [ordering, setOrdering] = useState(false)
   const [, redraw] = useState(0)
@@ -583,23 +739,27 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
       // your AI may have been set up (or the app opened offline) since it last asked
       void refreshAiApps()
     }
-    // the Answer button under a question: straight to the answer box
-    const onAnswer = (e: Event) => {
+    // the box under the item: sent straight from there, or on to the dialog (pictures)
+    const onChat = (e: Event) => {
       if (!editor.isEditable) return
-      const aiId = (e as CustomEvent).detail.aiId as string
+      const c = (e as CustomEvent<ChatSend>).detail
       let a: Record<string, unknown> | null = null
       editor.state.doc.descendants((n) => {
         if (a) return false
-        if (n.type.name === 'taskItem' && n.attrs.aiId === aiId) a = n.attrs
+        if (n.type.name === 'taskItem' && n.attrs.aiId === c.aiId) a = n.attrs
         return true
       })
-      if (a) setAnswering({ aiId, question: questionOf(editor, aiId), by: by(a) })
+      if (!a) return
+      if (c.dialog) {
+        const question = c.mode === 'answer' ? questionOf(editor, c.aiId) : c.mode === 'reply' ? replyOf(editor, c.aiId) : ''
+        setAnswering({ aiId: c.aiId, question, by: by(a), mode: c.mode, text: c.text, files: c.files })
+      } else void sendChat(editor, c.aiId, c.mode, by(a), c.text)
     }
     dom.addEventListener('ai-pill', on)
-    dom.addEventListener('ai-answer', onAnswer)
+    dom.addEventListener('ai-chat', onChat)
     return () => {
       dom.removeEventListener('ai-pill', on)
-      dom.removeEventListener('ai-answer', onAnswer)
+      dom.removeEventListener('ai-chat', onChat)
     }
   }, [editor])
   const dialog = answering && (
@@ -607,11 +767,7 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
       {...answering}
       onClose={() => setAnswering(null)}
       onSend={async (text, files) => {
-        const pictures = await picturesFor(editor, files)
-        if (answering.reply) {
-          followUp(editor, answering.aiId, text, pictures)
-          showActionToast('Follow-up added under it, Ready for AI', 'Start now', () => void startNow())
-        } else answerItem(editor, answering.aiId, text, pictures)
+        await sendChat(editor, answering.aiId, answering.mode, answering.by, text, await picturesFor(editor, files))
         setAnswering(null)
       }}
     />
@@ -683,7 +839,7 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
         <div className="menu-label">{l.title}</div>
         {editable && status === 'question' && (
           <>
-            <button onClick={() => (setAnswering({ aiId: open.aiId, question: questionOf(editor, open.aiId), by: by(a) }), close())}>
+            <button onClick={() => (setAnswering({ aiId: open.aiId, question: questionOf(editor, open.aiId), by: by(a), mode: 'answer' }), close())}>
               <Send size={16} /> Answer the question…
             </button>
             <button onClick={() => act(readyAgain(a))}>
@@ -697,7 +853,7 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
           </button>
         )}
         {editable && (status === 'done' || status === 'dropped') && (
-          <button onClick={() => (setAnswering({ aiId: open.aiId, question: replyOf(editor, open.aiId), by: by(a), reply: true }), close())}>
+          <button onClick={() => (setAnswering({ aiId: open.aiId, question: replyOf(editor, open.aiId), by: by(a), mode: 'reply' }), close())}>
             <CornerDownRight size={16} /> Reply with a follow-up…
           </button>
         )}
@@ -759,6 +915,20 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
   )
 }
 
+/** What's written in an AI to-do's box (or its dialog), put in the note. */
+async function sendChat(editor: Editor, aiId: string, mode: ChatMode, who: string, text: string, pictures: PMNode[] = []) {
+  if (mode === 'answer') {
+    answerItem(editor, aiId, text, pictures)
+    showToast(`Answer sent – the to-do is Ready for AI again, for ${who} to pick up`)
+  } else if (mode === 'message') {
+    messageItem(editor, aiId, text, pictures)
+    showToast(`Sent – ${who} reads it before it finishes`)
+  } else {
+    followUp(editor, aiId, text, pictures)
+    showActionToast('Follow-up added under it, Ready for AI', 'Start now', () => void startNow())
+  }
+}
+
 /** Pictures for an answer: stored like any picture in a note (synced up later), as image nodes. */
 async function picturesFor(editor: Editor, files: File[]): Promise<PMNode[]> {
   const out: PMNode[] = []
@@ -785,18 +955,24 @@ const imagesIn = (list: FileList | DataTransferItemList | null | undefined): Fil
 function AnswerDialog({
   question,
   by,
-  reply,
+  mode,
+  text: startText = '',
+  files: startFiles = [],
   onClose,
   onSend,
 }: {
   question: string
   by: string
-  reply?: boolean
+  mode: ChatMode
+  text?: string
+  files?: File[]
   onClose: () => void
   onSend: (text: string, files: File[]) => Promise<void> | void
 }) {
-  const [text, setText] = useState('')
-  const [pics, setPics] = useState<{ file: File; url: string }[]>([])
+  const reply = mode === 'reply'
+  const message = mode === 'message'
+  const [text, setText] = useState(startText)
+  const [pics, setPics] = useState<{ file: File; url: string }[]>(() => startFiles.map((file) => ({ file, url: URL.createObjectURL(file) })))
   const [sending, setSending] = useState(false)
   const pick = useRef<HTMLInputElement>(null)
   const latest = useRef(pics)
@@ -809,7 +985,7 @@ function AnswerDialog({
       <form
         className="dialog ai-answer"
         role="dialog"
-        aria-label={reply ? `Reply to ${by}` : `${by}’s question`}
+        aria-label={reply ? `Reply to ${by}` : message ? `Message ${by}` : `${by}’s question`}
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
         onDragOver={(e) => e.preventDefault()}
@@ -829,7 +1005,7 @@ function AnswerDialog({
           }
         }}
       >
-        <h2>{reply ? `Reply to ${by}` : `${by} asks`}</h2>
+        <h2>{reply ? `Reply to ${by}` : message ? `Message ${by}` : `${by} asks`}</h2>
         {question && <p className="ai-answer-q">{question}</p>}
         <textarea
           value={text}
@@ -844,8 +1020,8 @@ function AnswerDialog({
           }}
           rows={6}
           wrap="soft"
-          placeholder={reply ? 'What should happen next…' : 'Your answer… (you can paste a picture too)'}
-          aria-label={reply ? 'Your follow-up' : 'Your answer'}
+          placeholder={reply ? 'What should happen next…' : message ? 'Something to add or clarify… (you can paste a picture too)' : 'Your answer… (you can paste a picture too)'}
+          aria-label={reply ? 'Your follow-up' : message ? 'Your message' : 'Your answer'}
           autoFocus
         />
         {pics.length > 0 && (
@@ -885,7 +1061,9 @@ function AnswerDialog({
         <p className="hint">
           {reply
             ? `Your follow-up becomes a new to-do right under this one, Ready for AI, with a line saying what it follows up – so ${by} picks it up knowing what it replied.`
-            : `Your answer goes under the question, and the to-do is ready for AI again: ${by} picks it up with your answer.`}
+            : message
+              ? `Your message goes under the to-do. ${by} is shown it at its next step, and before it can finish.`
+              : `Your answer goes under the question, and the to-do is ready for AI again: ${by} picks it up with your answer.`}
         </p>
       </form>
     </div>,

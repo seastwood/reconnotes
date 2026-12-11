@@ -10,6 +10,7 @@ import { viewFor } from './mcp'
 import { PULL } from './projects'
 import { sh, type UserSsh } from './userSsh'
 import { log } from './log'
+import { writeOutcome } from './aiTaskWrite'
 
 /**
  * Automations: Claude Code, run on the server for a project, by itself
@@ -118,6 +119,26 @@ export function toolCallsAsText(output: string): boolean {
  */
 export function didNothing(output: string): boolean {
   return !/^→ /m.test(output) && /^✓ (success)?\s*$/m.test(output.trim().split('\n').slice(-1)[0] ?? '')
+}
+
+/**
+ * The steps spelled out, for a run on your own model: small models (qwen3:8b) call list_tasks, do the
+ * work and answer in the terminal, but skip claim_task and complete_task, so the to-do never changes.
+ * Named ids and the exact calls make them far likelier to do it.
+ */
+export function localSteps(tasks: RunTask[]): string {
+  if (!tasks.length) return ''
+  const list = tasks.map((t) => `- task "${t.ref}": ${t.text.replace(/\s+/g, ' ').slice(0, 300)}`).join('\n')
+  return `\n\nThe to-do${tasks.length > 1 ? 's' : ''} this run is for:\n${list}\nFor each one, in this order: 1) call the tool mcp__reconnotes__claim_task with that task id; 2) do the work; 3) call the tool mcp__reconnotes__complete_task with the task id and a summary of what you found or did. Answering in text alone does not count: the user only sees what complete_task writes.`
+}
+
+/** Claude Code's final answer in a run's formatted output (after the last "✓ "), or '' (none, or it failed). */
+export function finalAnswer(output: string): string {
+  const i = output.lastIndexOf('\n✓ ')
+  const at = i >= 0 ? i + 1 : output.startsWith('✓ ') ? 0 : -1
+  if (at < 0) return ''
+  const a = output.slice(at + 2).trim()
+  return a === 'success' ? '' : a
 }
 
 export interface Automation {
@@ -499,6 +520,44 @@ export class Automations {
     return started
   }
 
+  /**
+   * Your own model answered but didn't tick its to-do (no complete_task): with one to-do in the run, its
+   * final answer goes under it, so the pill changes and you see the answer in the note. With more, which
+   * answer is for which can't be told: the run says which were left.
+   */
+  private async finishForIt(a: Automation, run: AutomationRun, model: string) {
+    const p = this.ctx.projects.get(a.projectId)
+    const key = p.keyId ? this.ctx.keys.get(p.keyId) : null
+    // never claimed, or claimed by it (the project's key) and left
+    const left = (run.tasks ?? []).filter((t) => t.status === 'ready' || (t.status === 'working' && !!key && t.by === key.name))
+    if (!left.length) return
+    const answer = finalAnswer(run.output)
+    if (left.length === 1 && answer && key) {
+      const t = left[0]
+      const [noteId, aiId] = t.ref.split(':')
+      const note = this.ctx.sync.getDoc(noteDocName(noteId)) ? (viewFor(this.ctx.sync, key).meta.get(noteId) ?? null) : null
+      if (note) {
+        try {
+          await writeOutcome({ store: this.ctx.store, sync: this.ctx.sync, notifier: this.ctx.notifier }, note, aiId, {
+            status: 'done',
+            words: `${answer.slice(0, 1500)}\n\n(${a.name} answered this in its run but didn’t mark it done itself, so Reconnotes put its answer here.)`,
+            by: key.name,
+            key: key.id,
+            guard: (x) => {
+              if (!(x.status === 'ready' || x.stale || (x.status === 'working' && x.key === key.id))) throw new Error('taken')
+            },
+          })
+          Object.assign(t, this.taskState(t.ref))
+          run.output += `\n\n⚠ ${model} didn’t mark its to-do done, so its answer was put under it.`
+          return
+        } catch {
+          // someone else took it meanwhile: leave it
+        }
+      }
+    }
+    run.output += `\n\n⚠ ${model} didn’t claim or finish ${left.length === 1 ? 'its to-do' : `${left.length} of its to-dos`}, so ${left.length === 1 ? 'it is' : 'they are'} still Ready for AI.`
+  }
+
   /** What became of a to-do: its status and who has it (null: it's gone). */
   private taskState(ref: string): { status: string | null; by: string | null } {
     const [noteId, aiId] = ref.split(':')
@@ -584,7 +643,7 @@ export class Automations {
     let engineNote: string | null = null
     try {
       if (chosen) ({ engine, note: engineNote } = await (this.ctx.engineContext ?? withEngineContext)(chosen))
-      const r = await this.ctx.ssh.exec(runScript({ dir: p.dir, command: claudeCommand(a.prompt, a.permission, engine, a.model ?? ''), session, pull: a.pull, title: `${a.name} – ${why}` }), {
+      const r = await this.ctx.ssh.exec(runScript({ dir: p.dir, command: claudeCommand(engine ? a.prompt + localSteps(run.tasks ?? []) : a.prompt, a.permission, engine, a.model ?? ''), session, pull: a.pull, title: `${a.name} – ${why}` }), {
         timeoutMs: RUN_TIMEOUT,
       })
       run.ok = r.code === 0
@@ -610,6 +669,7 @@ export class Automations {
     if (used.limits && !engine) this.saveLimits(used.limits, run.ended)
     if (run.output.length > MAX_OUTPUT) run.output = '…' + run.output.slice(-MAX_OUTPUT)
     for (const t of run.tasks ?? []) Object.assign(t, this.taskState(t.ref))
+    if (engine && run.ok) await this.finishForIt(a, run, chosen?.model ?? engine.model)
     this.running.delete(id)
     this.ctx.onChange?.()
     this.ctx.store.setSetting(RUNS, [run, ...(this.ctx.store.getSetting<AutomationRun[]>(RUNS) ?? [])].slice(0, MAX_RUNS))

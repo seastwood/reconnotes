@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Automations, claudeCommand, contextModelName, didNothing, limitsFrom, toolCallsAsText, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
+import { Automations, claudeCommand, contextModelName, didNothing, finalAnswer, localSteps, limitsFrom, toolCallsAsText, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
 import { recentMemory } from '../src/projects'
 
 function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = [], gate?: Promise<void>) {
@@ -267,5 +267,20 @@ exit 4
 
   it('names the terminal tab each automation runs in', () => {
     expect(sessionLabel('Work on Ready for AI to-dos!')).toBe('auto-work-on-ready-for-ai-to-dos')
+  })
+})
+
+describe('runs on your own model', () => {
+  it('spells out claim_task and complete_task with the to-do ids', () => {
+    expect(localSteps([])).toBe('')
+    const s = localSteps([{ ref: 'n1:a1', text: 'Check if we’re pushed' }])
+    expect(s).toContain('task "n1:a1": Check if we’re pushed')
+    expect(s).toMatch(/claim_task.*complete_task/s)
+  })
+
+  it('finds the final answer', () => {
+    expect(finalAnswer('→ Bash git status\n\nAll pushed.\n\nUsed: 1k\n\n✓ All pushed.\nClean tree.')).toBe('All pushed.\nClean tree.')
+    expect(finalAnswer('→ Bash x\n\n✓ success')).toBe('')
+    expect(finalAnswer('✗ error_max_turns')).toBe('')
   })
 })

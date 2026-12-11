@@ -22,6 +22,8 @@ import {
   readAiTask,
   newId,
   setAiAttrs,
+  messagesOf,
+  takeNewMessages,
   storedRef,
   fullRef,
   type AiStatus,
@@ -602,6 +604,12 @@ function taskRef(v: View, ref: unknown): { note: NoteData; aiId: string } {
 }
 
 /** Find a task and change it, in one step (no other claim can slip in between). */
+/** The user's new messages to the agent (the box under its to-do), for a tool's answer. */
+function newMessages(msgs: string[]): string {
+  if (!msgs.length) return ''
+  return `\n\nThe user wrote to you under this to-do:\n${msgs.map((m) => `- “${m}”`).join('\n')}`
+}
+
 async function changeTaskRef<T>(ctx: Ctx, v: View, ref: unknown, fn: (t: AiTask, doc: Y.Doc, n: NoteData) => T): Promise<T> {
   const { note, aiId } = taskRef(v, ref)
   return changeTask(ctx, note.id, aiId, (t, doc) => fn(t, doc, note))
@@ -664,16 +672,16 @@ async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, a
         if (t.for && t.for !== key.id) throw new ToolError(t.for === YOUR_AI ? 'This task is for the user’s own AI on their server, not for AI apps.' : 'This task is for another AI app.')
         if (mine(t)) {
           setAiAttrs(t.el, { lease: now + LEASE_MS })
-          return null
+          return { again: takeNewMessages(t.el) }
         }
         if (t.status === 'working' && !t.stale) throw new ToolError(`${t.by ?? 'Another agent'} is working on this task.`)
         if (t.status !== 'ready' && !t.stale) throw new ToolError(`This task is ${taskState(t)} – only tasks marked Ready for AI can be claimed.`)
         const blockers = graph.blockers(ref)
         if (blockers.length) throw new ToolError(`This task comes after to-dos that aren’t finished: ${blockers.map((b) => itemName(v, b)).join('; ')}. Do those first, or pick another (list_tasks).`)
-        setAiAttrs(t.el, { status: 'working', by: key.name, key: key.id, at: now, lease: now + LEASE_MS, note: null })
+        setAiAttrs(t.el, { status: 'working', by: key.name, key: key.id, at: now, lease: now + LEASE_MS, note: null, seen: messagesOf(t.el).length })
         return [`- [ ] ${t.text}`, ...t.details.map((d) => `  ${d}`)].join('\n')
       })
-      if (r === null) return [{ type: 'text', text: 'You already have this task (claim renewed).' }]
+      if (typeof r !== 'string') return [{ type: 'text', text: `You already have this task (claim renewed).${newMessages(r.again)}` }]
       const doc = ctx.sync.getDoc(noteDocName(note.id))
       const t = doc ? findAiTasks(doc, now).find((x) => x.id === aiId) : undefined
       const brief = doc && t ? await taskBrief(ctx, v, graph, { note, doc, el: t.el, aiId, item: r, folder: folderOf(v, note) }, { budget: BRIEF_CHARS, context: true, related: 3 }) : r
@@ -697,7 +705,7 @@ async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, a
       const text = await changeTaskRef(ctx, v, args.task, (t) => {
         if (!mine(t)) throw new ToolError('You aren’t working on this task: claim it first.')
         setAiAttrs(t.el, { note: progress || null, lease: now + LEASE_MS })
-        return 'Noted; your claim holds for another 30 minutes.'
+        return `Noted; your claim holds for another 30 minutes.${newMessages(takeNewMessages(t.el))}`
       })
       return [{ type: 'text', text }]
     }
@@ -709,6 +717,15 @@ async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, a
       const details = name === 'complete_task' ? String(args.details ?? '').trim() : ''
       const status: AiStatus = name === 'complete_task' ? 'done' : name === 'drop_task' ? 'dropped' : 'question'
       const { note, aiId } = taskRef(v, args.task)
+      // the user wrote to it (the box under the to-do) since it last looked: it reads that before finishing
+      const unread = await changeTask(ctx, note.id, aiId, (t) => (mine(t) ? takeNewMessages(t.el) : []))
+      if (unread.length)
+        return [
+          {
+            type: 'text',
+            text: `Not ${status === 'done' ? 'completed' : status === 'dropped' ? 'dropped' : 'asked'} yet: the user wrote to you under this to-do while you worked.${newMessages(unread)}\n\nTake ${unread.length === 1 ? 'it' : 'them'} into account (do what ${unread.length === 1 ? 'it asks' : 'they ask'}, or say in your summary why not), then call ${name} again.`,
+          },
+        ]
       const { link } = await writeOutcome(ctx, note, aiId, {
         status,
         words,

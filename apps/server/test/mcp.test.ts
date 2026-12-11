@@ -316,6 +316,35 @@ describe('tasks for AI', () => {
     expect(items().aitask0000003).toMatchObject({ aiStatus: 'working', aiBy: 'Home Ollama' })
     expect((await tool(worker, 'complete_task', { task: 'notemcptasks0001:aitask0000003', summary: 'late' })).isError).toBe(true)
   })
+
+  it('the user’s messages under a to-do reach the agent working on it, before it finishes', async () => {
+    const write = (msg: string) =>
+      app.sync.change(noteDocName('notemcptasks0001'), (doc) => {
+        const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+          for (const c of el.toArray()) if (c instanceof Y.XmlElement) (c.getAttribute('aiId') === 'aitask0000004' ? c.push([para(`💬 Message: ${msg}`)]) : walk(c))
+        }
+        walk(getContent(doc))
+      })
+    await app.sync.change(noteDocName('notemcptasks0001'), (doc) => {
+      const list = getContent(doc).toArray().find((c) => c instanceof Y.XmlElement && c.nodeName === 'taskList') as Y.XmlElement
+      list.push([todo('Make the logo', { id: 'aitask0000004', status: 'ready' })])
+    })
+    await write('Blue, please')
+    // one written before the claim is in the brief, and isn't told again
+    expect(text(await tool(worker, 'claim_task', { task: 'notemcptasks0001:aitask0000004' }))).toContain('💬 Message: Blue, please')
+    expect(text(await tool(worker, 'update_task', { task: 'notemcptasks0001:aitask0000004', progress: 'Drawing' }))).not.toContain('wrote to you')
+    await write('Make it round')
+    const u = text(await tool(worker, 'update_task', { task: 'notemcptasks0001:aitask0000004', progress: 'Still drawing' }))
+    expect(u).toContain('The user wrote to you under this to-do:\n- “Make it round”')
+    await write('And small')
+    // finishing with one it hasn't seen: not yet, it's shown first
+    const first = await tool(worker, 'complete_task', { task: 'notemcptasks0001:aitask0000004', summary: 'Drew it.' })
+    expect(text(first)).toContain('Not completed yet')
+    expect(text(first)).toContain('“And small”')
+    expect(text(first)).not.toContain('Make it round')
+    expect(items().aitask0000004.aiStatus).toBe('working')
+    expect(text(await tool(worker, 'complete_task', { task: 'notemcptasks0001:aitask0000004', summary: 'Drew a small blue round logo.' }))).toContain('Done')
+  })
 })
 
 describe('context, richer claims, writing and what changed', () => {

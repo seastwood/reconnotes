@@ -42,7 +42,31 @@ export const AI_ATTRS = {
   priority: 'aiPri',
   /** the to-do an agent was doing when it found this one ("noteId:aiId") */
   from: 'aiFrom',
+  /** how many of your 💬 Message lines under it the agent working on it has been shown (see messagesFor) */
+  seen: 'aiSeen',
 } as const
+
+/** The line a message to the agent starts with, written under its to-do from the box in the note. */
+export const MESSAGE_PREFIX = '💬 Message:'
+
+/** Your messages under a to-do (its own 💬 Message lines, not those of the items inside it), in order. */
+export function messagesOf(el: Y.XmlElement): string[] {
+  const out: string[] = []
+  for (const c of el.toArray()) {
+    if (!(c instanceof Y.XmlElement) || c.nodeName !== 'paragraph') continue
+    const t = plainOf(c).trim()
+    if (t.startsWith(MESSAGE_PREFIX)) out.push(t.slice(MESSAGE_PREFIX.length).trim())
+  }
+  return out
+}
+
+/** The messages the agent working on it hasn't been shown yet; they count as shown from now on. */
+export function takeNewMessages(el: Y.XmlElement): string[] {
+  const all = messagesOf(el)
+  const seen = Number(el.getAttribute(AI_ATTRS.seen) ?? 0) || 0
+  if (all.length !== seen) el.setAttribute(AI_ATTRS.seen, all.length as unknown as string)
+  return all.slice(seen)
+}
 
 /**
  * The task graph

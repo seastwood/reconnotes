@@ -1,10 +1,12 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { ArrowLeft, FolderCode, PanelLeft, X } from 'lucide-react'
 import { getNotes, readNote } from '@reconnotes/core'
 import { Sidebar, type View } from './components/Sidebar'
 import { NoteList } from './components/NoteList'
-import { setJobNavigator } from './lib/jobs'
+import { setJobNavigator, useRunningAutomations } from './lib/jobs'
+import { PhoneNav, type PhoneTab } from './components/PhoneNav'
+import { watchAutomation, workspaceHidden } from './lib/terminal'
 import { SETTINGS_TABS, type SettingsTab } from './components/settingsTabs'
 import type { MoveTarget } from './components/MoveDialog'
 import { NoteEditor } from './editor/Editor'
@@ -12,7 +14,7 @@ import { useNoteDoc, useWorkspace, workspaceDoc } from './lib/workspace'
 import { isSyncConfigured, settings, useSettings } from './lib/settings'
 import { usePencilInteractions } from './drawing/PencilPalette'
 import { safeLocalGet, safeLocalSet, useStore } from './lib/store'
-import { ALL_NOTES, DOCK_MEDIA, askChat, browseChats, openAskChat, openChatRef, toggleAskChat } from './lib/askChat'
+import { ALL_NOTES, DOCK_MEDIA, askChat, browseChats, hideAskChat, openAskChat, openChatRef, stopBrowsing, toggleAskChat } from './lib/askChat'
 import { startReminders } from './lib/reminders'
 import { startPush } from './lib/push'
 import { resumeRecording } from './lib/recorder'
@@ -733,6 +735,61 @@ export function App() {
     if (narrow) setPane('list')
     else if (layout === 1) setLayout(2)
   }
+  // phones: the bar along the bottom (PhoneNav) – where you are, and its tabs
+  const chatOnScreen = useStore(askChat, (s) => s.browsing || Boolean(s.target && !s.hidden))
+  const workspaceOff = useStore(workspaceHidden, (w) => w.hidden)
+  const synced = isSyncConfigured()
+  const runningAutos = useRunningAutomations()
+  /** a phone's chat screen, put aside ("Back to chat" brings a chat back) */
+  const closeChatScreen = () => (askChat.get().browsing ? stopBrowsing() : hideAskChat())
+  /** the notes view to go back to from Tasks */
+  const notesView = useRef<View>(nav.view.kind === 'tasks' ? { kind: 'all' } : nav.view)
+  if (nav.view.kind !== 'tasks') notesView.current = nav.view
+  // the Search tab was tapped: it stays the one lit while the folders screen (with its search box) shows
+  const [searchTab, setSearchTab] = useState(false)
+  if (searchTab && pane !== 'folders') setSearchTab(false)
+  const phoneTab: PhoneTab =
+    workspace === 'open'
+      ? 'workspace'
+      : chatOnScreen
+        ? 'chats'
+        : pane === 'folders' && (searchTab || search.trim())
+          ? 'search'
+          : nav.view.kind === 'tasks' && pane !== 'folders'
+            ? 'tasks'
+            : 'notes'
+  const toTop = () => document.querySelector('.app .panel:not(.panel-exit) :is(.notes, .folders, .editor-scroll)')?.scrollTo({ top: 0, behavior: 'smooth' })
+  const onPhoneTab = (t: PhoneTab) => {
+    // the chat covers the screen on a phone: any other tab puts it aside
+    if (t !== 'chats' && chatOnScreen) closeChatScreen()
+    setSearchTab(t === 'search')
+    if (t === 'notes') {
+      if (phoneTab === 'notes' && !chatOnScreen) {
+        // again: up a level (note → its list → the folders), then to the top
+        if (pane === 'note') setPane(fromSearch && search.trim() ? 'folders' : 'list')
+        else if (pane === 'list') setPane('folders')
+        else toTop()
+        return
+      }
+      if (search.trim()) setSearch('')
+      if (nav.view.kind === 'tasks') showView(notesView.current)
+      else if (pane === 'folders' && search.trim()) setPane(nav.noteId ? 'note' : 'list')
+    } else if (t === 'tasks') {
+      if (phoneTab === 'tasks' && !chatOnScreen) return pane === 'note' ? setPane('list') : toTop()
+      showView({ kind: 'tasks' })
+    } else if (t === 'search') {
+      // the folders screen, with its search box (focused in the tap itself, or iOS won't show the keyboard)
+      flushSync(() => (setSearchTab(true), setPane('folders')))
+      const box = document.querySelector<HTMLTextAreaElement>('.panel-sidebar .search textarea')
+      box?.focus({ preventScroll: true })
+      box?.select()
+    } else if (t === 'chats') {
+      if (!chatOnScreen) browseChats()
+    } else if (t === 'workspace') {
+      if (runningAutos.length === 1) watchAutomation(runningAutos[0])
+      else setWorkspace('open')
+    }
+  }
   const appRef = useRef({ nav, showView, openNote, showSearch, setTheme: (t: 'light' | 'dark' | 'system') => settings.set({ theme: t }) })
   appRef.current = { nav, showView, openNote, showSearch, setTheme: (t) => settings.set({ theme: t }) }
   // the buttons on "job finished" messages
@@ -935,7 +992,8 @@ export function App() {
             />
           </Suspense>
         )}
-        {(workspace === 'hidden' || workspace === 'closed') && !wsPillOff && (
+        {/* (phones: the bar's Workspace tab) */}
+        {!narrow && (workspace === 'hidden' || workspace === 'closed') && !wsPillOff && (
           <div className={`ws-back-pill${backTo.length > 0 && nav.noteId && editorVisible ? ' above-link' : ''}`}>
             <button className="ws-back-go" onClick={() => setWorkspace('open')} title="Open the workspace again (Ctrl+`)">
               <FolderCode size={16} /> {workspace === 'hidden' ? 'Back to the workspace' : 'Workspace'}
@@ -969,6 +1027,16 @@ export function App() {
           </div>,
           document.body,
         )}
+      {narrow && (
+        <PhoneNav
+          active={phoneTab}
+          where={`${pane}:${nav.view.kind}:${nav.noteId ?? ''}`}
+          tasks={synced}
+          chats={synced}
+          workspace={synced && !workspaceOff}
+          onTab={onPhoneTab}
+        />
+      )}
       <Toaster />
       <HideKeyboardButton />
       <RecordingPill shownNoteId={editorVisible ? nav.noteId : null} onOpen={(id) => openFromReminder.current(id)} />
