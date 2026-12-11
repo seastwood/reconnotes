@@ -324,6 +324,9 @@ function Editor({
             ))}
           </select>
         )}
+        {(a.engine ?? 'claude') !== 'claude' && (
+          <small>Your model needs to call tools: qwen3, qwen3-coder, gpt-oss and devstral can. qwen2.5-coder and gemma can’t (they only answer in words, so nothing gets done).</small>
+        )}
         {!engines.length && <small>Your own AI can run Claude Code too: add an Ollama agent (Ollama 0.14 or newer) in Settings › AI agents.</small>}
       </label>
       <label className="ws-check">

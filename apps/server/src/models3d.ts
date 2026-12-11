@@ -120,6 +120,34 @@ export function tidyScript(script: string): string {
     // `def seat = box(…)`: the spec shows `def f(a=1)=expr` and small models put def (or JS's let/var/const)
     // before a plain name – Sculta then wants the def's "(" ("expected '(', got '='")
     .map((line) => line.replace(/^(\s*)(?:def|let|var|const)\s+([A-Za-z_]\w*)\s*=(?!=)/, '$1$2 ='))
+    // the spec's "pass --scene (CLI)" copied as a line (`pass --scene`, `chair --scene`), or a bare
+    // `pass`: every part is shown already
+    .map((line) => (/^\s*(pass|[A-Za-z_]\w*\s+--[a-z][\w-]*)\s*(#.*)?$/.test(line) ? line.replace(/^(\s*)/, '$1# ') : line))
+    // Python's math: `math.sin(math.radians(a))` → `sin(a*pi/180)`
+    .map((line) =>
+      line
+        .replace(/\bmath\.(?=[a-z])/g, '')
+        .replace(/\b(?:radians|deg2rad)\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g, '(($1)*pi/180)')
+        .replace(/\bdegrees\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g, '(($1)*180/pi)'),
+    )
+    // [(x,y,z) for x,y,z in zip([…], […], […])]: Sculta has no zip, so the points written out
+    .map((line) => {
+      const m = /\[\s*\(\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*\)\s+for\s+\(?\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*\)?\s+in\s+zip\(/.exec(line)
+      if (!m) return line
+      const open = m.index + m[0].length - 1
+      const close = closesAt(line, open)
+      const vars = m[2].split(',').map((v) => v.trim())
+      const outs = m[1].split(',').map((v) => v.trim())
+      const lists = close < 0 ? [] : splitArgs(line.slice(open + 1, close)).map((a) => (/^\[.*\]$/.test(a) ? splitArgs(a.slice(1, -1)) : null))
+      const end = close < 0 ? -1 : line.slice(close + 1).search(/\S/)
+      if (lists.length !== vars.length || lists.some((l) => !l || l.length !== lists[0]!.length) || end < 0 || line[close + 1 + end] !== ']' || outs.some((o) => !vars.includes(o))) return line
+      const pts = lists[0]!.map((_, i) => `(${outs.map((o) => lists[vars.indexOf(o)]![i]).join(', ')})`)
+      return `${line.slice(0, m.index)}[${pts.join(', ')}]${line.slice(close + 2 + end)}`
+    })
+    // color(r=1, g=0.5, b=0): Sculta takes the colour positional (r, g, b[, a])
+    .map((line) =>
+      line.replace(/\bcolor\(\s*r\s*=\s*([^,()]+?)\s*,\s*g\s*=\s*([^,()]+?)\s*,\s*b\s*=\s*([^,()]+?)\s*(?:,\s*a\s*=\s*([^,()]+?)\s*)?\)/g, (_, r, g, b, a) => `color(${[r, g, b, ...(a ? [a] : [])].join(', ')})`),
+    )
     .map((line) => {
       let quoted = false
       for (let i = 0; i < line.length; i++) {
@@ -274,6 +302,22 @@ export function fixSweeps(script: string): string {
     return n === 3 ? 'path' : n === 2 ? 'profile' : undefined
   }
   const round = (r: string) => `[(${r}*cos(i*pi/12), ${r}*sin(i*pi/12)) for i in range(24)]`
+  const lists = new Map<string, string>() // name → its [(x, y), …] as written
+  /** a profile of plain numbers with no area (all on a line, or under 3 points): a round one as wide */
+  const flat = (e: string): string | undefined => {
+    const t = (/^[A-Za-z_]\w*$/.test(e.trim()) ? lists.get(e.trim()) : e)?.trim()
+    if (!t || !/^\[[\s\d.,()+-]*\]$/.test(t)) return undefined
+    const pts = [...t.matchAll(/\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/g)].map((m) => [Number(m[1]), Number(m[2])])
+    if (!pts.length || pts.some((p) => p.some((n) => !Number.isFinite(n)))) return undefined
+    let area = 0
+    for (let i = 0; i < pts.length; i++) {
+      const [a, b] = [pts[i], pts[(i + 1) % pts.length]]
+      area += a[0] * b[1] - b[0] * a[1]
+    }
+    if (pts.length >= 3 && Math.abs(area) > 1e-6) return undefined
+    const span = Math.max(...[0, 1].map((k) => Math.max(...pts.map((p) => p[k])) - Math.min(...pts.map((p) => p[k]))))
+    return round(String(Math.max(1, Math.round((span / 2) * 10) / 10) || 5))
+  }
   return script
     .split('\n')
     .map((line) => {
@@ -303,6 +347,8 @@ export function fixSweeps(script: string): string {
           else if (profile.trim().startsWith('[') && tupleSize(profile) === 3) {
             profile = profile.replace(/\(\s*([^(),]+)\s*,\s*([^(),]+)\s*,\s*[^(),]+\s*\)/g, '($1, $2)')
           }
+          // "sweep requires a non-degenerate 2D profile with non-zero area"
+          profile = flat(profile) ?? profile
           call = `sweep(${[profile, path, ...rest].join(', ')})`
         }
         const was = out.slice(from + at, close + 1)
@@ -313,8 +359,44 @@ export function fixSweeps(script: string): string {
         const k = /\|/.test(d[3]) ? undefined : kindOf(d[3])
         if (k) kinds.set(d[2], k)
         else kinds.delete(d[2])
+        if (k === 'profile' && d[3].trim().startsWith('[')) lists.set(d[2], d[3])
+        else lists.delete(d[2])
       }
       return out
+    })
+    .join('\n')
+}
+
+/**
+ * A last line that puts every part together (`chair = seat | back | legs`, `seat + back`,
+ * `add(seat, back, legs)`, `group(…)`): Sculta has no such thing ("expected '(', got '|'",
+ * "arithmetic: expected number"), and it needn't: every part is shown. Such a line
+ * becomes `seat | add(back) | add(legs)` when the name is used further on, else a comment.
+ */
+export function fixAssembly(script: string): string {
+  const parts = new Set<string>()
+  const lines = script.split('\n')
+  const SHAPE = /^(box|cyl|cylinder|cone|sphere|torus|pipe|revolve|extrude2d|loft|sheet|gear|arc_tube|tube|thread|text3d|sweep)\(/
+  return lines
+    .map((line, i) => {
+      const d = NAME_DEF.exec(line)
+      if (!d) return line
+      const [, indent, name, value] = d
+      const rhs = value.replace(/\s+#.*$/, '')
+      let names: string[] | null = null
+      const call = /^(add|union|group|combine|merge|assemble)\(\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*\)$/.exec(rhs)
+      if (call) names = call[2].split(',').map((n) => n.trim())
+      else if (/^[A-Za-z_]\w*(\s*[|+]\s*[A-Za-z_]\w*)+$/.test(rhs)) names = rhs.split(/[|+]/).map((n) => n.trim())
+      if (names && names.length > 1 && names.every((n) => parts.has(n))) {
+        parts.add(name)
+        const usedLater = lines.slice(i + 1).some((l) => new RegExp(`\\b${name}\\b`).test(l.replace(/#.*$/, '')))
+        if (usedLater) return `${indent}${name} = ${names[0]}${names.slice(1).map((n) => ` | add(${n})`).join('')}`
+        return `${indent}# ${line.trim()}  (every part is shown anyway)`
+      }
+      const head = /^([A-Za-z_]\w*)\b/.exec(rhs)?.[1]
+      if (SHAPE.test(rhs) || (head && parts.has(head) && !/^[A-Za-z_]\w*\s*\(/.test(rhs))) parts.add(name)
+      else parts.delete(name)
+      return line
     })
     .join('\n')
 }
@@ -597,7 +679,7 @@ export class Models3d {
         this.check()
         const { text, agent } = await this.write(scriptPrompt(spec, request, current.script, failed), maker)
         by = agent
-        script = fixTubes(fixSweeps(fixParts(tidyScript(scriptFrom(text)))))
+        script = fixAssembly(fixTubes(fixSweeps(fixParts(tidyScript(scriptFrom(text))))))
         script = await dropProse(script, (s) => this.sculta.lint(s)).catch(() => script)
         this.check()
         reportProgress('Building it…')

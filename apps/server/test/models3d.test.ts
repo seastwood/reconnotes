@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WORKSPACE_DOC, createNote, extractNote, getContent, noteDocName, noteToMarkdown, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
-import { dropProse, findModel, fixParts, fixSweeps, fixTubes, dropEmptyBevel, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
+import { dropProse, findModel, fixAssembly, fixParts, fixSweeps, fixTubes, dropEmptyBevel, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
 
 describe('3D model pieces', () => {
   it('reads a local model’s words around the script as comments', async () => {
@@ -256,3 +256,48 @@ describe('fixSweeps', () => {
   })
 })
 
+
+describe('fixAssembly', () => {
+  const parts = 'seat = box(400,400,30)\nlegs = tube([(0,0,0),(0,0,400)], r=14) | radial(4, r=200)\nback = seat | move(0,0,300)'
+  it('drops a line that only puts the parts together (all are shown)', () => {
+    for (const join of ['seat | back | legs', 'seat + back + legs', 'add(seat, back, legs)', 'group(seat, back, legs)']) {
+      expect(fixAssembly(`${parts}\nchair = ${join}`).split('\n')[3]).toBe(`# chair = ${join}  (every part is shown anyway)`)
+    }
+  })
+  it('makes it one part when it is used further on', () => {
+    expect(fixAssembly(`${parts}\nchair = seat + legs\nchair = chair | move(0,0,1)`).split('\n')[3]).toBe('chair = seat | add(legs)')
+  })
+  it('leaves sums of numbers alone', () => {
+    expect(fixAssembly('w = 3\nh = 4\nd = w + h')).toBe('w = 3\nh = 4\nd = w + h')
+  })
+})
+
+describe('flat sweep profiles', () => {
+  const path = 'bezier([(0,0,0),(0,80,120),(0,0,240)])'
+  it('makes a profile with no area round', () => {
+    expect(fixSweeps(`a = sweep([(-10,0),(10,0)], ${path})`)).toBe(`a = sweep([(10*cos(i*pi/12), 10*sin(i*pi/12)) for i in range(24)], ${path})`)
+    expect(fixSweeps(`p = [(0,0),(20,0),(40,0)]\na = sweep(p, ${path})`).split('\n')[1]).toContain('20*cos')
+  })
+  it('keeps a real one', () => {
+    expect(fixSweeps(`a = sweep([(-10,-5),(10,-5),(10,5),(-10,5)], ${path})`)).toBe(`a = sweep([(-10,-5),(10,-5),(10,5),(-10,5)], ${path})`)
+  })
+})
+
+describe('tidyScript: Python habits', () => {
+  it('comments out "pass --scene" and the like', () => {
+    expect(tidyScript('pass --scene\nchair --scene\npass\na = box(1,1,1)')).toBe('# pass --scene\n# chair --scene\n# pass\na = box(1,1,1)')
+  })
+  it('turns math.* into Sculta math', () => {
+    expect(tidyScript('x = h * math.sin(math.radians(lean))')).toBe('x = h * sin(((lean)*pi/180))')
+    expect(tidyScript('y = math.pi * 2')).toBe('y = pi * 2')
+  })
+  it('makes color(r=, g=, b=) positional', () => {
+    expect(tidyScript('a = cyl(8, 60) | color(r=1,g=0.5,b=0) | move(0,0,1)')).toBe('a = cyl(8, 60) | color(1, 0.5, 0) | move(0,0,1)')
+  })
+})
+
+describe('tidyScript: zip', () => {
+  it('writes the points out', () => {
+    expect(tidyScript('s = tube([(x,y,z) for x,y,z in zip([0,end_x], [0,end_y], [20,h+20])], r=5)')).toBe('s = tube([(0, 0, 20), (end_x, end_y, h+20)], r=5)')
+  })
+})

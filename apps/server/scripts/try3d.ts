@@ -11,7 +11,7 @@
 import { appendFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { Sculta } from '../src/sculta'
-import { dropEmptyBevel, dropProse, fixParts, fixSweeps, fixTubes, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
+import { dropEmptyBevel, fixAssembly, dropProse, fixParts, fixSweeps, fixTubes, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -52,7 +52,7 @@ for (const request of requests) {
     let failed: { script: string; messages: string } | undefined
     let built = { ok: false, messages: '' } as Awaited<ReturnType<typeof sc.build>>
     for (let t = 1; t <= 3 && !built.ok; t++) {
-      let script = fixTubes(fixSweeps(fixParts(tidyScript(scriptFrom(await ask(scriptPrompt(spec, request, '', failed)))))))
+      let script = fixAssembly(fixTubes(fixSweeps(fixParts(tidyScript(scriptFrom(await ask(scriptPrompt(spec, request, '', failed))))))))
       script = await dropProse(script, (s) => sc.lint(s)).catch(() => script)
       built = await sc.build(script)
       for (let n = 0; n < 8 && !built.ok; n++) {

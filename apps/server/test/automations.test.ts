@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Automations, claudeCommand, contextModelName, limitsFrom, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
+import { Automations, claudeCommand, contextModelName, limitsFrom, toolCallsAsText, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
 import { recentMemory } from '../src/projects'
 
 function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = [], gate?: Promise<void>) {
@@ -61,6 +61,19 @@ describe('automations', () => {
     const d = await withEngineContext(e, 32768, down)
     expect(d.engine.model).toBe('qwen3:8b')
     expect(d.note).toContain('OLLAMA_CONTEXT_LENGTH')
+  })
+
+  it('stops at a model that can’t use tools', async () => {
+    const e = { id: 'a', name: 'Ollama', model: 'gemma3:4b', baseUrl: 'http://127.0.0.1:11434' }
+    const f = (async () => Response.json({ parameters: '', capabilities: ['completion', 'vision'] })) as unknown as typeof fetch
+    await expect(withEngineContext(e, 32768, f)).rejects.toThrow(/can’t use tools/)
+  })
+
+  it('sees tool calls written out as text (qwen2.5-coder)', () => {
+    expect(toolCallsAsText('Claude Code 2.1 · qwen2.5-coder:14b\n\n```json\n{\n  "name": "Bash",\n  "arguments": {\n    "command": "ls"\n  }\n}\n```\n\n✓ {"name": "Bash"')).toBe(true)
+    expect(toolCallsAsText('<tool_call>\n{"name": "Read", "arguments": {}}\n</tool_call>')).toBe(true)
+    expect(toolCallsAsText('→ Bash ls\n\n✓ Done: {"name": "x", "arguments": 1}')).toBe(false)
+    expect(toolCallsAsText('✓ Nothing was ready for AI.')).toBe(false)
   })
 
   it('says what’s running, for the app’s spinners', async () => {

@@ -65,7 +65,9 @@ export async function withEngineContext(e: Engine, ctx = ENGINE_CONTEXT, f: type
     return r
   }
   try {
-    const show = (await (await post('/api/show', { model: e.model }, 10_000)).json()) as { parameters?: string; model_info?: Record<string, unknown> }
+    const show = (await (await post('/api/show', { model: e.model }, 10_000)).json()) as { parameters?: string; model_info?: Record<string, unknown>; capabilities?: string[] }
+    // a model without tools can only answer in words: Claude Code can't do anything with it
+    if (Array.isArray(show.capabilities) && !show.capabilities.includes('tools')) throw new NoTools(e.model)
     const has = Number(/^num_ctx\s+(\d+)/m.exec(show.parameters ?? '')?.[1] ?? 0)
     if (has >= ctx) return { engine: e, note: null }
     const maxKey = Object.keys(show.model_info ?? {}).find((k) => k.endsWith('.context_length'))
@@ -77,9 +79,30 @@ export async function withEngineContext(e: Engine, ctx = ENGINE_CONTEXT, f: type
     if (!made) await post('/api/create', { model: name, from: e.model, parameters: { num_ctx: want }, stream: false }, 120_000)
     return { engine: { ...e, model: name }, note: `${e.model} with room for ${Math.round(want / 1024)}k tokens (as ${name})` }
   } catch (err) {
+    if (err instanceof NoTools) throw err
     log.warn(`automation: couldn’t give ${e.model} a ${ctx}-token context in Ollama (${(err as Error).message}); it runs as it is`)
     return { engine: e, note: `⚠ Couldn’t give ${e.model} more room in Ollama, so it may see only part of Claude Code’s instructions. Set OLLAMA_CONTEXT_LENGTH=${ctx} on the Ollama machine.` }
   }
+}
+
+/** Models that run Claude Code's tools well on an Ollama box (checked: qwen3:8b ran a command and wrote a file). */
+export const TOOL_MODELS = 'qwen3:8b (or qwen3:14b), qwen3-coder, gpt-oss:20b or devstral'
+
+class NoTools extends Error {
+  constructor(model: string) {
+    super(`✗ ${model} can’t use tools (Ollama lists none for it), so Claude Code can’t do anything with it. Choose an AI agent on a model that can, such as ${TOOL_MODELS}.`)
+  }
+}
+
+/**
+ * Your own model answered with its tool calls written out as text (`{"name": "Bash",
+ * "arguments": {…}}`, often in a \`\`\`json block) instead of calling them: Claude Code takes that as
+ * its final answer and stops, so nothing was done. qwen2.5-coder does this every time.
+ * `output` is the run's formatted output (tools it used show as "→ …" lines).
+ */
+export function toolCallsAsText(output: string): boolean {
+  if (/^→ /m.test(output)) return false
+  return /<tool_call>|\{\s*\\?"name\\?"\s*:\s*\\?"[\w.-]+\\?"\s*,\s*\\?"(arguments|parameters|input)\\?"\s*:/.test(output)
 }
 
 export interface Automation {
@@ -495,6 +518,10 @@ export class Automations {
       })
       run.ok = r.code === 0
       run.output = ((engineNote ? `${engineNote}\n\n` : '') + r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trim()
+      if (engine && toolCallsAsText(r.stdout)) {
+        run.ok = false
+        run.output += `\n\n✗ ${chosen?.model ?? engine.model} wrote its tool calls out as text instead of using them, so Claude Code stopped and nothing was done. This model can’t run Claude Code: choose an AI agent on one that can, such as ${TOOL_MODELS}.`
+      }
     } catch (e) {
       run.ok = false
       run.output = (e as Error).message
