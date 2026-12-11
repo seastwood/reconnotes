@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WORKSPACE_DOC, createNote, extractNote, getContent, noteDocName, noteToMarkdown, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
-import { dropProse, findModel, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
+import { dropProse, findModel, fixParts, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
 
 describe('3D model pieces', () => {
   it('reads a local model’s words around the script as comments', async () => {
@@ -64,6 +64,27 @@ describe('3D model pieces', () => {
     expect(n).toContain('units("mm")')
     expect(n).toContain('only use a name after the line that makes it')
     expect(p).not.toContain('An example that builds')
+  })
+})
+
+describe('3D parts small models get wrong', () => {
+  it('makes a path piped into a change a tube along it', () => {
+    expect(fixParts('c = bezier([(0,0,0),(0,0,300)])\nleg = c | move(1,0,0)')).toBe('c = bezier([(0,0,0),(0,0,300)])\nleg = tube(c, r=10) | move(1,0,0)')
+    expect(fixParts('b = bezier([(0,0,0),(0,0,30)]) | mat("wood")')).toBe('b = tube(bezier([(0,0,0),(0,0,30)]), r=1) | mat("wood")')
+    expect(fixParts('c = bezier([(0,0,0),(0,0,300)])\ns = box(1,1,1) | add(c)')).toContain('| add(tube(c, r=10))')
+    // a path where one belongs is left alone
+    expect(fixParts('c = bezier([(0,0,0),(0,0,300)])\nleg = tube(c, r=4)')).toBe('c = bezier([(0,0,0),(0,0,300)])\nleg = tube(c, r=4)')
+  })
+  it('turns a list of shapes into parts, and changes to it into changes to each', () => {
+    const s = fixParts('legs = [cyl(15,450) | move(i*100,0,0) for i in range(2)]\nlegs = legs | move(0,0,5)\nchair = seat | add(legs)')
+    expect(s.split('\n')).toEqual(['legs_0 = cyl(15,450) | move(0*100,0,0)', 'legs_1 = cyl(15,450) | move(1*100,0,0)', 'legs_0 = legs_0 | move(0,0,5)', 'legs_1 = legs_1 | move(0,0,5)', 'chair = seat | add(legs_0) | add(legs_1)'])
+    expect(fixParts('f = [seat, rail] | move(0,0,1)')).toBe('f = seat | add(rail) | move(0,0,1)')
+    // a list of points stays a list
+    const pts = 'pts = [(cos(i*60)*50, sin(i*60)*50, 0) for i in range(6)]'
+    expect(fixParts(pts)).toBe(pts)
+  })
+  it('says what was piped in when it is not a part', () => {
+    expect(withLine("ERR: line 2: pipe into 'move': expected mesh", 'h = 450\nseat = h | move(0,0,1)')).toContain("'h' is `450`, which isn't a part")
   })
 })
 

@@ -128,6 +128,104 @@ export function tidyScript(script: string): string {
     .join('\n')
 }
 
+const NAME_DEF = /^(\s*)([A-Za-z_]\w*)\s*=(?!=)\s*(.*?)\s*$/
+const COMPREHENSION = /^\[(.+)\s+for\s+([A-Za-z_]\w*)\s+in\s+range\(\s*(-?\d+)\s*(?:,\s*(-?\d+)\s*)?\)\s*\]\s*(#.*)?$/
+/** a 3D path (bezier, nurbs, a list of points): fine for tube/sweep, but it isn't a part */
+const PATH_DEF = /^(bezier|nurbs|bspline)\(|^\[\s*\(\s*-?[\d.]/
+const SHAPE_CALL = /^\s*(box|cyl|cylinder|prism|cone|frustum|sphere|torus|pipe|hollow_cyl|revolve|extrude2d|loft|sheet|gear|arc_tube|tube|thread|text3d|text|sweep)\(/
+/** ops that take one part: `| add(legs)` */
+const ONE_PART_OPS = /\|\s*(add|union|cut|sub|diff|intersect)\(\s*([A-Za-z_]\w*)\s*\)/g
+
+/** Where the bracket opened at `i` closes (or the end). */
+function closing(s: string, i: number): number {
+  let depth = 0
+  for (let j = i; j < s.length; j++) {
+    if ('([{'.includes(s[j])) depth++
+    else if (')]}'.includes(s[j]) && --depth === 0) return j
+  }
+  return s.length - 1
+}
+
+/** A tube radius that suits a path: about a 30th of its size, from the numbers in it. */
+function tubeRadius(def: string): number {
+  const pts = [...def.matchAll(/\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/g)].map((m) => [1, 2, 3].map((k) => Number(m[k])))
+  if (pts.length < 2) return 5
+  const span = [0, 1, 2].map((k) => Math.max(...pts.map((p) => p[k])) - Math.min(...pts.map((p) => p[k])))
+  const r = Math.hypot(...span) / 30
+  return Math.min(40, Math.max(1, Math.round(r * 10) / 10))
+}
+
+/**
+ * Parts small models make that Sculta can't use, rewritten into ones it can:
+ * - `legs = [box(…) | move(i*50,0,0) for i in range(4)]` makes no part at all
+ *   (a list isn't one): it becomes legs_0 … legs_3, and `legs | move(…)` or
+ *   `| add(legs)` later on are done to each of them.
+ * - `back = [seat, rail]` (a list of parts) becomes `seat | add(rail)`.
+ * - a path piped into a change (`leg = curve | move(…)`, "pipe into 'move':
+ *   expected mesh") is made a tube along it first: `tube(curve, r=…) | move(…)`.
+ */
+export function fixParts(script: string): string {
+  const lists = new Map<string, number[]>() // name → its numbers (legs → [0,1,2,3])
+  const paths = new Map<string, number>() // name → tube radius
+  const out: string[] = []
+  for (const line of script.split('\n')) {
+    const d = NAME_DEF.exec(line)
+    if (!d) {
+      out.push(line)
+      continue
+    }
+    const [, indent, name, value] = d
+    let rhs = value
+    // a list of parts made with a loop
+    const c = COMPREHENSION.exec(rhs)
+    if (c) {
+      const [, body, v, a, b] = c
+      const from = b === undefined ? 0 : Number(a)
+      const to = b === undefined ? Number(a) : Number(b)
+      // only a list of shapes (a list of numbers or points is fine: tube(pts, r=5))
+      if (to - from >= 1 && to - from <= 24 && (body.includes('|') || SHAPE_CALL.test(body))) {
+        const ks = Array.from({ length: to - from }, (_, j) => from + j)
+        lists.set(name, ks)
+        paths.delete(name)
+        for (const k of ks) out.push(`${indent}${name}_${k} = ${body.replace(new RegExp(`\\b${v}\\b`, 'g'), k < 0 ? `(${k})` : String(k))}`)
+        continue
+      }
+    }
+    // a list of part names
+    const names = /^\[\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*\]\s*(\|.*)?$/.exec(rhs)
+    if (names) {
+      const [first, ...rest] = names[1].split(',').map((s) => s.trim())
+      rhs = `${first}${rest.map((r) => ` | add(${r})`).join('')}${names[2] ? ` ${names[2]}` : ''}`
+    }
+    // a list made above, changed as a whole: change each one
+    const head = /^([A-Za-z_]\w*)\s*(\|.*)$/.exec(rhs)
+    const each = head ? lists.get(head[1]) : undefined
+    if (head && each) {
+      lists.set(name, each)
+      for (const k of each) out.push(`${indent}${name}_${k} = ${head[1]}_${k} ${head[2]}`)
+      continue
+    }
+    rhs = rhs.replace(ONE_PART_OPS, (all, op: string, arg: string) => {
+      const ks = lists.get(arg)
+      if (ks) return ks.map((k) => `| ${op}(${arg}_${k})`).join(' ')
+      const r = paths.get(arg)
+      return r ? `| ${op}(tube(${arg}, r=${r}))` : all
+    })
+    // a path where a part should be
+    if (head && paths.has(head[1])) rhs = `tube(${head[1]}, r=${paths.get(head[1])}) ${head[2]}`
+    else {
+      const call = /^(bezier|nurbs|bspline)\(/.test(rhs) ? rhs.slice(0, closing(rhs, rhs.indexOf('(')) + 1) : ''
+      const rest = call ? /^\s*(\|.*)$/.exec(rhs.slice(call.length)) : null
+      if (rest) rhs = `tube(${call}, r=${tubeRadius(call)}) ${rest[1]}`
+    }
+    if (PATH_DEF.test(rhs) && !/\|/.test(rhs)) paths.set(name, tubeRadius(rhs))
+    else paths.delete(name)
+    lists.delete(name)
+    out.push(rhs === value ? line : `${indent}${name} = ${rhs}`)
+  }
+  return out.join('\n')
+}
+
 /** A line of words, not code (a sentence or list item, not `for i in …:`): "Here is the model:", "1. **Base**: 80 mm", "This makes a stand." */
 function looksLikeProse(line: string): boolean {
   const t = line.trim()
@@ -178,6 +276,12 @@ export function withLine(messages: string, script: string): string {
     if (sets) return `${out}\n\n'${unknown[1]}' is a placeholder in the spec, not a name: write one of ${sets}, e.g. ${unknown[1] === 'edges' ? 'bevel(all, 2)' : 'extrude(top, 5)'}.`
     out += `\n\n'${unknown[1]}' is used there before anything is assigned to it. Every part must first be made with a line \`name = shape(...) | ...\`${names.length ? `; the names made before that line are: ${names.join(', ')}` : ''}. To join parts into one, write e.g. \`${unknown[1]} = ${names[0] ?? 'seat'} | add(${names[1] ?? 'box(...)'})\` – or just leave them as separate parts: all of them are shown.`
   }
+  else if (/expected mesh/.test(messages) && !/\|\s*(mat|color)\(/.test(line.replace(/^[^|]*/, ''))) {
+    // the thing piped in isn't a part: a number, a point, a list, a path
+    const head = /^\s*(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_]\w*)\s*\|/.exec(line)?.[1]
+    const def = head ? lines.slice(0, Number(m![1]) - 1).reverse().map((l) => new RegExp(`^\\s*${head}\\s*=(?!=)\\s*(.*)$`).exec(l)?.[1]).find(Boolean) : undefined
+    out += `\n\n${head && def ? `'${head}' is \`${def.trim().slice(0, 120)}\`, which` : 'What comes before the first |'} isn't a part (a shape like box, cyl, tube, revolve, loft or sweep). Changes after | (move, rot, add, mat…) only work on a part, not on a number, a point (x,y,z), a list [...] or a path from bezier(...). Make the part first, e.g. \`leg = tube(bezier([...]), r=12) | move(0,0,10)\` or \`seat = box(400, 400, 30) | move(0,0,450)\`, and write each part on its own line (no lists of parts).`
+  }
   else if (/expected mesh/.test(messages) && /\b(mat|color)\b/.test(line)) {
     out += `\n\nmat(...) and color(...) change a part, so they go at the end of the line that makes it: \`seat = box(400, 400, 30) | mat("wood", color=(0.6,0.4,0.2))\`. A material can't be made on a line of its own or kept in a name.`
   }
@@ -205,11 +309,11 @@ export function scriptPrompt(spec: string, request: string, current: string, fai
     spec ? `The language, as Sculta describes it:\n\n${spec}` : 'Write Sculta-Pipe: a pipeline of operations joined by |, e.g. `box 40 30 20 | bevel 2 | shell 2`.',
     current
       ? ''
-      : `An example that builds:\n\n\`\`\`sculta\n${EXAMPLE}\n\`\`\`\n\nRules: start with units("mm"). Make each part on its own line as \`name = shape(...) | change | change\`, and only use a name after the line that makes it. Every part is shown together, so a model can be several parts (seat, back, legs). Place parts with at=(x,y,z) or z0=; Z is up. For curves and organic shapes use tube(bezier([...]), r=), sweep, revolve, loft, deform("bend", ...), subsurf and bevel. bevel's first argument is which edges: vertical, top_rim, bottom_rim, outer_rim, sharp or all (e.g. bevel(all, 2)); extrude and inset take top, bottom, sides or all. mat(...) and color(...) go at the end of a part's own line (\`seat = box(400, 400, 30) | mat("wood", color=(0.6,0.4,0.2))\`), never on a line of their own.`,
+      : `An example that builds:\n\n\`\`\`sculta\n${EXAMPLE}\n\`\`\`\n\nRules: start with units("mm"). Make each part on its own line as \`name = shape(...) | change | change\`, and only use a name after the line that makes it. Every part is shown together, so a model can be several parts (seat, back, legs). Place parts with at=(x,y,z) or z0=; Z is up. For curves and organic shapes use tube(bezier([...]), r=), sweep, revolve, loft, deform("bend", ...), subsurf and bevel. bevel's first argument is which edges: vertical, top_rim, bottom_rim, outer_rim, sharp or all (e.g. bevel(all, 2)); extrude and inset take top, bottom, sides or all. mat(...) and color(...) go at the end of a part's own line (\`seat = box(400, 400, 30) | mat("wood", color=(0.6,0.4,0.2))\`), never on a line of their own. Changes after | work only on a part: bezier(...) is a path, so use it inside tube(bezier([...]), r=) or sweep, never pipe it. For repeated parts (four legs) use radial, array or mirror on one part, or write each part on its own line: a list [...] makes no part.`,
     current ? `The model's script now:\n\n\`\`\`sculta\n${current}\n\`\`\`\n\nChange it as asked, keeping the rest as it is:` : 'Make this model:',
     request,
     failed ? `Your last script:\n\n\`\`\`sculta\n${failed.script}\n\`\`\`\n\nSculta couldn't build it. It said:\n\n${failed.messages}\n\nFix the script.` : '',
-    'Answer with only the whole script, in one ```sculta block: no words before or after it, and no backticks inside it. Comments start with # (never //). Arguments are name=value (never name: value). No Python-style blocks ending in ":" – loops are [expr for i in range(n)] and functions def f(a=1)=expr. No ** (write x*x).',
+    'Answer with only the whole script, in one ```sculta block: no words before or after it, and no backticks inside it. Comments start with # (never //). Arguments are name=value (never name: value). No Python-style blocks ending in ":" – numbers can be listed with [expr for i in range(n)] and functions are def f(a=1)=expr. No ** (write x*x).',
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -299,14 +403,14 @@ export class Models3d {
         this.check()
         const { text, agent } = await this.write(scriptPrompt(spec, request, current.script, failed), maker)
         by = agent
-        script = tidyScript(scriptFrom(text))
+        script = fixParts(tidyScript(scriptFrom(text)))
         script = await dropProse(script, (s) => this.sculta.lint(s)).catch(() => script)
         this.check()
         reportProgress('Building it…')
         built = await this.sculta.build(script)
         if (built.ok) break
         failed = { script, messages: withLine(built.messages, script) }
-        log.info(`3D model: try ${tries} didn't build: ${built.messages.split('\n')[0]}`)
+        log.info(`3D model: try ${tries} didn't build: ${built.messages.split('\n')[0]}\n${script}`)
       }
     }
     if (!built?.ok || !built.files.glb) throw new Error(`Sculta couldn’t build the model${tries > 1 ? ` after ${tries} tries` : ''}: ${built?.messages.split('\n').slice(0, 6).join(' ') || 'no model came out'}`)
