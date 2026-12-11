@@ -8,10 +8,10 @@
  *
  * Sculta: RECON_SCULTA if set, else the one Reconnotes installs (in --data, default /tmp/try3d).
  */
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { Sculta } from '../src/sculta'
-import { dropEmptyBevel, fixAssembly, dropProse, fixParts, fixSweeps, fixTubes, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
+import { designModel } from '../src/models3d'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -21,6 +21,13 @@ const { values, positionals } = parseArgs({
     runs: { type: 'string', default: '1' },
     log: { type: 'string', default: '/tmp/try3d.txt' },
     data: { type: 'string', default: '/tmp/try3d' },
+    // a change asked for once the model is made (as "adjust" in the app): built from the model's script
+    then: { type: 'string' },
+    // the pictures Sculta renders, as <png>-<run>-made.png / -changed.png
+    png: { type: 'string' },
+    // a reference picture, described by --seer (a vision model) as the app's "Pictures" AI does
+    picture: { type: 'string' },
+    seer: { type: 'string', default: 'qwen2.5vl:7b' },
   },
 })
 const requests = positionals.length ? positionals : ['a stylish curvy chair']
@@ -44,29 +51,64 @@ async function ask(prompt: string): Promise<string> {
   return String(j.response ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim()
 }
 
+// the app's prompt (ai.ts describeForModel), with the picture, to the vision model
+async function describe(file: string, request: string): Promise<string> {
+  let prompt = ''
+  const fake = {
+    agents: {
+      available: () => true,
+      run: async (_t: string, f: (b: { generate: (parts: { text?: string }[]) => Promise<string> }) => Promise<string>) => ({
+        result: await f({ generate: async (parts) => ((prompt = parts.find((p) => p.text)?.text ?? ''), '') }),
+        agent: { name: 'x' },
+      }),
+    },
+  }
+  const { Ai } = await import('../src/ai')
+  await Ai.prototype.describeForModel.call(fake as never, [{ data: readFileSync(file), mime: 'image/png' }], request)
+  const r = await fetch(`${values.ollama!.replace(/\/$/, '')}/api/generate`, {
+    method: 'POST',
+    body: JSON.stringify({ model: values.seer, prompt, images: [readFileSync(file).toString('base64')], stream: false, options: { temperature: 0, num_predict: 1200 } }),
+  })
+  return String(((await r.json()) as { response?: string }).response ?? '').trim()
+}
+
 let ok = 0
 let total = 0
 for (const request of requests) {
   for (let run = 1; run <= Number(values.runs); run++) {
     total++
-    let failed: { script: string; messages: string } | undefined
-    let built = { ok: false, messages: '' } as Awaited<ReturnType<typeof sc.build>>
-    for (let t = 1; t <= 3 && !built.ok; t++) {
-      let script = fixAssembly(fixTubes(fixSweeps(fixParts(tidyScript(scriptFrom(await ask(scriptPrompt(spec, request, '', failed))))))))
-      script = await dropProse(script, (s) => sc.lint(s)).catch(() => script)
-      built = await sc.build(script)
-      for (let n = 0; n < 8 && !built.ok; n++) {
-        const less = dropEmptyBevel(script, built.messages)
-        if (!less) break
-        script = less
-        built = await sc.build(script)
+    // the request, then the change asked for (built from what the request made), as the app does
+    let current: { script: string; what: string } | undefined
+    for (const asked of [request, ...(values.then ? [values.then] : [])]) {
+      let full = asked
+      if (values.picture && asked === request) {
+        const seen = await describe(values.picture, asked)
+        console.log(`the picture, as ${values.seer} saw it:\n${seen}`)
+        full = `${asked}\n\nWhat it should look like, from a reference picture (follow it):\n${seen}`
       }
-      const said = built.ok ? 'OK' : built.messages.split('\n')[0]
-      appendFileSync(values.log!, `\n===== ${request} · run ${run} try ${t}: ${said}\n${script}\n`)
-      console.log(`${request} · run ${run} try ${t}: ${said}`)
-      if (!built.ok) failed = { script, messages: withLine(built.messages, script) }
+      const r = await designModel({
+        sculta: sc,
+        spec,
+        request: full,
+        current,
+        write: ask,
+        onTry: ({ tries, script, said }) => {
+          appendFileSync(values.log!, `\n===== ${asked} · run ${run} try ${tries}: ${said}\n${script}\n`)
+          console.log(`${asked} · run ${run} try ${tries}: ${said.slice(0, 300)}`)
+        },
+      }).catch((e: Error) => (console.log(`${asked} · run ${run}: ${e.message}`), null))
+      if (!r?.built?.ok) {
+        current = undefined
+        break
+      }
+      console.log(`${asked} · run ${run}: kept (${r.tries} tr${r.tries > 1 ? 'ies' : 'y'})`)
+      if (values.png) {
+        const png = (await sc.build(r.script, ['png'])).files.png
+        if (png) writeFileSync(`${values.png}-${run}-${asked === request ? 'made' : 'changed'}.png`, png)
+      }
+      current = { script: r.script, what: current?.what ?? request }
     }
-    if (built.ok) ok++
+    if (current) ok++
   }
 }
 console.log(`${ok}/${total} built · scripts in ${values.log}`)

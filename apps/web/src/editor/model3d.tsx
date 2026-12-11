@@ -1,11 +1,11 @@
-import { lazy, Suspense, useContext, useEffect, useState } from 'react'
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { Node, mergeAttributes, type Editor } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from '@tiptap/react'
-import { Box, Code2, Download, History, Loader2, Rotate3d, Send } from 'lucide-react'
+import { Box, Code2, Download, History, ImagePlus, Loader2, Rotate3d, Send, X } from 'lucide-react'
 import { newId } from '@reconnotes/core'
 import { api } from '../lib/api'
 import { apiUrl, authHeaders } from '../lib/settings'
-import { attachmentUrl } from '../lib/attachments'
+import { addAttachment, attachmentUrl, flushUploads } from '../lib/attachments'
 import { saveBlob } from '../lib/files'
 import { NoteContext } from '../drawing/DrawingNode'
 import { tap } from './nodes'
@@ -32,6 +32,17 @@ interface Version {
   request: string
   at: number
   by: string
+  /** the reference pictures it was made from */
+  refs?: string[]
+}
+
+/** Reference pictures, at most (as the server takes). */
+const MAX_REFS = 4
+
+/** A reference picture kept with a version. */
+function RefThumb({ id }: { id: string }) {
+  const url = useUrl(id)
+  return url ? <img className="model3d-ref" src={url} alt="Reference picture" /> : null
 }
 
 export const Model3dNode = Node.create({
@@ -137,6 +148,15 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
   const png = useUrl(a.png)
   const glb = useUrl(a.glb)
   const [request, setRequest] = useState('')
+  // pictures of what it should look like, for the next request (already kept as attachments)
+  const [refs, setRefs] = useState<{ id: string; url: string }[]>([])
+  const picker = useRef<HTMLInputElement>(null)
+  const addRefs = async (files: File[]) => {
+    const pics = files.filter((f) => f.type.startsWith('image/')).slice(0, MAX_REFS - refs.length)
+    if (!pics.length) return
+    const added = await Promise.all(pics.map(async (f) => ({ id: await addAttachment(f, f.name), url: URL.createObjectURL(f) })))
+    setRefs((r) => [...r, ...added].slice(0, MAX_REFS))
+  }
   const makers = useMakers()
   const [panel, setPanel] = useState<'3d' | 'script' | 'versions' | 'files' | null>(null)
   const [script, setScript] = useState(a.script)
@@ -158,11 +178,15 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
   const send = async (body: { request?: string; script?: string }) => {
     setErr(null)
     if (!ctx?.noteId) return
+    const withRefs = body.request !== undefined && refs.length > 0
     updateAttributes({ status: 'working', since: String(Date.now()), error: '', asked: body.request ?? '' })
     try {
-      const r = await api<{ jobId: string }>('POST', '/api/models3d/change', { noteId: ctx.noteId, modelId: a.modelId, title: a.title, maker: a.maker, ...body })
+      // the pictures on the server before the job looks for them
+      if (withRefs) await flushUploads()
+      const r = await api<{ jobId: string }>('POST', '/api/models3d/change', { noteId: ctx.noteId, modelId: a.modelId, title: a.title, maker: a.maker, ...body, ...(withRefs ? { refs: refs.map((x) => x.id) } : {}) })
       updateAttributes({ job: r.jobId })
       setRequest('')
+      if (withRefs) setRefs([])
     } catch (e) {
       updateAttributes({ status: 'error', error: `Couldn’t reach the server: ${(e as Error).message}` })
     }
@@ -207,7 +231,7 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
             <img src={png} alt={a.title || '3D model'} />
           </button>
         ) : (
-          !working && empty && <p className="model3d-hint">Describe what to make – with sizes – and your AI on the server designs it. For example: “a phone stand, 80 mm wide, leaning back 15°”.</p>
+          !working && empty && <p className="model3d-hint">Describe what to make – with sizes – and your AI on the server designs it. For example: “a phone stand, 80 mm wide, leaning back 15°”. You can add pictures of what it should look like, too.</p>
         )}
         {working && a.asked && <p className="model3d-asked">“{a.asked}”</p>}
         {a.status === 'error' && a.error && <p className="model3d-error">❌ {a.error}</p>}
@@ -222,11 +246,49 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
             if (request.trim()) void send({ request: request.trim() })
           }}
         >
-          <input value={request} onChange={(e) => setRequest(e.target.value)} placeholder={empty ? 'What should it be?' : 'Describe a change: “make it 10 mm taller”'} disabled={working} />
+          <input
+            value={request}
+            onChange={(e) => setRequest(e.target.value)}
+            onPaste={(e) => {
+              const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'))
+              if (!files.length) return
+              e.preventDefault()
+              void addRefs(files)
+            }}
+            placeholder={empty ? 'What should it be?' : 'Describe a change: “make it 10 mm taller”'}
+            disabled={working}
+          />
+          <input
+            ref={picker}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(e) => {
+              void addRefs([...(e.target.files ?? [])])
+              e.target.value = ''
+            }}
+          />
+          <button type="button" {...tap(() => picker.current?.click())} disabled={working || refs.length >= MAX_REFS} aria-label="Add a picture of what it should look like" title="Add a picture of what it should look like">
+            <ImagePlus size={15} />
+          </button>
           <button type="submit" disabled={!request.trim() || working} aria-label={empty ? 'Make it' : 'Change it'}>
             <Send size={15} />
           </button>
         </form>
+        )}
+        {editable && refs.length > 0 && (
+          <div className="model3d-refs">
+            {refs.map((r) => (
+              <span key={r.id} className="model3d-ref-pick">
+                <img className="model3d-ref" src={r.url} alt="Reference picture" />
+                <button type="button" aria-label="Remove this picture" {...tap(() => setRefs((all) => all.filter((x) => x.id !== r.id)))}>
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+            <small>Your AI for pictures describes {refs.length > 1 ? 'them' : 'it'}, and the model is made to look like {refs.length > 1 ? 'them' : 'it'}.</small>
+          </div>
         )}
         {editable && makers && makers.length > 0 && (
           <label className="model3d-maker">
@@ -285,6 +347,13 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
                 <span>
                   {new Date(v.at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })} – {v.request}
                   <small> ({v.by})</small>
+                  {v.refs && v.refs.length > 0 && (
+                    <span className="model3d-refs">
+                      {v.refs.map((id) => (
+                        <RefThumb key={id} id={id} />
+                      ))}
+                    </span>
+                  )}
                 </span>
                 {v.glb === a.glb ? (
                   <small>shown</small>

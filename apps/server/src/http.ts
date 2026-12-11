@@ -362,7 +362,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     return m
   }
   route('POST', '/api/models3d/add', async (req, res) => {
-    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string }>(req)
+    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string; refs?: string[] }>(req)
     const maker = makerOf(b.maker)
     const request = String(b.request ?? '').trim().slice(0, 4000)
     if (!request) throw new HttpError(400, 'Say what to make.')
@@ -381,12 +381,12 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       await sync.change(WORKSPACE_DOC, (ws) => void (noteId = createNote(ws, { title, folderId })))
       await sync.change(noteDocName(noteId), (doc) => void getContent(doc).insert(0, markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })))
     }
-    const r = await models3d.add(noteId, { request, title: String(b.title ?? '').slice(0, 80), maker }, { device: deviceName(req) })
+    const r = await models3d.add(noteId, { request, title: String(b.title ?? '').slice(0, 80), maker, refs: b.refs }, { device: deviceName(req) })
     await refreshMeta({ sync }, noteId, true)
     json(res, 202, { ...r, noteId })
   })
   route('POST', '/api/models3d/change', async (req, res) => {
-    const b = await readJson<{ noteId?: string; modelId?: string; request?: string; script?: string; title?: string; maker?: string }>(req)
+    const b = await readJson<{ noteId?: string; modelId?: string; request?: string; script?: string; title?: string; maker?: string; refs?: string[] }>(req)
     const maker = makerOf(b.maker)
     const noteId = String(b.noteId ?? '')
     const modelId = String(b.modelId ?? '')
@@ -396,7 +396,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     const meta = sync.noteMeta().get(noteId)
     if (!meta) throw new HttpError(404, 'No such note.')
     if (noteReadOnly(meta, folderRules(listFolders(sync.getDoc(WORKSPACE_DOC)!))).readOnly) throw new HttpError(409, 'This note is read only.')
-    json(res, 202, { jobId: models3d.change(noteId, modelId, { request: b.request, script: b.script, title: b.title, maker }, { device: deviceName(req) }) })
+    json(res, 202, { jobId: models3d.change(noteId, modelId, { request: b.request, script: b.script, title: b.title, maker, refs: b.refs }, { device: deviceName(req) }) })
   })
   route('POST', '/api/models3d/export', async (req, res) => {
     const b = await readJson<{ script?: string; format?: string; name?: string }>(req)

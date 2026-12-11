@@ -933,6 +933,26 @@ ${partNotes.join('\n\n')}
     return result
   }
 
+  /**
+   * Reference pictures for a 3D model, described by a "Pictures" model for the AI that writes
+   * the script (most of those – coding models, Claude Code on your plan – can't see pictures).
+   */
+  async describeForModel(pictures: { data: Buffer; mime: string }[], request: string): Promise<{ text: string; agent: string }> {
+    if (!this.agents.available('images')) throw new Error('To use pictures for a 3D model, pick a model that can see pictures for “Pictures” in Settings › AI.')
+    const parts: Part[] = pictures.filter((p) => isAiImage(p.mime)).map((p) => fitForAi(p.data, p.mime, 1600)).map((f) => ({ image: f.data, mime: f.mime }))
+    if (!parts.length) throw new Error('Those pictures can’t be read (use JPEG, PNG or WebP).')
+    const prompt = [
+      `${parts.length > 1 ? 'These pictures show' : 'This picture shows'} what a 3D model should look like. What was asked: “${request}”.`,
+      'Describe the object for someone who will build it in 3D from your words alone, without seeing the picture:',
+      '- its overall shape and style, and its overall size in mm (from the request, or a sensible real-world size);',
+      '- each part: its shape, its size in mm, and where it sits and what it joins (what stands on the floor, what rests on what);',
+      '- curves, tapers, angles and rounded edges, and the colours or materials.',
+      'Only the object itself (not the background or the photo). A plain list, no introduction.',
+    ].join('\n')
+    const { result, agent } = await this.agents.run('images', (backend) => backend.generate([...parts, { text: prompt }], 1200))
+    return { text: result.replace(/<think>[\s\S]*?<\/think>/g, '').trim(), agent: agent.name }
+  }
+
   /** A few lines of a photo's text (to tell which way round it reads best): quick, short. */
   async readSnippet(data: Buffer, mime: string): Promise<string> {
     if (!isAiImage(mime)) return ''

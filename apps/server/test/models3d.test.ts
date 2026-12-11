@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WORKSPACE_DOC, createNote, extractNote, getContent, noteDocName, noteToMarkdown, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
-import { dropProse, findModel, fixAssembly, fixParts, fixSweeps, fixTubes, dropEmptyBevel, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
+import { designModel, layoutIssues, partBoxes, sameScript, spreadRadial, dropProse, findModel, fixAssembly, fixParts, fixSweeps, fixTubes, dropEmptyBevel, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
 
 describe('3D model pieces', () => {
   it('reads a local model’s words around the script as comments', async () => {
@@ -194,6 +194,32 @@ done
     expect(model().error).toContain('gone or switched off')
   })
 
+  it('is made to look like the pictures given: described for the AI that writes it', async () => {
+    const pic = 'refpicture000001'
+    app.store.putAttachment({ id: pic, mime: 'image/png', name: 'chair.png', size: 3, created_at: Date.now() }, Buffer.from('png'), 'skipped')
+    const ai = app.ai as unknown as Record<string, unknown>
+    const was = { describe: ai.describeForModel, write: ai.writeCode }
+    const seen: { mime: string }[][] = []
+    const prompts: string[] = []
+    ai.describeForModel = async (pics: { mime: string }[]) => (seen.push(pics), { text: 'A chair with a tall curved back on four splayed legs.', agent: 'Pictures' })
+    ai.writeCode = async (prompt: string) => (prompts.push(prompt), { text: '```sculta\nbox 10 10 10\n```', agent: 'Coder' })
+    try {
+      const before = model().versions.length
+      expect((await call('/api/models3d/change', { noteId: NOTE, modelId: 'model0000000001', request: 'make it like this', refs: [pic, '../bad'] })).status).toBe(202)
+      for (let i = 0; i < 100 && model().versions.length === before; i++) await new Promise((r) => setTimeout(r, 50))
+      expect(seen).toEqual([[expect.objectContaining({ mime: 'image/png' })]])
+      expect(prompts[0]).toContain('A chair with a tall curved back')
+      expect(model().versions.at(-1)).toMatchObject({ request: 'make it like this', refs: [pic], by: 'Coder' })
+      // a picture the server hasn't got yet: said
+      await call('/api/models3d/change', { noteId: NOTE, modelId: 'model0000000001', request: 'again', refs: ['notuploaded00001'] })
+      for (let i = 0; i < 100 && model().status !== 'error'; i++) await new Promise((r) => setTimeout(r, 50))
+      expect(model().error).toContain('hasn’t reached the server')
+    } finally {
+      ai.describeForModel = was.describe
+      ai.writeCode = was.write
+    }
+  })
+
   it('leaves a command of your own (RECON_SCULTA) alone', async () => {
     const r = await fetch(`${base}/api/addons`, { headers: { Authorization: `Bearer ${TOKEN}` } })
     expect((await r.json()).sculta).toMatchObject({ custom: true, installed: null })
@@ -299,5 +325,62 @@ describe('tidyScript: Python habits', () => {
 describe('tidyScript: zip', () => {
   it('writes the points out', () => {
     expect(tidyScript('s = tube([(x,y,z) for x,y,z in zip([0,end_x], [0,end_y], [20,h+20])], r=5)')).toBe('s = tube([(0, 0, 20), (end_x, end_y, h+20)], r=5)')
+  })
+})
+
+describe('fixAssembly: add() chains', () => {
+  it('drops `chair = seat | add(back) | add(legs)` when nothing uses it', () => {
+    const parts = 'seat = box(400,400,30)\nback = box(400,30,400)\nlegs = cyl(10,400) | radial(4, r=150)'
+    expect(fixAssembly(`${parts}\nchair = seat | add(back) | add(legs)`).split('\n')[3]).toBe('# chair = seat | add(back) | add(legs)  (every part is shown anyway)')
+  })
+  it('takes back its own commented line copied without the #', () => {
+    const parts = 'seat = box(400,400,30)\nback = box(400,30,400)'
+    expect(fixAssembly(`${parts}\nchair = seat | back  (every part is shown anyway)`).split('\n')[2]).toBe('# chair = seat | back  (every part is shown anyway)')
+  })
+})
+
+describe('how the parts are put together', () => {
+  const said = (rows: string[]) => `OK [5ms] parts=${rows.length} unit=mm\n${rows.join('\n  tags: top(1)\n')}`
+  const row = (name: string, min: number[], max: number[]) => `- ${name}: V=8 F=6 WT=ok vol=1 bbox=[${min.map((n) => n.toFixed(2)).join(',')}]..[${max.map((n) => n.toFixed(2)).join(',')}] size=[1,1,1]`
+  it('reads where Sculta says each part is (not helpers)', () => {
+    expect(partBoxes(said([row('seat', [-200, -200, 420], [200, 200, 450]), row('_leg', [0, 0, 0], [1, 1, 1])]))).toEqual([{ name: 'seat', min: [-200, -200, 420], max: [200, 200, 450] }])
+  })
+  it('finds a floating part and parts piled together', () => {
+    const chair = partBoxes(said([row('seat', [-200, -200, 420], [200, 200, 450]), row('legs', [-160, -160, 0], [160, 160, 420]), row('back', [-200, 170, 450], [200, 200, 850])]))
+    expect(layoutIssues(chair)).toEqual([])
+    const bad = partBoxes(said([row('seat', [-200, -200, -15], [200, 200, 15]), row('pad', [-190, -190, -10], [190, 190, 10]), row('back', [-200, 170, 600], [200, 200, 900])]))
+    const issues = layoutIssues(bad).join('\n')
+    expect(issues).toContain("'back' touches no other part")
+    expect(issues).toContain("'pad' is mostly inside 'seat'")
+  })
+  it('spreads radial copies that all meet on the axis', () => {
+    const s = 'seat = box(400, 400, 30, z0=420)\nlegs = tube(bezier([(0,0,0),(0,20,420)]), r=10) | radial(4, r=0)'
+    expect(spreadRadial(s, "ERR: line 2: invariant violation on 'legs': non-manifold result")?.split('\n')[1]).toBe('legs = tube(bezier([(0,0,0),(0,20,420)]), r=10) | radial(4, r=160)')
+    expect(spreadRadial(s, 'ERR: line 2: something else')).toBeNull()
+  })
+  it('sees the same script under other spacing and comments', () => {
+    expect(sameScript('a = box(1,1,1) # x\n\nb = a', 'a = box(1, 1, 1)\nb = a  # y')).toBe(true)
+    expect(sameScript('a = box(1,1,1)', 'a = box(1,1,2)')).toBe(false)
+  })
+})
+
+describe('designModel', () => {
+  const ok = { ok: true, messages: 'OK [1ms] parts=1 unit=mm\n- seat: V=8 bbox=[-200,-200,420]..[200,200,450] size=[1,1,1]', files: {} }
+  const sculta = { build: async () => ok, lint: async () => ({ ok: true, messages: 'OK' }) }
+  it('asks for a new design once a change comes back unchanged', async () => {
+    const old = 'units("mm")\nseat = box(401, 402, 30, z0=420)'
+    const prompts: string[] = []
+    const answers = [old, 'units("mm")\nseat = box(450, 420, 30, z0=430)']
+    const r = await designModel({ sculta, spec: '', request: 'That looks nothing like a chair...', current: { script: old, what: 'a curvy chair' }, write: async (p) => (prompts.push(p), '```sculta\n' + answers.shift() + '\n```') })
+    expect(r.script).toContain('box(450')
+    expect(prompts[0]).toContain("The model's script now")
+    // the second time it isn't shown the old script to copy back
+    expect(prompts[1]).not.toContain('box(401, 402, 30')
+    expect(prompts[1]).toContain('a curvy chair')
+    expect(prompts[1]).toContain('turned down: “That looks nothing like a chair...”')
+  })
+  it('says so when every try comes back unchanged', async () => {
+    const old = 'units("mm")\nseat = box(401, 402, 30, z0=420)'
+    await expect(designModel({ sculta, spec: '', request: 'nicer', current: { script: old, what: 'a chair' }, write: async () => old })).rejects.toThrow(/same model each time/)
   })
 })
