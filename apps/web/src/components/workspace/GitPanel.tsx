@@ -27,6 +27,8 @@ export function GitPanel({ project, onDiff, onRunInTerminal, refreshKey }: { pro
   const [message, setMessage] = useState('')
   const [branching, setBranching] = useState(false)
   const [newBranch, setNewBranch] = useState('')
+  /** the last push was refused for a private email: offer the no-reply fix */
+  const [privateEmail, setPrivateEmail] = useState(false)
   const load = async () => {
     setBusy(true)
     try {
@@ -42,11 +44,13 @@ export function GitPanel({ project, onDiff, onRunInTerminal, refreshKey }: { pro
   const act = async (path: string, body?: unknown, after?: () => void) => {
     setBusy(true)
     setSaid(null)
+    setPrivateEmail(false)
     try {
       setSaid((await wapi<{ said: string }>('POST', `/api/projects/${project}/${path}`, body)).said)
       after?.()
     } catch (e) {
       setSaid(`❌ ${(e as Error).message}`)
+      if (path === 'push' && (e as { status?: number }).status === 422) setPrivateEmail(true)
     }
     setBusy(false)
     void load()
@@ -100,6 +104,11 @@ export function GitPanel({ project, onDiff, onRunInTerminal, refreshKey }: { pro
       <div className="ws-side-body">
         {error && <p className="ws-tree-note">❌ {error}</p>}
         {said && <p className="ws-tree-note">{said}</p>}
+        {privateEmail && (
+          <button className="ws-git-fix" onClick={() => void act('push', { noreply: true })} disabled={busy} title="Sets git's email to your GitHub no-reply address (for every project) and re-signs the commits not pushed yet with it, then pushes">
+            <ArrowUpFromLine size={13} /> Use my GitHub no-reply address and push
+          </button>
+        )}
         {s && !s.git && <p className="ws-tree-note">This folder isn’t a git repository. Run git init in a terminal tab, or clone one as a new project.</p>}
         {s?.git && branching && (
           <div className="ws-git-branches">

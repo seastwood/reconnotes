@@ -9298,6 +9298,20 @@ body.col-resizing .ws-dock-resizer {
   min-height: 3em;
   max-height: 12em;
 }
+.ws-git-fix {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 10px;
+  padding: 8px 10px;
+  min-height: 40px;
+  border: 1px solid #6b4b12;
+  border-radius: 8px;
+  background: #2b2416;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
 .ws-git-connect {
   margin: 0 10px 10px;
   padding: 8px 10px;

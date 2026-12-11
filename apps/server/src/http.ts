@@ -301,7 +301,8 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   })
   route('POST', `/api/projects/${ID}/push`, async (req, res, [id]) => {
     unlocked(req)
-    json(res, 200, { said: await projects.push(id) })
+    const b = await readJson<{ noreply?: boolean }>(req).catch(() => ({}) as { noreply?: boolean })
+    json(res, 200, { said: await projects.push(id, { noreply: b.noreply === true }) })
   })
   route('POST', `/api/projects/${ID}/branch`, async (req, res, [id]) => {
     unlocked(req)

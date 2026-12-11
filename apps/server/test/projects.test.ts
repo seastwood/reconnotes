@@ -210,7 +210,7 @@ describe('the workspace on the server', () => {
 
 describe('git in the workspace: history, commit, push and branches (real git, run here instead of over SSH)', async () => {
   const { execFileSync, spawnSync } = await import('node:child_process')
-  const { Projects, authFailed } = await import('../src/projects')
+  const { Projects, authFailed, behindRemote, privateEmail } = await import('../src/projects')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-git-'))
   const dir = path.join(root, 'work')
   const bare = path.join(root, 'origin.git')
@@ -271,5 +271,30 @@ describe('git in the workspace: history, commit, push and branches (real git, ru
     expect(authFailed("remote: Invalid username or token. Password authentication is not supported for Git operations.\nfatal: Authentication failed for 'https://github.com/s/r/'")).toBe(true)
     expect(authFailed('fatal: could not read Username for \'https://github.com\': terminal prompts disabled')).toBe(true)
     expect(authFailed('Everything up-to-date')).toBe(false)
+  })
+  it('tells a private-email refusal apart from being behind', () => {
+    const gh007 = 'remote: error: GH007: Your push would publish a private email address.\n ! [remote rejected] HEAD -> main (push declined due to email privacy restrictions)'
+    expect(privateEmail(gh007)).toBe(true)
+    expect(behindRemote(gh007)).toBe(false)
+    expect(behindRemote(' ! [rejected]        HEAD -> main (fetch first)')).toBe(true)
+    expect(privateEmail(' ! [rejected]        HEAD -> main (non-fast-forward)')).toBe(false)
+  })
+  it('on a private-email refusal, switches to the GitHub no-reply address, re-signs the unpushed commits and pushes', async () => {
+    // the remote refuses commits by sam@example.com, as GitHub does with GH007
+    fs.writeFileSync(
+      path.join(bare, 'hooks', 'pre-receive'),
+      '#!/bin/sh\nwhile read old new ref; do if git log --format=%ae%n%ce "$old..$new" 2>/dev/null | grep -q sam@example.com; then echo "error: GH007: Your push would publish a private email address."; exit 1; fi; done\n',
+      { mode: 0o755 },
+    )
+    fs.writeFileSync(`${root}/bin/gh`, '#!/bin/sh\nprintf "42\\tsam\\tSam S\\n"\n', { mode: 0o755 })
+    fs.writeFileSync(path.join(dir, 'c.txt'), 'three\n')
+    fs.writeFileSync(path.join(dir, 'd.txt'), 'four\n')
+    await projects.commit('p1', 'Third')
+    fs.writeFileSync(path.join(dir, 'e.txt'), 'not committed\n')
+    await expect(projects.push('p1')).rejects.toMatchObject({ status: 422 })
+    expect(await projects.push('p1', { noreply: true })).toMatch(/42\+sam@users\.noreply\.github\.com.*Pushed\.$/)
+    expect(git('log', '-2', '--format=%an <%ae> %s').trim().split('\n')).toEqual(['Sam S <42+sam@users.noreply.github.com> Third', 'Sam <sam@example.com> First: a "quoted" $HOME `thing`'])
+    expect(fs.readFileSync(path.join(dir, 'e.txt'), 'utf8')).toBe('not committed\n')
+    expect((await projects.git('p1')).log[0].pushed).toBe(true)
   })
 })

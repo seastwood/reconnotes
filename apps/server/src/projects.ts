@@ -9,6 +9,7 @@ import { markdownToNodes } from './importNotes'
 import { contextFor, contextMarkdown } from './mcpContext'
 import { viewFor } from './mcp'
 import { sh, type UserSsh } from './userSsh'
+import { identityOf } from './githubLogin'
 
 /**
  * Projects: code and notes in one place
@@ -74,6 +75,19 @@ export interface GitStatus {
 const PUSH = `GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="\${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" timeout 90 git push -u origin HEAD 2>&1`
 
 /** What git said when it couldn't sign in to the remote. */
+/** What git said when the remote turned the push down because it's behind (the remote has commits this copy doesn't). */
+export const behindRemote = (said: string) => /\[rejected\]|non-fast-forward|fetch first/i.test(said)
+
+/** GitHub refused the push because a commit carries the user's private email (GH007). */
+export const privateEmail = (said: string) => /GH007|email privacy restrictions/i.test(said)
+
+/**
+ * Give every commit not on the remote yet the current identity (author and
+ * committer), keeping their messages; uncommitted changes are put aside and
+ * back. Needs an upstream; exits 6 without one.
+ */
+export const REAUTHOR = `git rev-parse -q --verify '@{u}' >/dev/null || exit 6; GIT_EDITOR=true git rebase -q --autostash --rebase-merges --exec 'git commit -q --amend --no-edit --reset-author --no-verify' '@{u}' 2>&1 || { git rebase --abort >/dev/null 2>&1; exit 7; }`
+
 export const authFailed = (said: string) => /Authentication failed|could not read Username|terminal prompts disabled|Permission denied \(publickey\)|Invalid username or token|403/i.test(said)
 
 /** `git log --format=%h%x1f%s%x1f%an%x1f%ct` lines → commits (those in `unpushed` marked). */
@@ -518,18 +532,45 @@ export class Projects {
     return `Commits are now by ${n} <${e}>.`
   }
 
-  /** Send this branch's commits to origin (a new branch is pushed and linked); never asks for a password. */
-  async push(id: string): Promise<string> {
+  /**
+   * Send this branch's commits to origin (a new branch is pushed and linked); never asks for a password.
+   * With `noreply`, first switch git to the GitHub no-reply address (from gh) and re-sign the commits
+   * not pushed yet with it: the fix for GitHub refusing a private email (GH007).
+   */
+  async push(id: string, opts: { noreply?: boolean } = {}): Promise<string> {
     const p = this.get(id)
+    let note = ''
+    if (opts.noreply) note = await this.useNoreply(p.dir)
     const r = await this.ctx.ssh.exec(`cd ${sh(p.dir)} || exit 3; ${PUSH}`, { timeoutMs: 120_000 })
     if (r.code === 3) throw new ProjectError(404, `${p.dir} doesn’t exist any more.`)
     const said = (r.stdout + r.stderr).trim()
     if (r.code !== 0) {
+      if (privateEmail(said))
+        throw new ProjectError(
+          422,
+          'GitHub refused the push: the commits carry your private email address, and your GitHub settings block publishing it. Use your GitHub no-reply address for them (below), or allow it at github.com/settings/emails.',
+        )
       if (authFailed(said)) throw new ProjectError(401, 'The remote wants you to sign in. For GitHub: Connect GitHub (in this panel), then push again.')
-      if (/rejected|non-fast-forward|fetch first/i.test(said)) throw new ProjectError(409, 'The remote has commits this copy doesn’t: get the latest first (↓), then push.')
-      throw new ProjectError(409, `Couldn’t push: ${said.split('\n').slice(-3).join(' ').slice(0, 400) || 'git failed'}`)
+      if (behindRemote(said)) throw new ProjectError(409, 'The remote has commits this copy doesn’t: get the latest first (↓), then push.')
+      const why = said.match(/\[remote rejected\][^\n]*/)?.[0]
+      throw new ProjectError(409, `Couldn’t push: ${why ?? (said.split('\n').slice(-3).join(' ').slice(0, 400) || 'git failed')}`)
     }
-    return /Everything up-to-date/.test(said) ? 'Nothing to push: the remote has it all.' : 'Pushed.'
+    return (note ? note + ' ' : '') + (/Everything up-to-date/.test(said) ? 'Nothing to push: the remote has it all.' : 'Pushed.')
+  }
+
+  /** git's identity → the GitHub no-reply address (for every project), and the commits not pushed yet re-signed with it. */
+  private async useNoreply(dir: string): Promise<string> {
+    const u = await this.ctx.ssh.exec(`gh api user --jq '"\\(.id)\\t\\(.login)\\t\\(.name // "")"' 2>&1`, { timeoutMs: 30_000 })
+    const [uid, login, name] = u.stdout.trim().split('\t')
+    const id = identityOf({ id: Number(uid), login, name })
+    if (u.code !== 0 || !id || !/^\d+$/.test(uid ?? '')) throw new ProjectError(401, 'Couldn’t ask GitHub for your no-reply address: Connect GitHub (in this panel) first.')
+    await this.setIdentity(id.name, id.email)
+    // a project-only identity would win over the global one: switch that too
+    const local = `if git config --local user.email >/dev/null; then git config --local user.name ${sh(id.name)} && git config --local user.email ${sh(id.email)}; fi`
+    const r = await this.ctx.ssh.exec(`cd ${sh(dir)} || exit 3; ${local}; ${REAUTHOR}`, { timeoutMs: 120_000 })
+    if (r.code === 6) return `Commits are now by ${id.name} <${id.email}>.`
+    if (r.code !== 0) throw new ProjectError(409, `Couldn’t re-sign the commits: ${(r.stdout + r.stderr).trim().split('\n').slice(-2).join(' ').slice(0, 300) || 'git failed'}`)
+    return `Commits are now by ${id.name} <${id.email}>, and the ones not pushed yet use it.`
   }
 
   /** Go to a branch, or make a new one from here (changes not committed come along). */
