@@ -5,7 +5,7 @@ import type { Editor } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
-import { Archive, ArrowLeft, Bot, CheckSquare, Cpu, CornerDownRight, Eye, ListOrdered, Play, RotateCcw, Send, Square, X } from 'lucide-react'
+import { Archive, ArrowLeft, Bot, CheckSquare, Cpu, CornerDownRight, Eye, ImagePlus, ListOrdered, Play, RotateCcw, Send, Square, X } from 'lucide-react'
 import { AI_ATTRS, FINISHED_FOLDER, PUT_AWAY_MARK, YOUR_AI, newId, parseAfter, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
 import { refreshAiApps, useYourAi } from '../lib/aiApps'
@@ -14,6 +14,7 @@ import { showActionToast, showToast } from '../lib/toast'
 import { watchAiWork } from '../lib/terminal'
 import { isSyncConfigured } from '../lib/settings'
 import { putAwayFinished } from '../lib/putAway'
+import { addAttachment } from '../lib/attachments'
 import { itemFoldPlugin } from './itemFold'
 
 /**
@@ -152,6 +153,31 @@ function pills(doc: PMNode): DecorationSet {
           { side: a.folded ? -1 : 1, ignoreSelection: true, key: `ai:${a.aiId}:${l.cls}:${l.text}:${l.title}:${a.folded ? 'f' : ''}` },
         ),
       )
+      // a question: answer it right under it too (the pill is at the top, far away in a long item)
+      if (a.aiStatus === 'question')
+        decos.push(
+          Decoration.widget(
+            pos + node.nodeSize - 1,
+            () => {
+              const row = document.createElement('div')
+              row.className = 'ai-answer-row'
+              row.contentEditable = 'false'
+              const b = document.createElement('button')
+              b.type = 'button'
+              b.textContent = `Answer ${by(a)}…`
+              b.title = 'Write your answer (you can add pictures)'
+              b.addEventListener('mousedown', (e) => e.preventDefault())
+              b.addEventListener('click', (e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                b.dispatchEvent(new CustomEvent('ai-answer', { bubbles: true, detail: { aiId: a.aiId } }))
+              })
+              row.append(b)
+              return row
+            },
+            { side: -1, ignoreSelection: true, stopEvent: () => true, key: `ai-answer:${a.aiId}:${by(a)}` },
+          ),
+        )
     }
     return true
   })
@@ -368,7 +394,7 @@ function lastLine(editor: Editor, aiId: string, re: RegExp): string {
 }
 
 /** Answer the AI's question: the answer goes under it (the AI reads it when it claims the item again), and it's ready for AI again. */
-function answerItem(editor: Editor, aiId: string, answer: string) {
+function answerItem(editor: Editor, aiId: string, answer: string, pictures: PMNode[] = []) {
   const { state } = editor
   let found = -1
   state.doc.descendants((n, pos) => {
@@ -378,8 +404,8 @@ function answerItem(editor: Editor, aiId: string, answer: string) {
   })
   if (found < 0) return
   const node = state.doc.nodeAt(found)!
-  const para = state.schema.nodes.paragraph.create(null, state.schema.text(`💬 Answer: ${answer}`))
-  const tr = state.tr.insert(found + node.nodeSize - 1, para)
+  const para = state.schema.nodes.paragraph.create(null, state.schema.text(`💬 Answer: ${answer || '(the pictures below)'}`))
+  const tr = state.tr.insert(found + node.nodeSize - 1, [para, ...pictures])
   tr.setNodeMarkup(found, undefined, { ...node.attrs, ...readyAgain(node.attrs) })
   editor.view.dispatch(tr)
 }
@@ -400,7 +426,7 @@ function lines(schema: Editor['state']['schema'], text: string) {
  * Reply to what the AI did: a new to-do right after its item, Ready for AI (for the same AI), with a "↩ Follow-up
  * to" line under it that quotes the item and the AI's last reply – so whoever claims it knows what it follows.
  */
-function followUp(editor: Editor, aiId: string, reply: string) {
+function followUp(editor: Editor, aiId: string, reply: string, pictures: PMNode[] = []) {
   const { state } = editor
   let found = -1
   state.doc.descendants((n, pos) => {
@@ -418,8 +444,9 @@ function followUp(editor: Editor, aiId: string, reply: string) {
   })
   const context = `↩ Follow-up to “${clip(node.firstChild?.textContent.trim() ?? '', 160)}”${last ? ` – ${by(node.attrs)} replied: ${clip(last, 400)}` : ''}`
   const item = schema.nodes.taskItem.create({ ...readyAgain({}), aiFor: node.attrs.aiFor ?? null }, [
-    schema.nodes.paragraph.create(null, lines(schema, reply)),
+    schema.nodes.paragraph.create(null, lines(schema, reply || 'See the pictures below.')),
     schema.nodes.paragraph.create(null, schema.text(context)),
+    ...pictures,
   ])
   const at = found + node.nodeSize
   const tr = state.tr.insert(at, item)
@@ -556,18 +583,35 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
       // your AI may have been set up (or the app opened offline) since it last asked
       void refreshAiApps()
     }
+    // the Answer button under a question: straight to the answer box
+    const onAnswer = (e: Event) => {
+      if (!editor.isEditable) return
+      const aiId = (e as CustomEvent).detail.aiId as string
+      let a: Record<string, unknown> | null = null
+      editor.state.doc.descendants((n) => {
+        if (a) return false
+        if (n.type.name === 'taskItem' && n.attrs.aiId === aiId) a = n.attrs
+        return true
+      })
+      if (a) setAnswering({ aiId, question: questionOf(editor, aiId), by: by(a) })
+    }
     dom.addEventListener('ai-pill', on)
-    return () => dom.removeEventListener('ai-pill', on)
+    dom.addEventListener('ai-answer', onAnswer)
+    return () => {
+      dom.removeEventListener('ai-pill', on)
+      dom.removeEventListener('ai-answer', onAnswer)
+    }
   }, [editor])
   const dialog = answering && (
     <AnswerDialog
       {...answering}
       onClose={() => setAnswering(null)}
-      onSend={(text) => {
+      onSend={async (text, files) => {
+        const pictures = await picturesFor(editor, files)
         if (answering.reply) {
-          followUp(editor, answering.aiId, text)
+          followUp(editor, answering.aiId, text, pictures)
           showActionToast('Follow-up added under it, Ready for AI', 'Start now', () => void startNow())
-        } else answerItem(editor, answering.aiId, text)
+        } else answerItem(editor, answering.aiId, text, pictures)
         setAnswering(null)
       }}
     />
@@ -715,9 +759,51 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
   )
 }
 
-/** The AI's question, and a box for your answer – over the whole app, so the keyboard can't close it. */
-function AnswerDialog({ question, by, reply, onClose, onSend }: { question: string; by: string; reply?: boolean; onClose: () => void; onSend: (text: string) => void }) {
+/** Pictures for an answer: stored like any picture in a note (synced up later), as image nodes. */
+async function picturesFor(editor: Editor, files: File[]): Promise<PMNode[]> {
+  const out: PMNode[] = []
+  const image = editor.state.schema.nodes.image
+  if (!image) return out
+  for (const f of files) {
+    const attachmentId = await addAttachment(f, f.name)
+    out.push(image.create({ attachmentId, alt: f.name.replace(/\.[^.]+$/, '') || 'picture' }))
+  }
+  return out
+}
+
+const imagesIn = (list: FileList | DataTransferItemList | null | undefined): File[] => {
+  if (!list) return []
+  const out: File[] = []
+  for (const x of Array.from(list as ArrayLike<File | DataTransferItem>)) {
+    const f = x instanceof File ? x : x.kind === 'file' ? x.getAsFile() : null
+    if (f && f.type.startsWith('image/')) out.push(f.name ? f : new File([f], `picture.${f.type.split('/')[1] || 'png'}`, { type: f.type }))
+  }
+  return out
+}
+
+/** The AI's question, and a box for your answer – with pictures, pasted or picked – over the whole app, so the keyboard can't close it. */
+function AnswerDialog({
+  question,
+  by,
+  reply,
+  onClose,
+  onSend,
+}: {
+  question: string
+  by: string
+  reply?: boolean
+  onClose: () => void
+  onSend: (text: string, files: File[]) => Promise<void> | void
+}) {
   const [text, setText] = useState('')
+  const [pics, setPics] = useState<{ file: File; url: string }[]>([])
+  const [sending, setSending] = useState(false)
+  const pick = useRef<HTMLInputElement>(null)
+  const latest = useRef(pics)
+  latest.current = pics
+  useEffect(() => () => latest.current.forEach((p) => URL.revokeObjectURL(p.url)), [])
+  const add = (files: File[]) => files.length && setPics((ps) => [...ps, ...files.map((file) => ({ file, url: URL.createObjectURL(file) }))])
+  const ready = (text.trim() || pics.length) && !sending
   return createPortal(
     <div className="dialog-backdrop" onClick={onClose}>
       <form
@@ -726,21 +812,75 @@ function AnswerDialog({ question, by, reply, onClose, onSend }: { question: stri
         aria-label={reply ? `Reply to ${by}` : `${by}’s question`}
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
-        onSubmit={(e) => {
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          const files = imagesIn(e.dataTransfer?.files)
+          if (files.length) e.preventDefault(), add(files)
+        }}
+        onSubmit={async (e) => {
           e.preventDefault()
-          if (text.trim()) onSend(text.trim())
+          if (!ready) return
+          setSending(true)
+          try {
+            await onSend(text.trim(), pics.map((p) => p.file))
+          } catch {
+            setSending(false)
+            showToast('Couldn’t add the pictures – try again')
+          }
         }}
       >
         <h2>{reply ? `Reply to ${by}` : `${by} asks`}</h2>
         {question && <p className="ai-answer-q">{question}</p>}
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} wrap="soft" placeholder={reply ? 'What should happen next…' : 'Your answer…'} aria-label={reply ? 'Your follow-up' : 'Your answer'} autoFocus />
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            const files = imagesIn(e.clipboardData?.items)
+            if (!files.length) return
+            e.preventDefault()
+            add(files)
+            const t = e.clipboardData.getData('text/plain')
+            if (t && !/^https?:\/\/\S+$/.test(t.trim())) setText((v) => v + t)
+          }}
+          rows={6}
+          wrap="soft"
+          placeholder={reply ? 'What should happen next…' : 'Your answer… (you can paste a picture too)'}
+          aria-label={reply ? 'Your follow-up' : 'Your answer'}
+          autoFocus
+        />
+        {pics.length > 0 && (
+          <div className="ai-answer-pics">
+            {pics.map((p, i) => (
+              <span key={p.url}>
+                <img src={p.url} alt={p.file.name} />
+                <button type="button" aria-label="Remove this picture" onClick={() => (URL.revokeObjectURL(p.url), setPics((ps) => ps.filter((_, j) => j !== i)))}>
+                  <X size={14} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="row">
-          <button type="submit" className="primary" disabled={!text.trim()}>
+          <button type="submit" className="primary" disabled={!ready}>
             <Send size={15} /> Send
+          </button>
+          <button type="button" onClick={() => pick.current?.click()} title="Add a picture or screenshot">
+            <ImagePlus size={15} /> Picture
           </button>
           <button type="button" onClick={onClose}>
             Cancel
           </button>
+          <input
+            ref={pick}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(e) => {
+              add(imagesIn(e.target.files))
+              e.target.value = ''
+            }}
+          />
         </div>
         <p className="hint">
           {reply

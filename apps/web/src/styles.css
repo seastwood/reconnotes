@@ -7782,7 +7782,7 @@ button.ask-chat-title:disabled {
   line-clamp: 3;
   overflow: hidden;
 }
-.item-folded > div > :not(:first-child):not(.item-fold) {
+.item-folded > div > :not(:first-child):not(.item-fold):not(.ai-answer-row) {
   display: none;
 }
 .item-fold {
@@ -9644,4 +9644,58 @@ body.col-resizing .ws-dock-resizer {
   margin: 0 0 4px 17px;
   padding-left: 6px;
   border-left: 1px solid var(--line);
+}
+
+/* pictures added to an answer, before it's sent */
+.ai-answer-pics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ai-answer-pics span {
+  position: relative;
+}
+.ai-answer-pics img {
+  display: block;
+  height: 72px;
+  max-width: 140px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.ai-answer-pics button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+.ai-answer .row {
+  flex-wrap: wrap;
+}
+
+/* an AI's question: an Answer button right under it (aiTask.tsx), not only the pill at the top */
+.ai-answer-row {
+  margin: 4px 0 2px;
+  user-select: none;
+}
+.ai-answer-row button {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid #d9480f;
+  background: color-mix(in srgb, #d9480f 12%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88em;
+  cursor: pointer;
+}
+.ai-answer-row button:hover {
+  background: color-mix(in srgb, #d9480f 22%, transparent);
+}
+.ProseMirror[contenteditable='false'] .ai-answer-row {
+  display: none;
 }

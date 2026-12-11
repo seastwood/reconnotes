@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WORKSPACE_DOC, createNote, extractNote, getContent, noteDocName, noteToMarkdown, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
-import { dropProse, findModel, fixParts, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
+import { dropProse, findModel, fixParts, fixSweeps, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
 
 describe('3D model pieces', () => {
   it('reads a local model’s words around the script as comments', async () => {
@@ -199,3 +199,23 @@ done
     expect((await r.json()).sculta).toMatchObject({ custom: true, installed: null })
   })
 })
+
+describe('fixSweeps', () => {
+  const sq = '[(-5,-5),(5,-5),(5,5),(-5,5)]'
+  const path = 'bezier([(0,0,0),(0,50,100),(0,0,200)])'
+  it('leaves a right sweep alone', () => {
+    expect(fixSweeps(`a = sweep(${sq}, ${path}, twist=10)`)).toBe(`a = sweep(${sq}, ${path}, twist=10)`)
+  })
+  it('swaps the path and the profile', () => {
+    expect(fixSweeps(`a = sweep(${path}, ${sq}) | move(1,0,0)`)).toBe(`a = sweep(${sq}, ${path}) | move(1,0,0)`)
+    expect(fixSweeps(`p = ${path}\ns = ${sq}\na = sweep(p, s)`)).toBe(`p = ${path}\ns = ${sq}\na = sweep(s, p)`)
+  })
+  it('drops z from a 3D profile', () => {
+    expect(fixSweeps(`a = sweep([(0,0,0),(10,0,0),(10,10,0)], ${path})`)).toBe(`a = sweep([(0, 0),(10, 0),(10, 10)], ${path})`)
+  })
+  it('makes circle() a round profile, and sweep(path, r=) a tube', () => {
+    expect(fixSweeps(`a = sweep(circle(8), ${path})`)).toBe(`a = sweep([(8*cos(i*pi/12), 8*sin(i*pi/12)) for i in range(24)], ${path})`)
+    expect(fixSweeps(`a = sweep(${path}, r=6) | mat("wood")`)).toBe(`a = tube(${path}, r=6) | mat("wood")`)
+  })
+})
+

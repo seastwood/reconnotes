@@ -100,10 +100,32 @@ export async function refreshMeta(ctx: Pick<Ctx, 'sync'>, noteId: string, edited
 
 /** Paragraphs (from Markdown) to put under an item. */
 export function resultBlocks(md: string, link?: { id: string; title: string }): Y.XmlElement[] {
-  const text = md.trim().slice(0, 4000) + (link ? ` → [[${link.title}]]` : '')
+  const text = flatLines(md.trim().slice(0, 4000)) + (link ? ` → [[${link.title}]]` : '')
   return markdownToNodes(text, { attach: () => null, noteFor: (t) => (link && t === link.title ? link.id : null) })
     .filter((b) => b.nodeName === 'paragraph')
-    .slice(0, 4)
+    .slice(0, 8)
+}
+
+/**
+ * Only paragraphs go under a to-do, so lists, headings and quotes would be
+ * lost (a question like "I need two things:\n1. …\n2. …" showed only its
+ * first line). Every line becomes a paragraph of its own: list markers stay
+ * as text ("• ", "1."), heading and quote marks and code fences go.
+ */
+export function flatLines(md: string): string {
+  return md
+    .split('\n')
+    .filter((l) => !/^\s*(```|~~~)/.test(l))
+    .map((l) =>
+      l
+        .replace(/^\s*>\s?/, '')
+        .replace(/^\s*#{1,6}\s+/, '')
+        .replace(/^\s*[-*+]\s+(\[[ xX]\]\s+)?/, '• ')
+        .replace(/^\s*(\d+)[.)]\s+/, '$1\\. ')
+        .trim(),
+    )
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 /**

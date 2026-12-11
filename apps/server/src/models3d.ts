@@ -226,6 +226,96 @@ export function fixParts(script: string): string {
   return out.join('\n')
 }
 
+/** The top-level arguments of a call's inside: `a, f(b, c), d=[1,2]` → three. */
+function splitArgs(s: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  let quoted = false
+  let start = 0
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (ch === '"') quoted = !quoted
+    else if (quoted) continue
+    else if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch)) depth--
+    else if (ch === ',' && depth === 0) {
+      out.push(s.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  if (s.trim()) out.push(s.slice(start).trim())
+  return out
+}
+
+/** How many numbers the first tuple of a literal list of points has: `[(1,2),…]` → 2. */
+function tupleSize(expr: string): number {
+  const m = /^\[\s*\(([^()]*)\)/.exec(expr.trim())
+  return m ? splitArgs(m[1]).length : 0
+}
+
+/**
+ * sweep(profile2d, path3d, …) as small models get it wrong ("sweep(): expected
+ * list of (a, b) pairs"):
+ * - the path first and the profile second: swapped;
+ * - a profile of (x, y, z) points: made (x, y);
+ * - a circle as the profile (`circle(r)`, or none at all with `r=`): a round
+ *   profile, or simply a tube along the path.
+ */
+export function fixSweeps(script: string): string {
+  const kinds = new Map<string, 'path' | 'profile'>()
+  const kindOf = (e: string): 'path' | 'profile' | undefined => {
+    const t = e.trim()
+    if (/^(bezier|nurbs|bspline|helix)\(/.test(t)) return 'path'
+    if (/^[A-Za-z_]\w*$/.test(t)) return kinds.get(t)
+    const n = tupleSize(t)
+    return n === 3 ? 'path' : n === 2 ? 'profile' : undefined
+  }
+  const round = (r: string) => `[(${r}*cos(i*pi/12), ${r}*sin(i*pi/12)) for i in range(24)]`
+  return script
+    .split('\n')
+    .map((line) => {
+      const d = NAME_DEF.exec(line)
+      let out = line
+      let from = 0
+      for (;;) {
+        const at = out.slice(from).search(/\bsweep\(/)
+        if (at < 0) break
+        const open = from + at + 'sweep'.length
+        const close = closing(out, open)
+        const args = splitArgs(out.slice(open + 1, close))
+        const pos = args.filter((a) => !/^[A-Za-z_]\w*\s*=(?!=)/.test(a))
+        const named = args.filter((a) => /^[A-Za-z_]\w*\s*=(?!=)/.test(a))
+        const r = named.find((a) => /^(r|radius)\s*=/.test(a))?.replace(/^\w+\s*=\s*/, '')
+        const rest = named.filter((a) => !/^(r|radius|profile|path)\s*=/.test(a))
+        let profile = named.find((a) => /^profile\s*=/.test(a))?.replace(/^\w+\s*=\s*/, '') ?? pos[0]
+        let path = named.find((a) => /^path\s*=/.test(a))?.replace(/^\w+\s*=\s*/, '') ?? (named.some((a) => /^profile\s*=/.test(a)) ? pos[0] : pos[1])
+        let call: string | undefined
+        if (profile !== undefined && path === undefined && kindOf(profile) === 'path') {
+          // sweep(path, r=5): a tube
+          call = `tube(${profile}, r=${r ?? 5})`
+        } else if (profile !== undefined && path !== undefined) {
+          if (kindOf(profile) === 'path' && kindOf(path) !== 'path') [profile, path] = [path, profile]
+          const circle = /^circle\(\s*([^,()]+)/.exec(profile.trim())
+          if (circle) profile = round(circle[1].trim())
+          else if (profile.trim().startsWith('[') && tupleSize(profile) === 3) {
+            profile = profile.replace(/\(\s*([^(),]+)\s*,\s*([^(),]+)\s*,\s*[^(),]+\s*\)/g, '($1, $2)')
+          }
+          call = `sweep(${[profile, path, ...rest].join(', ')})`
+        }
+        const was = out.slice(from + at, close + 1)
+        if (call && call !== was) out = out.slice(0, from + at) + call + out.slice(close + 1)
+        from = from + at + (call ?? was).length
+      }
+      if (d) {
+        const k = /\|/.test(d[3]) ? undefined : kindOf(d[3])
+        if (k) kinds.set(d[2], k)
+        else kinds.delete(d[2])
+      }
+      return out
+    })
+    .join('\n')
+}
+
 /** A line of words, not code (a sentence or list item, not `for i in …:`): "Here is the model:", "1. **Base**: 80 mm", "This makes a stand." */
 function looksLikeProse(line: string): boolean {
   const t = line.trim()
@@ -282,6 +372,9 @@ export function withLine(messages: string, script: string): string {
     const def = head ? lines.slice(0, Number(m![1]) - 1).reverse().map((l) => new RegExp(`^\\s*${head}\\s*=(?!=)\\s*(.*)$`).exec(l)?.[1]).find(Boolean) : undefined
     out += `\n\n${head && def ? `'${head}' is \`${def.trim().slice(0, 120)}\`, which` : 'What comes before the first |'} isn't a part (a shape like box, cyl, tube, revolve, loft or sweep). Changes after | (move, rot, add, mat…) only work on a part, not on a number, a point (x,y,z), a list [...] or a path from bezier(...). Make the part first, e.g. \`leg = tube(bezier([...]), r=12) | move(0,0,10)\` or \`seat = box(400, 400, 30) | move(0,0,450)\`, and write each part on its own line (no lists of parts).`
   }
+  else if (/sweep\(\): expected list of \(a, b\) pairs/.test(messages)) {
+    out += `\n\nsweep's first argument is the cross-section: a list of 2D points [(x,y), ...] (no z, no circle()); the second is the 3D path: bezier([...]) or [(x,y,z), ...]. E.g. \`rail = sweep([(-10,-5),(10,-5),(10,5),(-10,5)], bezier([(0,0,0),(0,80,120),(0,0,240)]))\`. For a round rod along a path, use tube(path, r=10) instead.`
+  }
   else if (/expected mesh/.test(messages) && /\b(mat|color)\b/.test(line)) {
     out += `\n\nmat(...) and color(...) change a part, so they go at the end of the line that makes it: \`seat = box(400, 400, 30) | mat("wood", color=(0.6,0.4,0.2))\`. A material can't be made on a line of its own or kept in a name.`
   }
@@ -309,7 +402,7 @@ export function scriptPrompt(spec: string, request: string, current: string, fai
     spec ? `The language, as Sculta describes it:\n\n${spec}` : 'Write Sculta-Pipe: a pipeline of operations joined by |, e.g. `box 40 30 20 | bevel 2 | shell 2`.',
     current
       ? ''
-      : `An example that builds:\n\n\`\`\`sculta\n${EXAMPLE}\n\`\`\`\n\nRules: start with units("mm"). Make each part on its own line as \`name = shape(...) | change | change\`, and only use a name after the line that makes it. Every part is shown together, so a model can be several parts (seat, back, legs). Place parts with at=(x,y,z) or z0=; Z is up. For curves and organic shapes use tube(bezier([...]), r=), sweep, revolve, loft, deform("bend", ...), subsurf and bevel. bevel's first argument is which edges: vertical, top_rim, bottom_rim, outer_rim, sharp or all (e.g. bevel(all, 2)); extrude and inset take top, bottom, sides or all. mat(...) and color(...) go at the end of a part's own line (\`seat = box(400, 400, 30) | mat("wood", color=(0.6,0.4,0.2))\`), never on a line of their own. Changes after | work only on a part: bezier(...) is a path, so use it inside tube(bezier([...]), r=) or sweep, never pipe it. For repeated parts (four legs) use radial, array or mirror on one part, or write each part on its own line: a list [...] makes no part.`,
+      : `An example that builds:\n\n\`\`\`sculta\n${EXAMPLE}\n\`\`\`\n\nRules: start with units("mm"). Make each part on its own line as \`name = shape(...) | change | change\`, and only use a name after the line that makes it. Every part is shown together, so a model can be several parts (seat, back, legs). Place parts with at=(x,y,z) or z0=; Z is up. For curves and organic shapes use tube(bezier([...]), r=), sweep(profile, path) (profile: the 2D cross-section as [(x,y),...] points; path: bezier([...]) or [(x,y,z),...]; e.g. \`rail = sweep([(-10,-5),(10,-5),(10,5),(-10,5)], bezier([(0,0,0),(0,80,120),(0,0,240)]))\`), revolve, loft, deform("bend", ...), subsurf and bevel. bevel's first argument is which edges: vertical, top_rim, bottom_rim, outer_rim, sharp or all (e.g. bevel(all, 2)); extrude and inset take top, bottom, sides or all. mat(...) and color(...) go at the end of a part's own line (\`seat = box(400, 400, 30) | mat("wood", color=(0.6,0.4,0.2))\`), never on a line of their own. Changes after | work only on a part: bezier(...) is a path, so use it inside tube(bezier([...]), r=) or sweep, never pipe it. For repeated parts (four legs) use radial, array or mirror on one part, or write each part on its own line: a list [...] makes no part.`,
     current ? `The model's script now:\n\n\`\`\`sculta\n${current}\n\`\`\`\n\nChange it as asked, keeping the rest as it is:` : 'Make this model:',
     request,
     failed ? `Your last script:\n\n\`\`\`sculta\n${failed.script}\n\`\`\`\n\nSculta couldn't build it. It said:\n\n${failed.messages}\n\nFix the script.` : '',
@@ -403,7 +496,7 @@ export class Models3d {
         this.check()
         const { text, agent } = await this.write(scriptPrompt(spec, request, current.script, failed), maker)
         by = agent
-        script = fixParts(tidyScript(scriptFrom(text)))
+        script = fixSweeps(fixParts(tidyScript(scriptFrom(text))))
         script = await dropProse(script, (s) => this.sculta.lint(s)).catch(() => script)
         this.check()
         reportProgress('Building it…')
