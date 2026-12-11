@@ -692,7 +692,7 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
           </>
         )}
         {status === 'working' && l.cls === 'working' && a.aiFor !== YOUR_AI && isSyncConfigured() && (
-          <button onClick={() => (close(), watchAiWork({ key: (a.aiKey as string | null) ?? null, by: by(a) }))}>
+          <button onClick={() => (close(), watchAiWork({ key: (a.aiKey as string | null) ?? null, by: by(a), task: open.aiId }))}>
             <Eye size={16} /> Watch it work
           </button>
         )}

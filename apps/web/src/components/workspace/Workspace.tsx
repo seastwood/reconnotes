@@ -12,7 +12,7 @@ import { TermSession, type TermHandle } from './TermSession'
 import { FileTree } from './FileTree'
 import { DiffTab, GitPanel } from './GitPanel'
 import { NotesPanel } from './NotesPanel'
-import { AutomationsPanel, type AutomationList } from './AutomationsPanel'
+import { AutomationsPanel } from './AutomationsPanel'
 import { takeWatch, type WatchRequest } from '../../lib/terminal'
 import { useRunningAutomations } from '../../lib/jobs'
 
@@ -180,23 +180,48 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     // switch first; this runs again once the project's tabs are the current ones
     if (current !== p.id) return setCurrent(p.id)
     setWatch(null)
-    void api<AutomationList>('GET', '/api/automations').then(
-      (r) => {
-        const a = r.automations.find((x) => x.projectId === p.id && x.running)
-        if (a) return openWatched(a.session)
-        // claimed by Claude in one of its terminals, or by a run that just ended
-        setSide('auto')
-        if (phone) setView('auto')
-        setNotice([`No automation of ${p.name} is running now: ${watch.by} may be working in one of its terminal tabs, or just finished. Its runs are under Auto.`])
-      },
-      (e: Error) => setNotice([`❌ ${e.message}`]),
-    )
+    if (!showRunning(p.id, watch.task)) {
+      // nothing yet: automations look for newly marked to-dos every minute – its terminal opens once one starts
+      setWaiting({ project: p.id, name: p.name, by: watch.by, task: watch.task })
+      setNotice([`Nothing in ${p.name} is running yet. Automations look for newly marked to-dos once a minute: its terminal opens here as soon as one starts.`])
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [watch, token, projects, current])
 
+  const runningAutos = useRunningAutomations()
+  /** Open the terminal of the project's run for this to-do (or the one running). False: none is running. */
+  const showRunning = (projectId: string, task?: string): boolean => {
+    const here = runningAutos.filter((a) => a.projectId === projectId)
+    if (!here.length) return false
+    const forIt = task ? here.find((a) => a.refs?.some((r) => r.endsWith(`:${task}`))) : undefined
+    const a = forIt ?? here[0]
+    openWatched(a.session)
+    setNotice(
+      task && !forIt && a.tasks?.length
+        ? [`“${a.name}” is running, but it started for another to-do (“${a.tasks[0].slice(0, 80)}”). This one may have been claimed from another terminal tab.`]
+        : null,
+    )
+    return true
+  }
+  // waiting for a run to start (see above): open it when it does; say so plainly if none does
+  const [waiting, setWaiting] = useState<{ project: string; name: string; by: string; task?: string } | null>(null)
+  useEffect(() => {
+    if (!waiting || current !== waiting.project) return
+    if (showRunning(waiting.project, waiting.task)) return setWaiting(null)
+    const t = setTimeout(() => {
+      setWaiting(null)
+      setNotice([
+        `No automation of ${waiting.name} started, so ${waiting.by} is working on it some other way: in a terminal tab opened by hand (see Tabs), or it has just finished. Past runs are under Auto.`,
+      ])
+      setSide('auto')
+      if (phone) setView('auto')
+    }, 90_000)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, runningAutos, current])
+
   const project = projects?.find((p) => p.id === current) ?? null
   // an automation of this project running now: Auto spins, as Jobs does
-  const runningAutos = useRunningAutomations()
   const autoBusy = Boolean(current && runningAutos.some((a) => a.projectId === current))
   const tabs = (current && tabsBy[current]) || []
   const active = (current && activeBy[current]) || null

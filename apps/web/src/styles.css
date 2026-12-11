@@ -8853,6 +8853,13 @@ body.col-resizing .ws-dock-resizer {
   margin: 6px 0;
   color: var(--ws-soft);
 }
+.ws-overlay .ws-auto-item p.ws-auto-now {
+  color: #e7c66b;
+}
+.ws-overlay .ws-auto-item p.ws-auto-role {
+  color: #8fd19e;
+  font-size: 12px;
+}
 .ws-auto-actions {
   display: flex;
   gap: 6px;

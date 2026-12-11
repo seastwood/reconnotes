@@ -13,7 +13,7 @@ function make(ready: string[][] = [], engines: { id: string; name: string; model
   let readyNow: string[] = []
   const a = new Automations({
     store: { getSetting: (k: string) => settings.get(k) ?? null, setSetting: (k: string, v: unknown) => settings.set(k, v) } as never,
-    sync: {} as never,
+    sync: { getDoc: () => null } as never,
     keys: {} as never,
     ssh: { exec: async (c: string) => (commands.push(c), await gate, { code: 0, stdout: 'Done: 1 to-do.', stderr: '' }) } as never,
     projects: { get: (id: string) => ({ id, name: 'Site', dir: '/home/sam/projects/site' }) } as never,
@@ -22,7 +22,7 @@ function make(ready: string[][] = [], engines: { id: string; name: string; model
     engines: () => engines,
     engineContext: async (e) => ({ engine: e, note: null }),
   })
-  a.readyTasks = () => readyNow
+  a.readyItems = () => readyNow.map((ref) => ({ ref, text: `to-do ${ref}` }))
   const setReady = (r: string[]) => (readyNow = r)
   void ready
   return { a, commands, alerts, setReady, engines }
@@ -151,6 +151,36 @@ describe('automations', () => {
     finish()
     await settle()
     expect(a.busyOnReady()).toEqual([])
+  })
+
+  it('starts one automation per to-do – the first – and the others stand in while it’s off', async () => {
+    let finish = () => {}
+    const { a, setReady } = make([], [], new Promise<void>((r) => (finish = r)))
+    const claude = a.create({ projectId: 'p1', onReady: true, name: 'Claude' })
+    const qwen = a.create({ projectId: 'p1', onReady: true, name: 'Qwen' })
+    expect(a.list().map((x) => x.todosGoTo)).toEqual([null, 'Claude'])
+    setReady(['n1:t1'])
+    expect(await a.tick()).toEqual(['Claude'])
+    expect(a.runningNow()).toMatchObject([{ name: 'Claude', why: '1 to-do marked Ready for AI', tasks: ['to-do n1:t1'] }])
+    // a new to-do while Claude is at work: nobody else starts (Claude may take it; else it starts once Claude ends)
+    setReady(['n1:t1', 'n1:t2'])
+    expect(await a.tick()).toEqual([])
+    finish()
+    await settle()
+    expect(await a.tick()).toEqual(['Claude'])
+    await settle()
+    expect(a.runs()[0].tasks).toEqual([{ ref: 'n1:t2', text: 'to-do n1:t2', status: null, by: null }])
+    // Claude off: Qwen takes them; "Take the to-dos" puts one first
+    a.setEnabled(claude.id, false)
+    expect(a.list().map((x) => x.todosGoTo)).toEqual(['Qwen', null])
+    setReady(['n1:t3'])
+    expect(await a.tick()).toEqual(['Qwen'])
+    await settle()
+    a.setEnabled(claude.id, true)
+    a.update(qwen.id, { first: true } as never)
+    expect(a.list().map((x) => [x.name, x.todosGoTo])).toEqual([['Qwen', null], ['Claude', 'Qwen']])
+    setReady(['n1:t4'])
+    expect(await a.tick()).toEqual(['Qwen'])
   })
 
   it('runs on a timer, and not at all when switched off', async () => {

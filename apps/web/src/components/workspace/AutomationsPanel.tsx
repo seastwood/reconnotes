@@ -30,6 +30,8 @@ export interface Automation {
   pull: boolean
   /** which Claude model ('' = Claude Code's default) */
   model?: ClaudeModel
+  /** it starts on Ready for AI, but another of the project's automations takes the to-dos (its name): this one stands in while that one is off */
+  todosGoTo?: string | null
 }
 export type ClaudeModel = '' | 'opus' | 'sonnet' | 'haiku'
 export const MODELS: Record<ClaudeModel, string> = {
@@ -61,7 +63,28 @@ export interface AutomationRun {
   ok: boolean | null
   output: string
   usage?: RunUsage
+  /** the to-dos it was started for, and what became of each once it ended */
+  tasks?: { ref: string; text: string; status?: string | null; by?: string | null }[]
 }
+
+const clip = (t: string, n = 60) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
+/** What became of a to-do a run was started for. */
+const outcome = (t: NonNullable<AutomationRun['tasks']>[number], running: boolean) =>
+  running
+    ? 'working on it'
+    : t.status === 'done'
+      ? '✓ done'
+      : t.status === 'question'
+        ? '❓ asked you something'
+        : t.status === 'dropped'
+          ? 'dropped'
+          : t.status === 'working'
+            ? `taken by ${t.by ?? 'another AI'}`
+            : t.status === 'ready'
+              ? 'not taken – still waiting'
+              : t.status === null
+                ? 'gone from the notes'
+                : ''
 export interface AutomationList {
   automations: Automation[]
   runs: AutomationRun[]
@@ -193,6 +216,9 @@ export function AutomationsPanel({ project, onWatch }: { project: string; onWatc
         {data && <Limits limits={data.limits} runs={data.runs} onChecked={() => void load()} />}
         {mine.map((a) => {
           const runs = data!.runs.filter((r) => r.automationId === a.id).slice(0, 5)
+          const now = runs.find((r) => r.ok === null)
+          const whenText = a.onReady && a.todosGoTo ? [`Stands in for “${a.todosGoTo}”: takes Ready for AI to-dos only while that one is off`, when({ onReady: false, everyMinutes: a.everyMinutes })].filter(Boolean).join(', and ') : when(a)
+          const takesTodos = a.onReady && !a.todosGoTo && a.enabled && mine.some((x) => x.id !== a.id && x.onReady)
           return (
             <div key={a.id} className={`ws-auto-item${a.enabled ? '' : ' off'}`}>
               <div className="ws-auto-head">
@@ -202,11 +228,17 @@ export function AutomationsPanel({ project, onWatch }: { project: string; onWatc
                 </label>
                 <strong>{a.name}</strong>
               </div>
+              {takesTodos && <p className="ws-auto-role">Takes this project’s Ready for AI to-dos. Only one automation works on a to-do: the others stand in while this one is off.</p>}
               <p>
-                {when(a)} · {PERMISSIONS[a.permission].label}
+                {whenText} · {PERMISSIONS[a.permission].label}
                 {a.engine && a.engine !== 'claude' ? ` · on ${data!.engines?.find((e) => e.id === a.engine)?.name ?? 'an AI that’s gone'}` : a.model ? ` · ${a.model[0].toUpperCase()}${a.model.slice(1)}` : ''}
-                {a.running ? ' · running now…' : a.lastRun ? ` · last ran ${ago(a.lastRun)}` : ''}
+                {a.running ? '' : a.lastRun ? ` · last ran ${ago(a.lastRun)}` : ''}
               </p>
+              {a.running && (
+                <p className="ws-auto-now">
+                  ⏳ Running now{now?.tasks?.length ? `: working on “${clip(now.tasks[0].text)}”${now.tasks.length > 1 ? ` and ${now.tasks.length - 1} more` : ''}` : now ? ` (${now.why})` : '…'}
+                </p>
+              )}
               <div className="ws-auto-actions">
                 <button onClick={() => void act(wapi('POST', `/api/automations/${a.id}/run`))} disabled={a.running}>
                   <Play size={13} /> Run now
@@ -219,6 +251,11 @@ export function AutomationsPanel({ project, onWatch }: { project: string; onWatc
                 <button onClick={() => setEditing(a)}>
                   <Pencil size={13} /> Edit
                 </button>
+                {a.onReady && a.todosGoTo && a.enabled && (
+                  <button onClick={() => void act(wapi('PATCH', `/api/automations/${a.id}`, { first: true }))} title={`This one takes the Ready for AI to-dos from now on; “${a.todosGoTo}” stands in`}>
+                    <Zap size={13} /> Take the to-dos
+                  </button>
+                )}
                 <button className="icon" onClick={() => confirm(`Delete “${a.name}”?`) && void act(wapi('DELETE', `/api/automations/${a.id}`))} aria-label="Delete">
                   <Trash2 size={13} />
                 </button>
@@ -230,6 +267,11 @@ export function AutomationsPanel({ project, onWatch }: { project: string; onWatc
                       <button className="text" onClick={() => setOpenRun(openRun === r.id ? null : r.id)}>
                         {r.ok === null ? '⏳' : r.ok ? '✓' : '✗'} {ago(r.at)} – {r.why}
                       </button>
+                      {r.tasks?.map((t) => (
+                        <small key={t.ref} className="ws-run-usage">
+                          “{clip(t.text)}” – {outcome(t, r.ok === null)}
+                        </small>
+                      ))}
                       {r.usage && <small className="ws-run-usage">{usageLine(r.usage)}</small>}
                       {openRun === r.id && <pre>{r.output || (r.ok === null ? 'Running…' : '(no output)')}</pre>}
                     </li>

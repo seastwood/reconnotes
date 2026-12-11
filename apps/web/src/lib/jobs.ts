@@ -52,6 +52,11 @@ export interface RunningAutomation {
   /** its terminal (tmux session) */
   session: string
   since: number
+  /** why it started ("1 to-do marked Ready for AI", "run by hand"…) */
+  why?: string
+  /** the to-dos it was started for: their text, and refs ("noteId:aiId") */
+  tasks?: string[]
+  refs?: string[]
 }
 
 interface JobsState {

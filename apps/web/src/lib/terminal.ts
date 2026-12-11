@@ -12,6 +12,8 @@ export interface WatchRequest {
   by: string
   /** or straight to this project (a running automation's) */
   project?: string
+  /** the to-do (its aiId): the run started for it is the one to watch */
+  task?: string
 }
 let pendingWatch: WatchRequest | null = null
 /** Open the workspace on the work of the AI that claimed a to-do: its project, and the automation's terminal if one is running. */

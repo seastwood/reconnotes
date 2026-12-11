@@ -21,6 +21,10 @@ import { log } from './log'
  *    looks every minute, which costs nothing: Claude runs only when there's
  *    something new), and/or
  *  - every so many minutes.
+ * A to-do starts one automation, not all of them: the first switched-on one of
+ * its project that starts on Ready for AI (they're kept in order; "Take the
+ * to-dos" puts one first). The others stand in while it's off or its AI agent
+ * is gone. Two at once would race for the same to-do, and only one can claim it.
  * What Claude may do without asking is chosen per automation: only the
  * notes (Reconnotes' tools), also edit the project's files, or anything.
  * Every run is kept (its output, how it ended), and the devices are told
@@ -137,6 +141,17 @@ export interface AutomationRun {
   output: string
   /** what it used, as Claude Code reported it (none for runs from before, or without node) */
   usage?: RunUsage
+  /** the to-dos it was started for, and (once it ended) what became of each */
+  tasks?: RunTask[]
+}
+
+export interface RunTask {
+  ref: string
+  text: string
+  /** after the run: done, question, dropped, working, ready… (null while running, or gone) */
+  status?: string | null
+  /** who has it (claimed or finished it) */
+  by?: string | null
 }
 
 /** What one run used (Claude Code's result message). */
@@ -283,7 +298,7 @@ export function runScript(o: { dir: string; command: string; session: string; pu
 
 export class Automations {
   private running = new Map<string, AutomationRun>()
-  /** to-dos each automation was already started for */
+  /** to-dos each project's automations were already started for */
   private seen = new Map<string, Set<string>>()
   private timer: NodeJS.Timeout | null = null
 
@@ -316,14 +331,33 @@ export class Automations {
     this.timer = null
   }
 
-  list(projectId?: string): (Automation & { running: boolean; session: string })[] {
-    const all = this.ctx.store.getSetting<Automation[]>(SETTING) ?? []
+  list(projectId?: string): (Automation & { running: boolean; session: string; todosGoTo: string | null })[] {
+    const all = (this.ctx.store.getSetting<Automation[]>(SETTING) ?? []).map((a) => ({ ...a, pull: a.pull ?? false }))
+    const takers = new Map<string, Automation>()
+    for (const a of all) if (!takers.has(a.projectId) && this.takesTodos(a)) takers.set(a.projectId, a)
     // (made before "pull" existed: as it was)
-    return all.filter((a) => !projectId || a.projectId === projectId).map((a) => ({ ...a, pull: a.pull ?? false, running: this.running.has(a.id), session: sessionLabel(a.name) }))
+    return all
+      .filter((a) => !projectId || a.projectId === projectId)
+      .map((a) => {
+        const taker = takers.get(a.projectId)
+        return { ...a, running: this.running.has(a.id), session: sessionLabel(a.name), todosGoTo: a.onReady && taker && taker.id !== a.id ? taker.name : null }
+      })
+  }
+
+  /** Switched on, starts on Ready for AI, and can run (its AI agent is there). */
+  private takesTodos(a: Automation): boolean {
+    return a.enabled && a.onReady && !this.agentGone(a)
+  }
+
+  private agentGone(a: Automation): boolean {
+    return Boolean(a.engine && a.engine !== 'claude' && !this.ctx.engines?.().some((e) => e.id === a.engine))
   }
 
   private save(list: Automation[]) {
-    this.ctx.store.setSetting(SETTING, list.map(({ running: _r, session: _s, ...a }: Automation & { running?: boolean; session?: string }) => a))
+    this.ctx.store.setSetting(
+      SETTING,
+      list.map(({ running: _r, session: _s, todosGoTo: _t, ...a }: Automation & { running?: boolean; session?: string; todosGoTo?: string | null }) => a),
+    )
   }
 
   get(id: string): Automation {
@@ -363,10 +397,13 @@ export class Automations {
     return a
   }
 
-  update(id: string, o: Partial<Automation>): Automation {
+  update(id: string, o: Partial<Automation> & { first?: boolean }): Automation {
     const base = this.get(id)
-    const next = { ...base, ...this.clean(o, base) }
-    this.save(this.list().map((a) => (a.id === id ? next : a)))
+    const { first, ...rest } = o
+    const next = { ...base, ...this.clean(rest, base) }
+    const others = this.list().filter((a) => a.id !== id)
+    // first: it takes its project's to-dos (the first switched-on one that starts on Ready for AI does)
+    this.save(first ? [next, ...others] : this.list().map((a) => (a.id === id ? next : a)))
     return next
   }
 
@@ -377,7 +414,6 @@ export class Automations {
 
   remove(id: string) {
     this.save(this.list().filter((a) => a.id !== id))
-    this.seen.delete(id)
   }
 
   /** Forget a project's automations along with it. */
@@ -387,18 +423,23 @@ export class Automations {
 
   /** The to-dos marked Ready for AI that the project's Claude can see. */
   readyTasks(projectId: string): string[] {
+    return this.readyItems(projectId).map((t) => t.ref)
+  }
+
+  /** The same, with each one's text. */
+  readyItems(projectId: string): RunTask[] {
     const p = this.ctx.projects.get(projectId)
     const key = p.keyId ? this.ctx.keys.get(p.keyId) : null
     if (!key) return []
     const v = viewFor(this.ctx.sync, key)
-    const out: string[] = []
+    const out: RunTask[] = []
     // one that comes after unfinished to-dos isn't work yet: nothing to start for
     const graph = TaskGraph.build(this.ctx.sync)
     for (const n of v.meta.values()) {
       if (!v.canRead(n)) continue
       const doc = this.ctx.sync.getDoc(noteDocName(n.id))
       if (!doc) continue
-      for (const t of findAiTasks(doc)) if ((t.status === 'ready' || t.stale) && !t.for && !graph.blocked(`${n.id}:${t.id}`)) out.push(`${n.id}:${t.id}`)
+      for (const t of findAiTasks(doc)) if ((t.status === 'ready' || t.stale) && !t.for && !graph.blocked(`${n.id}:${t.id}`)) out.push({ ref: `${n.id}:${t.id}`, text: t.text })
     }
     return out
   }
@@ -407,36 +448,52 @@ export class Automations {
   async tick(now = Date.now()): Promise<string[]> {
     const started: string[] = []
     if (!this.ctx.ready()) return started
-    for (const a of this.list()) {
-      if (!a.enabled || this.running.has(a.id)) continue
-      // its AI agent is gone or off: it waits (and its to-dos stay unseen) until one is chosen again
-      if (a.engine && a.engine !== 'claude' && !this.ctx.engines?.().some((e) => e.id === a.engine)) continue
+    const all = this.list()
+    // a project's to-dos go to one automation: the first that can take them (see the top)
+    const handled = new Set<string>()
+    for (const a of all) {
+      if (!a.enabled || this.agentGone(a)) continue
       let why: string | null = null
-      let fresh: string[] = []
-      try {
-        if (a.onReady) {
-          const ready = this.readyTasks(a.projectId)
-          const seen = this.seen.get(a.id) ?? new Set<string>()
-          fresh = ready.filter((t) => !seen.has(t))
+      let fresh: RunTask[] = []
+      if (a.onReady && !handled.has(a.projectId)) {
+        handled.add(a.projectId)
+        try {
+          const ready = this.readyItems(a.projectId)
+          const seen = this.seen.get(a.projectId) ?? new Set<string>()
+          fresh = ready.filter((t) => !seen.has(t.ref))
           // forget what's no longer ready, so marking it again starts a run again
-          this.seen.set(a.id, new Set(ready.filter((t) => seen.has(t))))
+          this.seen.set(a.projectId, new Set(ready.filter((t) => seen.has(t.ref)).map((t) => t.ref)))
+          // one of the project's to-do automations is at work: it may take these too, else they start a run once it ends
+          if (all.some((x) => x.projectId === a.projectId && x.onReady && x.running)) fresh = []
           if (fresh.length) why = `${fresh.length} to-do${fresh.length > 1 ? 's' : ''} marked Ready for AI`
+        } catch (e) {
+          // its project is gone, say: the others still run
+          log.warn(`automation “${a.name}”: ${(e as Error).message}`)
+          continue
         }
-      } catch (e) {
-        // its project is gone, say: the others still run
-        log.warn(`automation “${a.name}”: ${(e as Error).message}`)
-        continue
       }
-      if (!why && a.everyMinutes && (!a.lastRun || now - a.lastRun >= a.everyMinutes * 60_000)) why = `every ${a.everyMinutes} minutes`
+      if (this.running.has(a.id)) continue
+      if (!why && a.everyMinutes && (!a.lastRun || now - a.lastRun >= a.everyMinutes * 60_000)) {
+        why = `every ${a.everyMinutes} minutes`
+        fresh = []
+      }
       // busy: it waits for a later look (its to-dos aren't marked seen, so they still start it)
       if (why && this.running.size >= MAX_RUNNING) continue
-      if (why && fresh.length) for (const t of fresh) this.seen.get(a.id)!.add(t)
+      if (why && fresh.length) for (const t of fresh) this.seen.get(a.projectId)!.add(t.ref)
       if (why) {
-        void this.run(a.id, why).catch((e: Error) => log.warn(`automation “${a.name}”: ${e.message}`))
+        void this.run(a.id, why, fresh).catch((e: Error) => log.warn(`automation “${a.name}”: ${e.message}`))
         started.push(a.name)
       }
     }
     return started
+  }
+
+  /** What became of a to-do: its status and who has it (null: it's gone). */
+  private taskState(ref: string): { status: string | null; by: string | null } {
+    const [noteId, aiId] = ref.split(':')
+    const doc = this.ctx.sync.getDoc(noteDocName(noteId))
+    const t = doc ? findAiTasks(doc).find((x) => x.id === aiId) : undefined
+    return t ? { status: t.stale ? 'ready' : t.status, by: t.by } : { status: null, by: null }
   }
 
   /** How much of your Claude plan is used, as last seen (by a run, or by checkLimits). */
@@ -471,7 +528,7 @@ export class Automations {
   }
 
   /** What's running now, for the app's "AI at work" signs (Workspace in the sidebar, Auto). */
-  runningNow(): { id: string; name: string; projectId: string; projectName: string; session: string; since: number }[] {
+  runningNow(): { id: string; name: string; projectId: string; projectName: string; session: string; since: number; why: string; tasks: string[]; refs: string[] }[] {
     return this.list()
       .filter((a) => a.running)
       .map((a) => ({
@@ -487,6 +544,9 @@ export class Automations {
         })(),
         session: a.session,
         since: this.running.get(a.id)?.at ?? Date.now(),
+        why: this.running.get(a.id)?.why ?? '',
+        tasks: (this.running.get(a.id)?.tasks ?? []).map((t) => t.text),
+        refs: (this.running.get(a.id)?.tasks ?? []).map((t) => t.ref),
       }))
   }
 
@@ -496,13 +556,13 @@ export class Automations {
   }
 
   /** Run it now (or because it's due). */
-  async run(id: string, why = 'run by hand'): Promise<AutomationRun> {
+  async run(id: string, why = 'run by hand', tasks: RunTask[] = []): Promise<AutomationRun> {
     const a = this.get(id)
     if (this.running.has(id)) throw new AutomationError(409, 'It’s running already.')
     const p = this.ctx.projects.get(a.projectId)
     const chosen = a.engine && a.engine !== 'claude' ? (this.ctx.engines?.().find((e) => e.id === a.engine) ?? null) : null
     if (a.engine && a.engine !== 'claude' && !chosen) throw new AutomationError(409, 'Its AI agent is gone or switched off: choose another in the automation.')
-    const run: AutomationRun = { id: crypto.randomBytes(6).toString('hex'), automationId: id, at: Date.now(), ended: null, why, ok: null, output: '' }
+    const run: AutomationRun = { id: crypto.randomBytes(6).toString('hex'), automationId: id, at: Date.now(), ended: null, why, ok: null, output: '', ...(tasks.length ? { tasks: tasks.map((t) => ({ ref: t.ref, text: t.text })) } : {}) }
     this.running.set(id, run)
     this.ctx.onChange?.()
     this.save(this.list().map((x) => (x.id === id ? { ...x, lastRun: run.at } : x)))
@@ -535,6 +595,7 @@ export class Automations {
     // your own model (Ollama) says nothing about your Claude plan
     if (used.limits && !engine) this.saveLimits(used.limits, run.ended)
     if (run.output.length > MAX_OUTPUT) run.output = '…' + run.output.slice(-MAX_OUTPUT)
+    for (const t of run.tasks ?? []) Object.assign(t, this.taskState(t.ref))
     this.running.delete(id)
     this.ctx.onChange?.()
     this.ctx.store.setSetting(RUNS, [run, ...(this.ctx.store.getSetting<AutomationRun[]>(RUNS) ?? [])].slice(0, MAX_RUNS))
