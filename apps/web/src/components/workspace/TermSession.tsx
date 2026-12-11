@@ -62,6 +62,23 @@ export function TermSession({
   ctrlRef.current = ctrl
   const queued = useRef<string[]>([])
 
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
+  const lookedAt = useRef(0)
+  /**
+   * This screen is the one being looked at. A project's tab is a tmux session that other devices may have open
+   * too, and tmux sizes it for the one used last: without this, a phone showed only the top corner of a window
+   * sized for the Mac (the newest lines below it, out of view). The server makes this device's size count.
+   */
+  const look = () => {
+    const s = ws.current
+    if (!visibleRef.current || document.visibilityState !== 'visible' || s?.readyState !== WebSocket.OPEN) return
+    const now = Date.now()
+    if (now - lookedAt.current < 1500) return
+    lookedAt.current = now
+    s.send(JSON.stringify({ t: 'look' }))
+  }
+
   const send = (d: string) => {
     const s = ws.current
     if (s?.readyState === WebSocket.OPEN && term.current) s.send(JSON.stringify({ t: 'd', d }))
@@ -141,9 +158,13 @@ export function TermSession({
     connect()
     const back = () => {
       if (document.visibilityState === 'visible' && socket?.readyState !== WebSocket.OPEN && socket?.readyState !== WebSocket.CONNECTING) again(true)
+      else look()
     }
     document.addEventListener('visibilitychange', back)
     window.addEventListener('online', back)
+    window.addEventListener('focus', look)
+    const el = box.current
+    el.addEventListener('pointerdown', look, true)
     t.onData((d) => {
       // Ctrl from the key row: the next letter as its control key
       if (ctrlRef.current && d.length === 1 && /[a-z@[\\\]^_]/i.test(d)) {
@@ -169,6 +190,8 @@ export function TermSession({
       if (retry) clearTimeout(retry)
       document.removeEventListener('visibilitychange', back)
       window.removeEventListener('online', back)
+      window.removeEventListener('focus', look)
+      el.removeEventListener('pointerdown', look, true)
       ro.disconnect()
       socket?.close()
       t.dispose()
@@ -189,6 +212,7 @@ export function TermSession({
       } catch {
         /* not laid out yet */
       }
+      look()
       if (!touch) term.current?.focus()
     })
   }, [visible, touch])

@@ -7864,6 +7864,43 @@ button.ask-chat-title:disabled {
   color: #fff;
   background: #d9480f;
 }
+/* ready, but it comes after to-dos that aren't finished: no agent picks it up yet */
+.ai-pill.waiting {
+  color: var(--muted);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+/* the pill menu's "Priority and order" page */
+.ai-order-pri {
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+  flex-shrink: 0;
+}
+.ai-order-pri button {
+  flex: 1;
+  justify-content: center;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.ai-order-pri button.on {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.ai-order-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.menu-hint {
+  margin-left: auto;
+  padding-left: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
 :root[data-theme='dark'] .ai-pill.done {
   color: #8ce99a;
 }

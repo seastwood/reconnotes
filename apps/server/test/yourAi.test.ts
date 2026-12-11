@@ -201,6 +201,26 @@ describe('to-dos for your AI', () => {
   })
 })
 
+describe('a to-do for your AI that comes after another', () => {
+  it('waits until the one before it is ticked, then is done with its brief', async () => {
+    const list = new Y.XmlElement('taskList')
+    list.insert(0, [todo('Book the campsite', { aiId: 'youraifirst1' }), todo('Write the trip itinerary', { aiId: 'youraiafter1', aiStatus: 'ready', aiFor: 'your-ai', aiAfter: 'youraifirst1' })])
+    await addNote('noteyouraigraph1', F.trip, 'Trip order', [list])
+    await new Promise((r) => setTimeout(r, 600))
+    app.sync.hocuspocus.flushPendingStores()
+    expect(items('noteyouraigraph1').youraiafter1).toMatchObject({ aiStatus: 'ready' })
+    expect(prompts.some((p) => /^- \[ \] Write the trip itinerary$/m.test(p))).toBe(false)
+    // the user ticks the campsite: the itinerary is free, and your AI does it
+    await app.sync.change(noteDocName('noteyouraigraph1'), (doc) => {
+      const first = (getContent(doc).get(1) as Y.XmlElement).get(0) as Y.XmlElement
+      first.setAttribute('checked', true as unknown as string)
+    })
+    await until(() => items('noteyouraigraph1').youraiafter1?.aiStatus === 'done', 12000)
+    const prompt = prompts.find((p) => /^- \[ \] Write the trip itinerary$/m.test(p))!
+    expect(prompt).toContain('It comes after: noteyouraigraph1:youraifirst1 “Book the campsite” – done')
+  })
+})
+
 describe('AI apps and your AI (MCP)', () => {
   let key = ''
   let reader = ''

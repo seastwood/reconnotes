@@ -145,6 +145,11 @@ describe('the terminal, end to end', () => {
     ws.send(JSON.stringify({ t: 'r', cols: 120, rows: 40 }))
     await new Promise((r) => setTimeout(r, 200))
     expect(shells).toEqual(['100x30', '120x40'])
+    // looked at on this device (the tab is open on another too): one row less and back, so tmux sizes it for this screen
+    ws.send(JSON.stringify({ t: 'look' }))
+    ws.send(JSON.stringify({ t: 'look' }))
+    await new Promise((r) => setTimeout(r, 300))
+    expect(shells).toEqual(['100x30', '120x40', '120x39', '120x40'])
     ws.close()
     await new Promise((r) => setTimeout(r, 200))
     // logged: which device, and when it ended

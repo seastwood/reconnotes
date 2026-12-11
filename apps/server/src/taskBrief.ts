@@ -80,10 +80,10 @@ function position(note: NoteData, doc: Y.Doc, el: Y.XmlElement, folder: string):
 }
 
 /** A to-do as an agent should see it: its id and words, or nothing of a note it may not read. */
-export const itemName = (v: ContextView, g: GraphItem) => {
+export const itemName = (v: ContextView, g: GraphItem, here?: string) => {
   const n = v.meta.get(g.noteId)
-  const where = n && v.canRead(n) ? ` (in “${n.title || 'Untitled'}”)` : ''
-  return n && v.canRead(n) ? `${g.ref} “${clip(g.text, 100)}”${where}` : 'a to-do in a note you can’t see'
+  if (!n || !v.canRead(n)) return 'a to-do in a note you can’t see'
+  return `${g.ref} “${clip(g.text, 100)}”${g.noteId === here ? '' : ` (in “${n.title || 'Untitled'}”)`}`
 }
 
 /** What the graph says about it. */
@@ -92,12 +92,12 @@ function links(v: ContextView, graph: TaskGraph, ref: string): string[] {
   if (!me) return []
   const out: string[] = []
   const after = me.after.map((r) => graph.get(r)).filter((x): x is GraphItem => Boolean(x))
-  if (after.length) out.push(`It comes after: ${after.map((a) => `${itemName(v, a)}${a.done ? ' – done' : ' – NOT done yet'}`).join('; ')}.`)
+  if (after.length) out.push(`It comes after: ${after.map((a) => `${itemName(v, a, me.noteId)}${a.done ? ' – done' : ' – NOT done yet'}`).join('; ')}.`)
   const deps = graph.dependents(ref).filter((d) => !d.done)
-  if (deps.length) out.push(`Waiting for it: ${deps.slice(0, 6).map((d) => itemName(v, d)).join('; ')}${deps.length > 6 ? ` and ${deps.length - 6} more` : ''}.`)
+  if (deps.length) out.push(`Waiting for it: ${deps.slice(0, 6).map((d) => itemName(v, d, me.noteId)).join('; ')}${deps.length > 6 ? ` and ${deps.length - 6} more` : ''}.`)
   if (me.from) {
     const f = graph.get(me.from)
-    if (f) out.push(`Found while working on: ${itemName(v, f)}.`)
+    if (f) out.push(`Found while working on: ${itemName(v, f, me.noteId)}.`)
   }
   if (me.priority) out.push(`Priority: ${me.priority}.`)
   return out

@@ -81,7 +81,8 @@ const callerKey = (c: Caller | undefined) => (c?.kind === 'device' ? `device:${c
 const TICKET_MS = 30_000
 const MAX_TRIES = 5
 const LOCK_MS = 15 * 60_000
-const MAX_SESSIONS = 8
+/** open terminal tabs, on all devices together (each open tab – shown or not – keeps one) */
+const MAX_SESSIONS = 32
 /** an unlock (the workspace: files, git and terminal tabs without the password each time) lasts while it's used, up to a working day */
 const UNLOCK_IDLE_MS = 2 * 60 * 60_000
 const UNLOCK_MAX_MS = 12 * 60 * 60_000
@@ -235,6 +236,8 @@ export class Terminal {
   /** A ticket to open one session within 30 seconds: with the password, or an unlock. `command`: what to run instead of a login shell. */
   open(req: http.IncomingMessage, caller: Caller | undefined, cred: { password?: string; unlock?: string }, command: string | null = null, label: string | null = null): string {
     const who = this.gate(req, caller, cred)
+    // say so now, while the app can still show it (a refused WebSocket only says it closed)
+    if (this.sessions.size >= MAX_SESSIONS) throw new TerminalError(429, `${MAX_SESSIONS} terminal tabs are already open on your devices. Close some (on this device or another one) and try again.`)
     const now = Date.now()
     for (const [t, v] of this.tickets) if (v.at < now - TICKET_MS) this.tickets.delete(t)
     const ticket = crypto.randomBytes(24).toString('base64url')
@@ -355,10 +358,13 @@ export class Terminal {
     if (!t.command) this.onOpen?.(t.device)
     const ssh = new Client()
     let shell: ClientChannel | null = null
+    let size = { cols, rows }
+    let nudge: ReturnType<typeof setTimeout> | null = null
     let ended = false
     const end = (error: string | null) => {
       if (ended) return
       ended = true
+      if (nudge) clearTimeout(nudge)
       this.sessions.delete(ws)
       this.update(entry.at, { ended: Date.now(), error })
       log.info(`terminal: closed (${t.device})${error ? `: ${error}` : ''}`)
@@ -404,7 +410,20 @@ export class Terminal {
       try {
         const m = JSON.parse(String(data)) as { t: string; d?: string; cols?: number; rows?: number }
         if (m.t === 'd' && typeof m.d === 'string') shell.write(m.d)
-        else if (m.t === 'r') shell.setWindow(Math.max(5, Math.min(200, Number(m.rows) || 24)), Math.max(20, Math.min(500, Number(m.cols) || 80)), 0, 0)
+        else if (m.t === 'r') {
+          size = { cols: Math.max(20, Math.min(500, Number(m.cols) || 80)), rows: Math.max(5, Math.min(200, Number(m.rows) || 24)) }
+          shell.setWindow(size.rows, size.cols, 0, 0)
+        } else if (m.t === 'look' && !nudge) {
+          // this device is the one being looked at: a tmux tab open on several devices takes the size of the one
+          // that last typed or resized (window-size latest), and the same size again doesn't count – so one row
+          // less, then back, and the window fits this screen (and the others show it cut down)
+          const s = size
+          shell.setWindow(Math.max(5, s.rows - 1), s.cols, 0, 0)
+          nudge = setTimeout(() => {
+            nudge = null
+            if (shell && !ended) shell.setWindow(size.rows, size.cols, 0, 0)
+          }, 120)
+        }
       } catch {
         /* not ours */
       }

@@ -5,8 +5,8 @@ import type { Editor } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
-import { Archive, Bot, Cpu, CornerDownRight, Eye, Play, RotateCcw, Send, X } from 'lucide-react'
-import { AI_ATTRS, FINISHED_FOLDER, PUT_AWAY_MARK, YOUR_AI, newId, type AiStatus } from '@reconnotes/core'
+import { Archive, ArrowLeft, Bot, CheckSquare, Cpu, CornerDownRight, Eye, ListOrdered, Play, RotateCcw, Send, Square, X } from 'lucide-react'
+import { AI_ATTRS, FINISHED_FOLDER, PUT_AWAY_MARK, YOUR_AI, newId, parseAfter, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
 import { refreshAiApps, useYourAi } from '../lib/aiApps'
 import { api } from '../lib/api'
@@ -45,7 +45,56 @@ export const AiTaskItem = TaskItem.extend({
 
 const by = (a: Record<string, unknown>) => (a.aiBy as string | null) ?? 'AI'
 
-const label = (a: Record<string, unknown>, now = Date.now()): { text: string; cls: string; title: string } => {
+/** What an item waits for, among the to-dos of its own note (one in another note can't be seen from here). */
+interface Waits {
+  /** the unfinished ones here, by their text */
+  open: string[]
+  /** links to to-dos in other notes */
+  elsewhere: number
+}
+type Known = Map<string, { done: boolean; text: string }>
+
+/** Every to-do with an id in the note: done (ticked, or done by AI) or not, and its text. */
+function knownItems(doc: PMNode): Known {
+  const out: Known = new Map()
+  doc.descendants((n) => {
+    if (n.type.name === 'taskItem' && n.attrs.aiId) out.set(n.attrs.aiId as string, { done: Boolean(n.attrs.checked) || n.attrs.aiStatus === 'done', text: n.firstChild?.textContent.trim() ?? '' })
+    return true
+  })
+  return out
+}
+
+const afterOf = (a: Record<string, unknown>) => parseAfter(a.aiAfter)
+
+function waitsOf(a: Record<string, unknown>, known: Known): Waits {
+  const w: Waits = { open: [], elsewhere: 0 }
+  for (const r of afterOf(a)) {
+    if (r.includes(':')) w.elsewhere++
+    else {
+      const k = known.get(r)
+      // one that's gone doesn't hold it up
+      if (k && !k.done) w.open.push(k.text || 'a to-do')
+    }
+  }
+  return w
+}
+
+const label = (a: Record<string, unknown>, now = Date.now(), waits: Waits = { open: [], elsewhere: 0 }): { text: string; cls: string; title: string } => {
+  const l = baseLabel(a, now)
+  const pri = a.aiPri === 'high' || a.aiPri === 'low' ? (a.aiPri as string) : ''
+  if (l.cls === 'ready' && waits.open.length) {
+    const n = waits.open.length
+    return {
+      text: `Waits · after ${n === 1 ? `“${clip(waits.open[0], 22)}”` : `${n} to-dos`}${pri ? ` · ${pri}` : ''}`,
+      cls: 'waiting',
+      title: `Starts once ${waits.open.map((t) => `“${clip(t, 60)}”`).join(', ')} ${n === 1 ? 'is' : 'are'} ticked or done – no agent picks it up before`,
+    }
+  }
+  const elsewhere = waits.elsewhere ? ` (and only once the ${waits.elsewhere === 1 ? 'to-do' : `${waits.elsewhere} to-dos`} in another note it comes after ${waits.elsewhere === 1 ? 'is' : 'are'} finished)` : ''
+  return { ...l, text: pri && (l.cls === 'ready' || l.cls === 'working') ? `${l.text} · ${pri}` : l.text, title: `${l.title}${l.cls === 'ready' ? elsewhere : ''}${pri ? ` · ${pri} priority` : ''}` }
+}
+
+const baseLabel = (a: Record<string, unknown>, now = Date.now()): { text: string; cls: string; title: string } => {
   const status = a.aiStatus as AiStatus
   const by = (a.aiBy as string | null) ?? 'AI'
   const stale = status === 'working' && typeof a.aiLease === 'number' && a.aiLease < now
@@ -72,12 +121,13 @@ const pillKey = new PluginKey<DecorationSet>('aiPills')
 
 function pills(doc: PMNode): DecorationSet {
   const decos: Decoration[] = []
+  const known = knownItems(doc)
   doc.descendants((node, pos) => {
     if (node.type.name !== 'taskItem') return true
     const a = node.attrs as Record<string, unknown>
     const first = node.firstChild
     if (a.aiStatus && a.aiId && first?.isTextblock) {
-      const l = label(a)
+      const l = label(a, Date.now(), waitsOf(a, known))
       // a folded item is cut after a few lines: its pill goes at the start, where it stays in view
       const at = a.folded ? pos + 2 : pos + 1 + first.nodeSize - 1
       decos.push(
@@ -284,7 +334,9 @@ function patchItem(editor: Editor, aiId: string, patch: Record<string, unknown>)
   editor.view.dispatch(state.tr.setNodeMarkup(found, undefined, { ...node.attrs, ...patch }))
 }
 
-const cleared = () => Object.fromEntries(ATTR_NAMES.map((a) => [a, null]))
+/** No longer for AI: its state goes, but not its id, order or priority (other to-dos may wait for it). */
+const KEPT: string[] = [AI_ATTRS.id, AI_ATTRS.after, AI_ATTRS.priority, AI_ATTRS.from]
+const cleared = () => Object.fromEntries(ATTR_NAMES.filter((a) => !KEPT.includes(a)).map((a) => [a, null]))
 const readyAgain = (attrs: Record<string, unknown>) => ({
   aiStatus: 'ready',
   aiId: (attrs.aiId as string | null) ?? newId(),
@@ -389,7 +441,7 @@ export function handToAi(editor: Editor, itemPos: number, yourAi = false) {
   const at = $p.before($p.depth)
   const node = editor.state.doc.nodeAt(at)
   if (!node || node.type.name !== 'taskItem') return
-  editor.view.dispatch(editor.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, ...readyAgain({}), aiFor: yourAi ? YOUR_AI : null }))
+  editor.view.dispatch(editor.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, ...readyAgain(node.attrs), aiFor: yourAi ? YOUR_AI : null }))
 }
 
 /** Every open to-do in the note (not in checklists) not handed to AI yet: Ready for AI (or your AI). Returns how many. */
@@ -400,7 +452,7 @@ export function handAllToAi(editor: Editor, yourAi = false): number {
   state.doc.descendants((node, pos, parent) => {
     if (node.type.name === 'taskList' && node.attrs.kind === 'list') return false
     if (node.type.name === 'taskItem' && parent?.type.name === 'taskList' && !node.attrs.checked && !node.attrs.aiStatus && node.firstChild?.textContent.trim()) {
-      tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...readyAgain({}), aiFor: yourAi ? YOUR_AI : null })
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...readyAgain(node.attrs), aiFor: yourAi ? YOUR_AI : null })
       n++
     }
     return true
@@ -421,11 +473,78 @@ export async function startNow() {
   }
 }
 
+/** The to-dos of the note this one could come after (not itself), and whether it already does. */
+function orderChoices(editor: Editor, aiId: string): { pos: number; id: string | null; text: string; done: boolean; chosen: boolean; loops: boolean }[] {
+  const { doc } = editor.state
+  let self: PMNode | null = null
+  const all: { pos: number; node: PMNode }[] = []
+  doc.descendants((n, pos) => {
+    if (n.type.name !== 'taskItem') return true
+    if (n.attrs.aiId === aiId) self = n
+    else if (n.firstChild?.textContent.trim()) all.push({ pos, node: n })
+    return true
+  })
+  if (!self) return []
+  const after = new Set(afterOf((self as PMNode).attrs))
+  // what each to-do here comes after: one that (however far down) comes after this one would make a loop
+  const edges = new Map<string, string[]>()
+  doc.descendants((n) => {
+    if (n.type.name === 'taskItem' && n.attrs.aiId) edges.set(n.attrs.aiId as string, afterOf(n.attrs).filter((r) => !r.includes(':')))
+    return true
+  })
+  const reaches = (from: string) => {
+    const seen = new Set<string>()
+    const stack = [from]
+    while (stack.length) {
+      const cur = stack.pop()!
+      if (cur === aiId) return true
+      if (seen.has(cur)) continue
+      seen.add(cur)
+      stack.push(...(edges.get(cur) ?? []))
+    }
+    return false
+  }
+  return all
+    .map(({ pos, node }) => {
+      const id = (node.attrs.aiId as string | null) ?? null
+      return { pos, id, text: node.firstChild!.textContent.trim(), done: Boolean(node.attrs.checked) || node.attrs.aiStatus === 'done', chosen: Boolean(id && after.has(id)), loops: Boolean(id && reaches(id)) }
+    })
+    .filter((c) => c.chosen || !c.done)
+}
+
+/** Make the item come after the to-do at `pos` (giving that one an id if it has none), or no longer. */
+function toggleAfter(editor: Editor, aiId: string, pos: number) {
+  const { state } = editor
+  const target = state.doc.nodeAt(pos)
+  if (!target || target.type.name !== 'taskItem') return
+  const tr = state.tr
+  let tid = target.attrs.aiId as string | null
+  if (!tid) {
+    tid = newId()
+    tr.setNodeMarkup(pos, undefined, { ...target.attrs, aiId: tid })
+  }
+  let selfPos = -1
+  state.doc.descendants((n, p) => {
+    if (selfPos >= 0) return false
+    if (n.type.name === 'taskItem' && n.attrs.aiId === aiId) selfPos = p
+    return true
+  })
+  if (selfPos < 0) return
+  const self = state.doc.nodeAt(selfPos)!
+  const list = afterOf(self.attrs)
+  const next = list.includes(tid) ? list.filter((r) => r !== tid) : [...list, tid]
+  tr.setNodeMarkup(selfPos, undefined, { ...self.attrs, aiAfter: next.length ? next.join(' ') : null })
+  editor.view.dispatch(tr)
+}
+
 /** The menu of a tapped pill. */
 export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string }) {
   const [open, setOpen] = useState<{ aiId: string; rect: DOMRect } | null>(null)
   // answering a question: a dialog of its own (a menu closes when the keyboard scrolls the page)
   const [answering, setAnswering] = useState<{ aiId: string; question: string; by: string; reply?: boolean } | null>(null)
+  // the menu's second page: priority and what it comes after
+  const [ordering, setOrdering] = useState(false)
+  const [, redraw] = useState(0)
   const yourAi = useYourAi()
   const anchor = useRef<HTMLSpanElement>(null)
   useEffect(() => {
@@ -433,6 +552,7 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
     const on = (e: Event) => {
       const t = e.target as HTMLElement
       setOpen({ aiId: (e as CustomEvent).detail.aiId, rect: t.getBoundingClientRect() })
+      setOrdering(false)
       // your AI may have been set up (or the app opened offline) since it last asked
       void refreshAiApps()
     }
@@ -461,7 +581,9 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
   })
   if (!attrs) return dialog || null
   const a = attrs as Record<string, unknown>
-  const l = label(a)
+  const waits = waitsOf(a, knownItems(editor.state.doc))
+  const l = label(a, Date.now(), waits)
+  const pri = a.aiPri === 'high' || a.aiPri === 'low' ? (a.aiPri as 'high' | 'low') : null
   const status = a.aiStatus as AiStatus
   const close = () => setOpen(null)
   const editable = editor.isEditable
@@ -480,6 +602,40 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
     <>
       <span ref={anchor} style={{ position: 'fixed', left: open.rect.left, top: open.rect.top, width: open.rect.width, height: open.rect.height, pointerEvents: 'none' }} />
       <Popover anchorRef={anchor} align="left" onClose={close} keepFocus>
+        {ordering ? (
+          <>
+            <button onClick={() => setOrdering(false)}>
+              <ArrowLeft size={16} /> Back
+            </button>
+            <div className="menu-label">Priority (agents take high first, low last)</div>
+            <div className="ai-order-pri" role="radiogroup" aria-label="Priority">
+              {([['high', 'High'], [null, 'Normal'], ['low', 'Low']] as const).map(([v, name]) => (
+                <button key={name} role="radio" aria-checked={pri === v} className={pri === v ? 'on' : ''} onClick={() => (patchItem(editor, open.aiId, { aiPri: v }), redraw((x) => x + 1))}>
+                  {name}
+                </button>
+              ))}
+            </div>
+            <div className="menu-label">Comes after (no agent starts it before these are ticked or done)</div>
+            {(() => {
+              const choices = orderChoices(editor, open.aiId)
+              if (!choices.length) return <div className="menu-label">No other open to-dos in this note.</div>
+              return choices.map((c) => (
+                <button
+                  key={c.pos}
+                  role="menuitemcheckbox"
+                  aria-checked={c.chosen}
+                  disabled={c.loops && !c.chosen}
+                  title={c.loops && !c.chosen ? 'That one already comes after this one' : undefined}
+                  onClick={() => (toggleAfter(editor, open.aiId, c.pos), redraw((x) => x + 1))}
+                >
+                  {c.chosen ? <CheckSquare size={16} /> : <Square size={16} />} <span className="ai-order-text">{clip(c.text, 70)}</span>
+                </button>
+              ))
+            })()}
+            {waits.elsewhere > 0 && <div className="menu-label">And {waits.elsewhere === 1 ? 'a to-do' : `${waits.elsewhere} to-dos`} in another note (set by an agent).</div>}
+          </>
+        ) : (
+          <>
         <div className="menu-label">{l.title}</div>
         {editable && status === 'question' && (
           <>
@@ -541,10 +697,17 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
             <X size={16} /> {status === 'ready' ? 'Not for AI' : status === 'working' ? 'Take it back from AI' : 'Clear the AI status'}
           </button>
         )}
+        {editable && status !== 'done' && status !== 'dropped' && (
+          <button onClick={() => setOrdering(true)}>
+            <ListOrdered size={16} /> Priority and order…{pri || afterOf(a).length ? <span className="menu-hint">{[pri && `${pri}`, afterOf(a).length && `after ${afterOf(a).length}`].filter(Boolean).join(' · ')}</span> : null}
+          </button>
+        )}
         {!editable && (
           <div className="menu-label">
             <Bot size={14} /> This note is read only.
           </div>
+        )}
+          </>
         )}
       </Popover>
       {dialog}
