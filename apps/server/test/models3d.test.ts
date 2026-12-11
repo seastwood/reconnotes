@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WORKSPACE_DOC, createNote, extractNote, getContent, noteDocName, noteToMarkdown, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
-import { dropProse, findModel, fixParts, fixSweeps, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
+import { dropProse, findModel, fixParts, fixSweeps, fixTubes, dropEmptyBevel, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
 
 describe('3D model pieces', () => {
   it('reads a local model’s words around the script as comments', async () => {
@@ -206,6 +206,34 @@ describe('def before a plain name', () => {
   })
   it('gets a hint when it’s left', () => {
     expect(withLine("ERR: line 1: expected '(', got '='", 'def f = 1')).toContain('def is only for a function with parameters')
+  })
+})
+
+describe('fixTubes', () => {
+  it('turns `| at=(…)` used as a step into move', () => {
+    expect(fixTubes('seat = box(480, 280, 60) | bevel(all, 10) | at=(0,-50,0)')).toBe('seat = box(480, 280, 60) | bevel(all, 10) | move(0,-50,0)')
+  })
+  it('makes move/rot/scale keywords positional', () => {
+    expect(fixTubes('a = leg1 | move(x=-250,y=0,z=0) | rot(z=15) | scale(z=2)')).toBe('a = leg1 | move(-250, 0, 0) | rot(0, 0, 15) | scale(1, 1, 2)')
+  })
+  it('moves r= out of the path and closes tube before the changes (qwen3:8b)', () => {
+    expect(fixTubes('leg = tube(bezier([(0,0,0),(30,0,80)], r=15) | radial(2, r=0)) | mat("m")')).toBe('leg = tube(bezier([(0,0,0),(30,0,80)]), r=15) | radial(2, r=0) | mat("m")')
+  })
+  it('closes a tube that is never closed, with a radius that suits the path', () => {
+    expect(fixTubes('arm = tube(bezier([(0,0,0),(60,0,80)], segs=32) | mat("m", color=(1,1,1))')).toBe('arm = tube(bezier([(0,0,0),(60,0,80)], segs=32), r=3.3) | mat("m", color=(1,1,1))')
+  })
+  it('gives a tube without r= a radius, and leaves right ones alone', () => {
+    expect(fixTubes('e = tube(bezier([(0,0,0),(60,0,80)]))')).toBe('e = tube(bezier([(0,0,0),(60,0,80)]), r=3.3)')
+    const ok = 'a = tube(bezier([(0,0,0),(1,2,3)]), r=4) | move(1,2,3)\nb = box(1, 2, 3, at=(1,2,3))'
+    expect(fixTubes(ok)).toBe(ok)
+  })
+})
+
+describe('dropEmptyBevel', () => {
+  it('takes off the bevel Sculta found no edges for', () => {
+    const s = 'units("mm")\nstand = box(80, 20, 60)\nsupport = cyl(10, 40, z0=30) | bevel(vertical, 4) | mat("metal")'
+    expect(dropEmptyBevel(s, 'ERR: line 3: | bevel(): bevel: edge selector matched 0 edges')).toBe('units("mm")\nstand = box(80, 20, 60)\nsupport = cyl(10, 40, z0=30) | mat("metal")')
+    expect(dropEmptyBevel(s, 'ERR: line 3: something else')).toBeNull()
   })
 })
 

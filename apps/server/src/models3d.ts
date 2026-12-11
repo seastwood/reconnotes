@@ -319,6 +319,101 @@ export function fixSweeps(script: string): string {
     .join('\n')
 }
 
+/** Where the bracket opened at `i` closes, or -1 if it never does on this line. */
+function closesAt(s: string, i: number): number {
+  let depth = 0
+  let quoted = false
+  for (let j = i; j < s.length; j++) {
+    if (s[j] === '"') quoted = !quoted
+    else if (quoted) continue
+    else if ('([{'.includes(s[j])) depth++
+    else if (')]}'.includes(s[j]) && --depth === 0) return j
+  }
+  return -1
+}
+
+/**
+ * Tubes and placement as qwen3:8b writes them (seen against its real answers):
+ * - `| at=(0,-50,0)` as a step of the pipe ("expected '(', got '='"): `| move(0,-50,0)`;
+ * - `tube(bezier([…], r=40) | radial(2, r=0)) | mat(…)`: the radius inside the path and
+ *   tube's ")" after the changes, or missing ("pipe into 'mat': expected mesh", "bezier():
+ *   unknown keyword argument 'r'"): `tube(bezier([…]), r=40) | radial(2, r=0) | mat(…)`;
+ * - `move(x=1, y=2, z=3)` (and rot, scale): positional, as Sculta takes them;
+ * - `tube(path)` without r= (builds, but paper-thin): a radius that suits the path.
+ */
+export function fixTubes(script: string): string {
+  return script
+    .split('\n')
+    .map((line) => {
+      let out = line
+        .replace(/\|\s*at\s*=\s*\(/g, '| move(')
+        // move(x=-150, y=0, z=15): Sculta takes these positional only
+        .replace(/\b(move|rot|scale)\(\s*((?:[xyz]\s*=\s*[^,()=]+\s*,?\s*){1,3})\)/g, (all, op: string, args: string) => {
+          const v: Record<string, string> = {}
+          for (const a of splitArgs(args)) {
+            const m = /^([xyz])\s*=\s*(.+)$/.exec(a)
+            if (!m) return all
+            v[m[1]] = m[2].trim()
+          }
+          const none = op === 'scale' ? '1' : '0'
+          return `${op}(${['x', 'y', 'z'].map((k) => v[k] ?? none).join(', ')})`
+        })
+      let from = 0
+      for (;;) {
+        const at = out.slice(from).search(/\btube\(\s*(bezier|nurbs|bspline|helix)\(/)
+        if (at < 0) break
+        const start = from + at
+        const open = start + 'tube'.length
+        const pathOpen = out.indexOf('(', open + 1)
+        const pathClose = closesAt(out, pathOpen)
+        if (pathClose < 0) break
+        const pathName = out.slice(open + 1, pathOpen).trim()
+        const pathArgs = splitArgs(out.slice(pathOpen + 1, pathClose))
+        const r = pathArgs.find((a) => /^(r|radius)\s*=/.test(a))?.replace(/^\w+\s*=\s*/, '')
+        const path = `${pathName}(${pathArgs.filter((a) => !/^(r|radius)\s*=/.test(a)).join(', ')})`
+        const tubeClose = closesAt(out, open)
+        const after = out.slice(pathClose + 1)
+        let call: string
+        let end: number
+        if (tubeClose >= 0 && /^\s*(,|\))/.test(after)) {
+          // tube(path, …): the radius from the path's inside, or one that suits it
+          const tubeArgs = splitArgs(out.slice(pathClose + 1, tubeClose).replace(/^\s*,/, ''))
+          const hasR = tubeArgs.some((a) => /^(r|radius)\s*=/.test(a) || !/=/.test(a))
+          call = `tube(${[path, ...tubeArgs, ...(hasR ? [] : [`r=${r ?? tubeRadius(path)}`])].join(', ')})`
+          end = tubeClose + 1
+        } else if (/^\s*\|/.test(after)) {
+          // changes inside tube's brackets (closed after them, or never): tube closed after the path
+          const middle = tubeClose >= 0 ? out.slice(pathClose + 1, tubeClose) : after
+          call = `tube(${path}, r=${r ?? tubeRadius(path)})${middle.replace(/\s+$/, '')}`
+          end = tubeClose >= 0 ? tubeClose + 1 : out.length
+        } else break
+        out = out.slice(0, start) + call + out.slice(end)
+        from = start + 'tube('.length
+      }
+      return out
+    })
+    .join('\n')
+}
+
+/**
+ * "line 3: | bevel(): bevel: edge selector matched 0 edges": that line without the bevel
+ * (it only rounds edges, and small models repeat it on every try), or null.
+ */
+export function dropEmptyBevel(script: string, messages: string): string | null {
+  const m = /line (\d+):[^\n]*bevel[^\n]*matched 0 edges/.exec(messages)
+  if (!m) return null
+  const lines = script.split('\n')
+  const i = Number(m[1]) - 1
+  const line = lines[i]
+  if (line === undefined) return null
+  const at = line.search(/\|\s*bevel\(/)
+  if (at < 0) return null
+  const close = closesAt(line, line.indexOf('(', at))
+  if (close < 0) return null
+  lines[i] = (line.slice(0, at).replace(/\s+$/, '') + ' ' + line.slice(close + 1).replace(/^\s+/, '')).replace(/\s+$/, '')
+  return lines.join('\n')
+}
+
 /** A line of words, not code (a sentence or list item, not `for i in …:`): "Here is the model:", "1. **Base**: 80 mm", "This makes a stand." */
 function looksLikeProse(line: string): boolean {
   const t = line.trim()
@@ -502,11 +597,18 @@ export class Models3d {
         this.check()
         const { text, agent } = await this.write(scriptPrompt(spec, request, current.script, failed), maker)
         by = agent
-        script = fixSweeps(fixParts(tidyScript(scriptFrom(text))))
+        script = fixTubes(fixSweeps(fixParts(tidyScript(scriptFrom(text)))))
         script = await dropProse(script, (s) => this.sculta.lint(s)).catch(() => script)
         this.check()
         reportProgress('Building it…')
         built = await this.sculta.build(script)
+        // a bevel that finds no edges (a cylinder's "vertical") is only looks: built without it
+        for (let n = 0; n < 8 && !built.ok; n++) {
+          const less = dropEmptyBevel(script, built.messages)
+          if (!less) break
+          script = less
+          built = await this.sculta.build(script)
+        }
         if (built.ok) break
         failed = { script, messages: withLine(built.messages, script) }
         log.info(`3D model: try ${tries} didn't build: ${built.messages.split('\n')[0]}\n${script}`)
