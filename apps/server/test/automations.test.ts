@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Automations, claudeCommand, contextModelName, limitsFrom, toolCallsAsText, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
+import { Automations, claudeCommand, contextModelName, didNothing, limitsFrom, toolCallsAsText, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
 import { recentMemory } from '../src/projects'
 
 function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = [], gate?: Promise<void>) {
@@ -76,6 +76,12 @@ describe('automations', () => {
     expect(toolCallsAsText('✓ Nothing was ready for AI.')).toBe(false)
   })
 
+  it('sees a run that only thought (qwen3:8b with the tools hidden)', () => {
+    expect(didNothing('▶ Qwen3:8b – run by hand\nClaude Code 2.1 · qwen3:8b-ctx32k\n\nUsed: 15k tokens in (+15k from the cache), 798 out, 2 turns\n\n✓ success')).toBe(true)
+    expect(didNothing('→ reconnotes: list_tasks {}\n\n✓ success')).toBe(false)
+    expect(didNothing('Used: 1k tokens in\n\n✓ Nothing was ready for AI.')).toBe(false)
+  })
+
   it('says what’s running, for the app’s spinners', async () => {
     let open!: () => void
     const { a } = make([], [], new Promise<void>((r) => (open = r)))
@@ -95,7 +101,7 @@ describe('automations', () => {
     expect(claudeCommand('x', 'all')).toContain('--dangerously-skip-permissions')
     // on your own model: Claude Code sent to Ollama's Anthropic-compatible API
     const local = claudeCommand('x', 'notes', { id: 'a', name: 'Ollama', model: 'qwen3-coder', baseUrl: 'http://127.0.0.1:11434' })
-    expect(local).toBe(`ANTHROPIC_BASE_URL='http://127.0.0.1:11434' ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= ANTHROPIC_DEFAULT_HAIKU_MODEL='qwen3-coder' claude --model 'qwen3-coder' -p 'x' --allowedTools 'mcp__reconnotes'`)
+    expect(local).toBe(`ANTHROPIC_BASE_URL='http://127.0.0.1:11434' ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= ANTHROPIC_DEFAULT_HAIKU_MODEL='qwen3-coder' ENABLE_TOOL_SEARCH=false claude --model 'qwen3-coder' -p 'x' --allowedTools 'mcp__reconnotes'`)
   })
 
   it('won’t take an AI agent Claude Code can’t run on', () => {

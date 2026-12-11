@@ -44,9 +44,12 @@ export interface Engine {
 }
 
 /** What sends Claude Code to your own model: Ollama's Anthropic-compatible API. Its quick background
- * calls (titles and the like, on "haiku") go to the same model: there's no haiku on Ollama. */
+ * calls (titles and the like, on "haiku") go to the same model: there's no haiku on Ollama.
+ * ENABLE_TOOL_SEARCH=false: Claude Code otherwise hides MCP tools (Reconnotes' own: list_tasks,
+ * claim_task…) behind its ToolSearch tool, so the model sees only their names. Claude looks them up;
+ * qwen3:8b thinks "I'll call list_tasks", can't, and ends its turn with nothing done. */
 export function engineEnv(e: Engine): string {
-  return `ANTHROPIC_BASE_URL=${sh(e.baseUrl)} ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= ANTHROPIC_DEFAULT_HAIKU_MODEL=${sh(e.model)} `
+  return `ANTHROPIC_BASE_URL=${sh(e.baseUrl)} ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= ANTHROPIC_DEFAULT_HAIKU_MODEL=${sh(e.model)} ENABLE_TOOL_SEARCH=false `
 }
 
 /**
@@ -107,6 +110,14 @@ class NoTools extends Error {
 export function toolCallsAsText(output: string): boolean {
   if (/^→ /m.test(output)) return false
   return /<tool_call>|\{\s*\\?"name\\?"\s*:\s*\\?"[\w.-]+\\?"\s*,\s*\\?"(arguments|parameters|input)\\?"\s*:/.test(output)
+}
+
+/**
+ * Your own model ended without using a tool or saying anything (the formatted output's last line is
+ * the bare "✓ success"): it only thought, so nothing was done, though Claude Code calls it a success.
+ */
+export function didNothing(output: string): boolean {
+  return !/^→ /m.test(output) && /^✓ (success)?\s*$/m.test(output.trim().split('\n').slice(-1)[0] ?? '')
 }
 
 export interface Automation {
@@ -581,6 +592,9 @@ export class Automations {
       if (engine && toolCallsAsText(r.stdout)) {
         run.ok = false
         run.output += `\n\n✗ ${chosen?.model ?? engine.model} wrote its tool calls out as text instead of using them, so Claude Code stopped and nothing was done. This model can’t run Claude Code: choose an AI agent on one that can, such as ${TOOL_MODELS}.`
+      } else if (engine && run.ok && didNothing(r.stdout)) {
+        run.ok = false
+        run.output += `\n\n✗ ${chosen?.model ?? engine.model} ended without using a tool or saying anything, so nothing was done. Run it again, or choose a bigger model, such as ${TOOL_MODELS}.`
       }
     } catch (e) {
       run.ok = false
