@@ -374,7 +374,8 @@ describe('context, richer claims, writing and what changed', () => {
     const c = text(await tool(worker, 'claim_task', { task: 'notemcpplan00001:aitaskctx00001' }))
     expect(c).toContain('under “December” › “This week”')
     expect(c).not.toContain('“Old”')
-    expect(c).toContain('It links to: “Website bugs” (id: notemcpbugs00001)')
+    expect(c).toContain('## Notes it links to')
+    expect(c).toContain('### Website bugs (id: notemcpbugs00001)')
     expect(c).toContain('## Context from the user')
     expect(c).toContain('British spelling')
   })
@@ -484,5 +485,104 @@ describe('moving notes, and tidying results into their folder', () => {
     expect(meta.get('notemcpoldres001')!.folderId).toBe(results.id)
     expect(meta.get('notemcpnotres001')!.folderId).toBe(tidyFolder)
     expect([...meta.values()].find((n) => n.title.startsWith('Result: aitasknew00001'))!.folderId).toBe(results.id)
+  })
+})
+
+describe('the task graph: to-dos that come after others, priorities, filing new work', () => {
+  let worker = ''
+  const NOTE = 'notemcpgraph0001'
+  const todo = (text: string, attrs: Record<string, string> = {}) => {
+    const item = new Y.XmlElement('taskItem')
+    item.setAttribute('checked', false as unknown as string)
+    for (const [k, v] of Object.entries(attrs)) item.setAttribute(k, v)
+    item.insert(0, [para(text)])
+    return item
+  }
+  const attrsOf = (aiId: string) => {
+    let out: Record<string, unknown> | null = null
+    const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+      for (const c of el.toArray()) {
+        if (!(c instanceof Y.XmlElement)) continue
+        if (c.nodeName === 'taskItem' && c.getAttribute('aiId') === aiId) out = c.getAttributes()
+        walk(c)
+      }
+    }
+    walk(getContent(app.sync.getDoc(noteDocName(NOTE))!))
+    return out as Record<string, unknown> | null
+  }
+
+  beforeAll(async () => {
+    const list = new Y.XmlElement('taskList')
+    list.insert(0, [
+      todo('Design the schema', { aiId: 'graphdesign01', aiStatus: 'ready' }),
+      // waits for the design (same note: a bare id)
+      todo('Build the API', { aiId: 'graphbuild001', aiStatus: 'ready', aiAfter: 'graphdesign01' }),
+      todo('Order parts', {}),
+      todo('Tidy the readme', { aiId: 'graphtidy0001', aiStatus: 'ready', aiPri: 'low' }),
+      todo('Fix the outage', { aiId: 'graphoutage01', aiStatus: 'ready', aiPri: 'high' }),
+    ])
+    await addNote(NOTE, F.work, 'Graph plan', [list])
+    worker = (await api('POST', '/api/agent-keys', { name: 'Graph worker', folders: [F.work], tasks: true })).body.token
+  })
+
+  it('offers only what can start, high priority first, low last; blocked shows what waits', async () => {
+    const open = text(await tool(worker, 'list_tasks', { folder: 'Work' }))
+    expect(open).not.toContain('Build the API')
+    expect(open).toMatch(/1 more is ready but waits/)
+    expect(open.indexOf('Fix the outage')).toBeLessThan(open.indexOf('Design the schema'))
+    expect(open.indexOf('Design the schema')).toBeLessThan(open.indexOf('Tidy the readme'))
+    const blocked = text(await tool(worker, 'list_tasks', { status: 'blocked' }))
+    expect(blocked).toContain('Build the API')
+    expect(blocked).toContain(`waits for ${NOTE}:graphdesign01 “Design the schema”`)
+    expect(text(await tool(worker, 'read_note', { note: NOTE }))).toContain(`after ${NOTE}:graphdesign01`)
+  })
+
+  it('refuses to claim a blocked task, and the brief of its blocker says what waits for it', async () => {
+    const r = await tool(worker, 'claim_task', { task: `${NOTE}:graphbuild001` })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toContain('Design the schema')
+    const c = text(await tool(worker, 'claim_task', { task: `${NOTE}:graphdesign01` }))
+    expect(c).toContain('Waiting for it:')
+    expect(c).toContain('Build the API')
+    expect(c).toMatch(/Beside it: 0 done, 4 still open/)
+  })
+
+  it('files work found along the way right after the task, linked to it', async () => {
+    const r = text(await tool(worker, 'create_task', { text: 'Add an index on users.email', found_while: `${NOTE}:graphdesign01`, priority: 'high', details: 'Queries by email are slow.' }))
+    const ref = /Filed (\S+:\S+) /.exec(r)![1]
+    expect(r).toContain('right after the task you’re on')
+    const id = ref.split(':')[1]
+    const a = attrsOf(id)!
+    expect(a.aiStatus).toBe('ready')
+    expect(a.aiPri).toBe('high')
+    expect(a.aiFrom).toBe(`${NOTE}:graphdesign01`)
+    const doc = app.sync.getDoc(noteDocName(NOTE))!
+    const texts = (getContent(doc).get(1) as Y.XmlElement).toArray().map((i) => (i as Y.XmlElement).toArray().map((p) => (p as Y.XmlElement).toString()).join('|'))
+    expect(texts[1]).toContain('Add an index on users.email')
+    expect(texts[1]).toContain('Queries by email are slow.')
+    // a step inside a task
+    const step = text(await tool(worker, 'create_task', { text: 'Draw the tables', under: `${NOTE}:graphdesign01`, ready: false }))
+    expect(step).toContain('inside it, as a step')
+    expect(step).toContain('as a to-do for the user')
+  })
+
+  it('finishing a task says what it frees; the freed one can then be claimed', async () => {
+    const done = text(await tool(worker, 'complete_task', { task: `${NOTE}:graphdesign01`, summary: 'Designed.' }))
+    expect(done).toContain('That frees a to-do that waited for it')
+    expect(done).toContain('Build the API')
+    expect((await tool(worker, 'claim_task', { task: `${NOTE}:graphbuild001` })).isError).toBeFalsy()
+  })
+
+  it('links tasks, refuses loops, waits for the user’s own to-do by its text, and sets priority', async () => {
+    expect(text(await tool(worker, 'link_tasks', { task: `${NOTE}:graphtidy0001`, after: ['Order parts'], priority: 'normal' }))).toContain('It waits for:')
+    const a = attrsOf('graphtidy0001')!
+    expect(a.aiPri).toBeUndefined()
+    expect(String(a.aiAfter)).toMatch(/^[a-z0-9]+$/) // the user's to-do got an id, stored bare (same note)
+    // the outage can't come after the readme if the readme already comes after it
+    await tool(worker, 'link_tasks', { task: `${NOTE}:graphoutage01`, after: [`${NOTE}:graphtidy0001`] })
+    const loop = await tool(worker, 'link_tasks', { task: `${NOTE}:graphtidy0001`, after: [`${NOTE}:graphoutage01`] })
+    expect(loop.isError).toBe(true)
+    expect(text(loop)).toContain('loop')
+    expect((await tool(worker, 'link_tasks', { task: `${NOTE}:graphtidy0001`, after: [`${NOTE}:graphtidy0001`] })).isError).toBe(true)
   })
 })

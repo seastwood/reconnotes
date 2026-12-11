@@ -54,6 +54,8 @@ export const Model3dNode = Node.create({
       /** the job making it now (its end – done, failed, cancelled – shows even if the note missed it) */
       job: { default: '' },
       error: { default: '' },
+      /** what was asked last: shown while it works, and put back in the box if it fails */
+      asked: { default: '' },
       versions: { default: '[]' },
     }
   },
@@ -121,7 +123,7 @@ const FORMATS = [
 
 function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
   const ctx = useContext(NoteContext)
-  const a = node.attrs as { modelId: string; maker: string; title: string; script: string; glb: string; png: string; status: string; since: string; job: string; error: string; versions: string }
+  const a = node.attrs as { modelId: string; maker: string; title: string; script: string; glb: string; png: string; status: string; since: string; job: string; error: string; asked: string; versions: string }
   // a read-only note: look, turn round and download – no changes
   const editable = editor.isEditable
   const job = useJobs((s) => (a.job ? (s.jobs.find((j) => j.id === a.job) ?? null) : null))
@@ -147,11 +149,16 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
   const ended = a.status === 'working' && job !== null && isFinished(job) && job.status !== 'done'
   const stalled = a.status === 'working' && !ended && Date.now() - (Number(a.since) || 0) > 10 * 60_000
   const working = a.status === 'working' && !stalled && !ended
+  const failed = a.status === 'error' || stalled || ended
+  // it didn't work: what you asked goes back in the box, to send again or change
+  useEffect(() => {
+    if (failed && a.asked) setRequest((r) => r || a.asked)
+  }, [failed, a.asked])
 
   const send = async (body: { request?: string; script?: string }) => {
     setErr(null)
     if (!ctx?.noteId) return
-    updateAttributes({ status: 'working', since: String(Date.now()), error: '' })
+    updateAttributes({ status: 'working', since: String(Date.now()), error: '', asked: body.request ?? '' })
     try {
       const r = await api<{ jobId: string }>('POST', '/api/models3d/change', { noteId: ctx.noteId, modelId: a.modelId, title: a.title, maker: a.maker, ...body })
       updateAttributes({ job: r.jobId })
@@ -202,6 +209,7 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
         ) : (
           !working && empty && <p className="model3d-hint">Describe what to make – with sizes – and your AI on the server designs it. For example: “a phone stand, 80 mm wide, leaning back 15°”.</p>
         )}
+        {working && a.asked && <p className="model3d-asked">“{a.asked}”</p>}
         {a.status === 'error' && a.error && <p className="model3d-error">❌ {a.error}</p>}
         {stalled && <p className="model3d-error">This is taking much longer than it should – the job may have stopped. Ask again below.</p>}
         {ended && <p className="model3d-error">{job?.status === 'cancelled' ? 'Cancelled.' : `It didn’t finish${job?.error ? `: ${job.error}` : '.'}`} Ask again below.</p>}

@@ -4,7 +4,7 @@ import { TaskItem } from '@tiptap/extension-task-item'
 import type { Editor } from '@tiptap/react'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
-import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { Archive, Bot, Cpu, CornerDownRight, Eye, Play, RotateCcw, Send, X } from 'lucide-react'
 import { AI_ATTRS, FINISHED_FOLDER, PUT_AWAY_MARK, YOUR_AI, newId, type AiStatus } from '@reconnotes/core'
 import { Popover } from '../components/Popover'
@@ -14,6 +14,7 @@ import { showActionToast, showToast } from '../lib/toast'
 import { watchAiWork } from '../lib/terminal'
 import { isSyncConfigured } from '../lib/settings'
 import { putAwayFinished } from '../lib/putAway'
+import { itemFoldPlugin } from './itemFold'
 
 /**
  * To-dos for AI (see core/aiTasks.ts)
@@ -33,10 +34,12 @@ export const AiTaskItem = TaskItem.extend({
   addAttributes() {
     const extra: Record<string, { default: null; rendered: false; keepOnSplit: false }> = {}
     for (const a of ATTR_NAMES) extra[a] = { default: null, rendered: false, keepOnSplit: false }
+    // a long item folded to its first lines (itemFold.ts)
+    extra.folded = { default: null, rendered: false, keepOnSplit: false }
     return { ...this.parent?.(), ...extra }
   },
   addProseMirrorPlugins() {
-    return [...(this.parent?.() ?? []), pillPlugin(), repliesPlugin(), putAwayLinePlugin()]
+    return [...(this.parent?.() ?? []), pillPlugin(), repliesPlugin(), putAwayLinePlugin(), itemFoldPlugin(() => this.editor.options.editable !== false)]
   },
 })
 
@@ -49,8 +52,8 @@ const label = (a: Record<string, unknown>, now = Date.now()): { text: string; cl
   switch (status) {
     case 'ready':
       return a.aiFor === YOUR_AI
-        ? { text: 'Ready for your AI', cls: 'ready', title: (a.aiNote as string | null) || 'Your AI on your server picks it up in a moment' }
-        : { text: 'Ready for AI', cls: 'ready', title: 'Waiting for an AI app to pick it up' }
+        ? { text: 'Ready for your AI', cls: 'ready', title: (a.aiNote as string | null) || 'Your AI on your server answers it in the note in a moment: one reply, no tools or commands' }
+        : { text: 'Ready for AI', cls: 'ready', title: 'Waiting for an agent to pick it up: an Automation (on Claude or your own Ollama model) or an AI app' }
     case 'working':
       return stale
         ? { text: 'Ready for AI', cls: 'ready', title: `${by} stopped working on it – it can be picked up again` }
@@ -75,7 +78,8 @@ function pills(doc: PMNode): DecorationSet {
     const first = node.firstChild
     if (a.aiStatus && a.aiId && first?.isTextblock) {
       const l = label(a)
-      const at = pos + 1 + first.nodeSize - 1
+      // a folded item is cut after a few lines: its pill goes at the start, where it stays in view
+      const at = a.folded ? pos + 2 : pos + 1 + first.nodeSize - 1
       decos.push(
         Decoration.widget(
           at,
@@ -95,7 +99,7 @@ function pills(doc: PMNode): DecorationSet {
             })
             return b
           },
-          { side: 1, ignoreSelection: true, key: `ai:${a.aiId}:${l.cls}:${l.text}:${l.title}` },
+          { side: a.folded ? -1 : 1, ignoreSelection: true, key: `ai:${a.aiId}:${l.cls}:${l.text}:${l.title}:${a.folded ? 'f' : ''}` },
         ),
       )
     }
@@ -141,6 +145,20 @@ function replies(doc: PMNode, sel: { from: number; to: number }, opened: Set<str
   return DecorationSet.create(doc, decos)
 }
 
+let tapStart: { x: number; y: number } | null = null
+
+/** A tap on a closed reply while the note isn't being typed in: open it, and don't focus the note. */
+function openWithoutKeyboard(view: EditorView, e: Event): boolean {
+  if (!view.editable || view.hasFocus()) return false
+  const el = e.target as HTMLElement
+  if (el.closest('a, button')) return false
+  const reply = el.closest<HTMLElement>('[data-ai-reply]')
+  if (!reply || reply.classList.contains('open') || !reply.dataset.aiReply) return false
+  e.preventDefault()
+  view.dispatch(view.state.tr.setMeta(repliesKey, reply.dataset.aiReply))
+  return true
+}
+
 function repliesPlugin() {
   return new Plugin<{ opened: Set<string>; decos: DecorationSet }>({
     key: repliesKey,
@@ -160,6 +178,23 @@ function repliesPlugin() {
     },
     props: {
       decorations: (state) => repliesKey.getState(state)?.decos,
+      handleDOMEvents: {
+        // a tap on a closed reply, with the keyboard down, only opens it: no cursor, so the phone's keyboard
+        // stays down (a second tap, in the open reply, puts the cursor there to type)
+        touchstart: (_view, e) => {
+          const t = e.touches[0]
+          tapStart = t && e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null
+          return false
+        },
+        touchend: (view, e) => {
+          const start = tapStart
+          tapStart = null
+          const t = e.changedTouches[0]
+          if (!start || !t || Math.hypot(t.clientX - start.x, t.clientY - start.y) > 10) return false
+          return openWithoutKeyboard(view, e)
+        },
+        mousedown: (view, e) => openWithoutKeyboard(view, e),
+      },
       // a read-only note has no cursor to open it: a tap does (links in it still work)
       handleClick: (view, _pos, e) => {
         if (view.editable || (e.target as HTMLElement).closest('a')) return false
@@ -483,7 +518,7 @@ export function AiPillMenu({ editor, noteId }: { editor: Editor; noteId: string 
         )}
         {editable && (yourAi || a.aiFor === YOUR_AI) && (status === 'ready' || l.cls === 'ready' || status === 'question' || status === 'dropped') && (
           <button onClick={() => act({ ...readyAgain(a), aiFor: a.aiFor === YOUR_AI ? null : YOUR_AI })}>
-            {a.aiFor === YOUR_AI ? <Bot size={16} /> : <Cpu size={16} />} {a.aiFor === YOUR_AI ? 'Give it to AI apps instead' : 'Give it to your AI'}
+            {a.aiFor === YOUR_AI ? <Bot size={16} /> : <Cpu size={16} />} {a.aiFor === YOUR_AI ? 'Give it to an agent instead (Automations, AI apps)' : 'Give it to your AI (a reply in the note, no tools)'}
           </button>
         )}
         {editable && !yourAi && a.aiFor !== YOUR_AI && isSyncConfigured() && l.cls === 'ready' && (

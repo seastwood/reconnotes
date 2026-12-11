@@ -141,7 +141,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       .agents()
       .filter((a) => a.enabled && a.kind === 'ollama' && a.model)
       // the address as the terminal's user reaches it: a Docker-only name means this machine
-      .map((a) => ({ id: a.id, name: a.name, model: a.model, baseUrl: a.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '').replace(/\/\/(host\.docker\.internal|gateway\.docker\.internal)(?=[:/]|$)/, '//127.0.0.1') }))
+      .map((a) => ({ id: a.id, name: a.name, model: a.model, apiUrl: a.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, ''), baseUrl: a.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '').replace(/\/\/(host\.docker\.internal|gateway\.docker\.internal)(?=[:/]|$)/, '//127.0.0.1') }))
   const automations = new Automations({ store, sync, keys: agentKeys, ssh: userSsh, projects, notifier, ready: () => Boolean(terminal.user), engines })
   automations.start()
   // 3D models in notes (models3d.ts): your AI writes Sculta scripts, Sculta builds them

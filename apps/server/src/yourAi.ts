@@ -1,17 +1,18 @@
 import * as Y from 'yjs'
-import { WORKSPACE_DOC, YOUR_AI, YOUR_AI_NAME, effectiveFolderId, findAiTasks, folderRules, listFolders, noteDocName, noteToMarkdown, setAiAttrs, type AiTask } from '@reconnotes/core'
+import { WORKSPACE_DOC, YOUR_AI, YOUR_AI_NAME, effectiveFolderId, findAiTasks, folderRules, listFolders, noteDocName, noteToMarkdown, setAiAttrs, taskNodes, type AiTask } from '@reconnotes/core'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
 import type { Notifier } from './notify'
 import type { Ai } from './ai'
 import { RETRY_AFTER, UNREACHABLE, type Job, type Jobs } from './jobs'
-import { STOP, askGeneral, askNotes, excerpt } from './ask'
-import { noteFilter } from './access'
+import { askGeneral, askNotes } from './ask'
 import { DEFAULT_URLS, NoAgentError, stripThinking, withAgentLimit, type AgentConfig } from './agents'
 import { isPrivateHost } from './netGuard'
 import { TaskError, changeTask, writeOutcome } from './aiTaskWrite'
 import { todayLabel } from './timeRange'
 import { log } from './log'
+import { TaskGraph } from './taskGraph'
+import { ownView, taskBrief } from './taskBrief'
 
 /**
  * Your AI, working for you and for your AI apps
@@ -37,7 +38,8 @@ const LEASE_MS = 60 * 60_000
 /** how much of the to-do's own note goes in */
 const NOTE_CHARS = 12_000
 const RELATED_NOTES = 3
-const RELATED_CHARS = 1_500
+/** the to-do's brief (taskBrief.ts): where it sits, its links, your context, linked and related notes */
+const BRIEF_CHARS = 10_000
 
 /** What AI apps may do with your AI, for every app (Settings › AI agents › AI apps). */
 export interface AppsSettings {
@@ -217,10 +219,40 @@ export class YourAi {
   /** A note was saved: queue the to-dos in it that wait for your AI. */
   noticeTasks(noteId: string, doc: Y.Doc) {
     const now = Date.now()
+    // one finished here may free to-dos (here or in other notes) that waited for it
+    if (taskNodes(doc).some((t) => t.done)) this.releaseSoon()
     const waiting = findAiTasks(doc, now).filter((t) => t.for === YOUR_AI && (t.status === 'ready' || t.stale))
     if (!waiting.length || this.locked(noteId)) return
+    // those that come after unfinished to-dos wait (releaseSoon queues them when they're free)
+    const graph = waiting.some((t) => t.after.length) ? TaskGraph.build(this.sync) : null
     // one an AI app passed on carries its key (while it waits): it runs as that app's work
-    for (const t of waiting) this.queue(noteId, t, t.status === 'ready' ? t.key : null)
+    for (const t of waiting) if (!graph?.blocked(`${noteId}:${t.id}`)) this.queue(noteId, t, t.status === 'ready' ? t.key : null)
+  }
+
+  private releaseTimer: NodeJS.Timeout | null = null
+  /** In a moment: queue the to-dos for your AI that waited for others, now finished. */
+  private releaseSoon() {
+    if (this.releaseTimer) return
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = null
+      try {
+        this.release()
+      } catch (e) {
+        log.warn(`your AI: looking for freed to-dos failed: ${(e as Error).message}`)
+      }
+    }, 3000)
+    this.releaseTimer.unref?.()
+  }
+
+  release() {
+    const graph = TaskGraph.build(this.sync)
+    const notes = new Set<string>()
+    for (const g of graph.all()) if (g.after.length && g.status === 'ready' && !g.done && !graph.blocked(g.ref)) notes.add(g.noteId)
+    for (const noteId of notes) {
+      const doc = this.sync.getDoc(noteDocName(noteId))
+      if (!doc || this.locked(noteId)) continue
+      for (const t of findAiTasks(doc)) if (t.for === YOUR_AI && t.status === 'ready' && t.after.length && !graph.blocked(`${noteId}:${t.id}`)) this.queue(noteId, t, t.key)
+    }
   }
 
   /** Queue a to-do for your AI (once: a second call finds the job already waiting). `keyId`: the AI app that passed it on. */
@@ -256,6 +288,8 @@ export class YourAi {
     if (!note || note.trashedAt) return { result: { skipped: 'The note is gone.' } }
     if (this.locked(noteId)) return { result: { skipped: 'The note is in a password-protected folder.' } }
     const now = Date.now()
+    const waitsFor = TaskGraph.build(this.sync).blockers(`${noteId}:${aiId}`)
+    if (waitsFor.length) return { result: { skipped: `It comes after ${waitsFor.length === 1 ? 'a to-do' : `${waitsFor.length} to-dos`} not finished yet: “${waitsFor[0].text.slice(0, 80)}”` } }
     let task: { text: string; details: string[] } | null
     try {
       task = await changeTask(this.ctx(), noteId, aiId, (t) => {
@@ -275,7 +309,7 @@ export class YourAi {
     }
     const fromApp = typeof job.input.keyId === 'string' ? job.input.keyId : null
     try {
-      const prompt = this.taskPrompt(noteId, task)
+      const prompt = await this.taskPrompt(noteId, aiId, task)
       const { text, agent } = await (fromApp ? this.asApp(() => this.ai.chat(prompt)) : this.ai.chat(prompt))
       const out = parseTaskReply(text)
       const { link } = await writeOutcome(this.ctx(), note, aiId, { ...out, by: YOUR_AI_NAME, key: YOUR_AI, guard: ours })
@@ -297,31 +331,24 @@ export class YourAi {
     }
   }
 
-  private taskPrompt(noteId: string, task: { text: string; details: string[] }): string {
+  private async taskPrompt(noteId: string, aiId: string, task: { text: string; details: string[] }): Promise<string> {
     const meta = this.sync.noteMeta()
     const note = meta.get(noteId)!
     const doc = this.sync.getDoc(noteDocName(noteId))
     let md = doc ? noteToMarkdown(doc, { attachmentText: true }) : ''
     if (md.length > NOTE_CHARS) md = md.slice(0, NOTE_CHARS) + '\n…'
-    // other notes about the same things (never a locked one, nor one left out of search)
-    const words = [...new Set(`${task.text} ${task.details.join(' ')}`.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter((w) => w.length >= 3 && !STOP.has(w)))]
-    const allowed = noteFilter(this.sync)
-    const related = words.length
-      ? this.store
-          .searchAny(words, 30)
-          .map((h) => h.noteId)
-          .filter((id, i, all) => id !== noteId && all.indexOf(id) === i && allowed(id) && !meta.get(id)?.trashedAt)
-          .slice(0, RELATED_NOTES)
-          .map((id) => {
-            const d = this.sync.getDoc(noteDocName(id))
-            return d ? `### ${meta.get(id)?.title || 'Untitled'}\n${excerpt(noteToMarkdown(d, { attachmentText: true }), words, RELATED_CHARS)}` : ''
-          })
-          .filter(Boolean)
-      : []
+    const item = [`- [ ] ${task.text}`, ...task.details.map((d) => `  ${d}`)].join('\n')
+    // the same frame of reference an agent gets when it claims a to-do (taskBrief.ts), smaller
+    const el = doc ? findAiTasks(doc).find((t) => t.id === aiId)?.el : undefined
+    const v = ownView(this.sync)
+    const folder = (() => {
+      const f = effectiveFolderId(note, v.liveFolders)
+      return f ? (v.folders.get(f)?.path ?? 'a folder') : 'no folder'
+    })()
+    const brief = doc && el ? await taskBrief({ sync: this.sync, store: this.store }, v, TaskGraph.build(this.sync), { note, doc, el, aiId, item, folder }, { budget: BRIEF_CHARS, context: true, related: RELATED_NOTES }) : item
     return `You are the user's own AI assistant, built into their notes app. They handed you this to-do from their note “${note.title || 'Untitled'}”:
 
-- [ ] ${task.text}
-${task.details.map((d) => `  ${d}`).join('\n')}
+${brief}
 
 (Lines under the to-do may hold earlier questions, marked ❓, with the user's answers below them.)
 
@@ -329,11 +356,11 @@ Do it now, as well as you can, in this one reply. You can't browse the web, run 
 
 Never say you did something you can't do here: you haven't run, committed, pushed, merged, installed, deployed or sent anything. If the to-do asks for that (git, a server, a terminal, an email), write the exact steps or commands for the user to run, and start the summary with "Steps for you:".
 
-The note it's in, for context:
+The whole note it's in:
 <<<
 ${md}
 >>>
-${related.length ? `\nOther notes that may be related:\n<<<\n${related.join('\n\n')}\n>>>\n` : ''}
+
 Today is ${todayLabel(Date.now(), new Date().getTimezoneOffset())}.
 
 Reply in exactly this format:

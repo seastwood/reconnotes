@@ -5,6 +5,7 @@ import type { SyncEngine } from './sync'
 import type { Notifier } from './notify'
 import { markdownToNodes } from './importNotes'
 import { snapshotNow } from './versions'
+import { forgetNote } from './taskGraph'
 
 /**
  * Writing an AI task's outcome into its note
@@ -46,6 +47,7 @@ export async function changeTask<T>(ctx: Ctx, noteId: string, aiId: string, fn: 
       err = e
     }
   })
+  forgetNote(ctx.sync, noteId)
   if (err) throw err
   return out as T
 }

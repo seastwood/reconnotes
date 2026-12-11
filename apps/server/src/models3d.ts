@@ -112,8 +112,11 @@ export function scriptFrom(answer: string): string {
 
 /** `//` comments (C, JS) as Sculta's `#` – only outside "strings". */
 export function tidyScript(script: string): string {
+  // the spec writes bevel(edges, w), and small models copy `edges` as it is: Sculta wants an edge set
+  const edgesNamed = /^\s*edges\s*=(?!=)/m.test(script)
   return script
     .split('\n')
+    .map((line) => (edgesNamed ? line : line.replace(/\bbevel\(\s*edges\s*(?=[,)])/g, 'bevel(all')))
     .map((line) => {
       let quoted = false
       for (let i = 0; i < line.length; i++) {
@@ -171,9 +174,20 @@ export function withLine(messages: string, script: string): string {
   const unknown = /unknown identifier '([^']+)'/.exec(messages)
   if (unknown) {
     const names = namesBefore(lines, Number(m![1]) - 1)
+    const sets = EDGE_SETS[unknown[1]]
+    if (sets) return `${out}\n\n'${unknown[1]}' is a placeholder in the spec, not a name: write one of ${sets}, e.g. ${unknown[1] === 'edges' ? 'bevel(all, 2)' : 'extrude(top, 5)'}.`
     out += `\n\n'${unknown[1]}' is used there before anything is assigned to it. Every part must first be made with a line \`name = shape(...) | ...\`${names.length ? `; the names made before that line are: ${names.join(', ')}` : ''}. To join parts into one, write e.g. \`${unknown[1]} = ${names[0] ?? 'seat'} | add(${names[1] ?? 'box(...)'})\` – or just leave them as separate parts: all of them are shown.`
   }
+  else if (/expected mesh/.test(messages) && /\b(mat|color)\b/.test(line)) {
+    out += `\n\nmat(...) and color(...) change a part, so they go at the end of the line that makes it: \`seat = box(400, 400, 30) | mat("wood", color=(0.6,0.4,0.2))\`. A material can't be made on a line of its own or kept in a name.`
+  }
   return out
+}
+
+/** What bevel / extrude / inset take where the spec says `edges` / `faces`. */
+const EDGE_SETS: Record<string, string> = {
+  edges: 'vertical, top_rim, bottom_rim, outer_rim, sharp, all',
+  faces: 'top, bottom, sides, all',
 }
 
 /** A short script that builds, for small models to follow (a table, not what's usually asked for). */
@@ -191,7 +205,7 @@ export function scriptPrompt(spec: string, request: string, current: string, fai
     spec ? `The language, as Sculta describes it:\n\n${spec}` : 'Write Sculta-Pipe: a pipeline of operations joined by |, e.g. `box 40 30 20 | bevel 2 | shell 2`.',
     current
       ? ''
-      : `An example that builds:\n\n\`\`\`sculta\n${EXAMPLE}\n\`\`\`\n\nRules: start with units("mm"). Make each part on its own line as \`name = shape(...) | change | change\`, and only use a name after the line that makes it. Every part is shown together, so a model can be several parts (seat, back, legs). Place parts with at=(x,y,z) or z0=; Z is up. For curves and organic shapes use tube(bezier([...]), r=), sweep, revolve, loft, deform("bend", ...), subsurf and bevel.`,
+      : `An example that builds:\n\n\`\`\`sculta\n${EXAMPLE}\n\`\`\`\n\nRules: start with units("mm"). Make each part on its own line as \`name = shape(...) | change | change\`, and only use a name after the line that makes it. Every part is shown together, so a model can be several parts (seat, back, legs). Place parts with at=(x,y,z) or z0=; Z is up. For curves and organic shapes use tube(bezier([...]), r=), sweep, revolve, loft, deform("bend", ...), subsurf and bevel. bevel's first argument is which edges: vertical, top_rim, bottom_rim, outer_rim, sharp or all (e.g. bevel(all, 2)); extrude and inset take top, bottom, sides or all. mat(...) and color(...) go at the end of a part's own line (\`seat = box(400, 400, 30) | mat("wood", color=(0.6,0.4,0.2))\`), never on a line of their own.`,
     current ? `The model's script now:\n\n\`\`\`sculta\n${current}\n\`\`\`\n\nChange it as asked, keeping the rest as it is:` : 'Make this model:',
     request,
     failed ? `Your last script:\n\n\`\`\`sculta\n${failed.script}\n\`\`\`\n\nSculta couldn't build it. It said:\n\n${failed.messages}\n\nFix the script.` : '',

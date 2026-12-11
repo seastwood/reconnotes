@@ -36,7 +36,88 @@ export const AI_ATTRS = {
   note: 'aiNote',
   /** who may take it: empty = any AI app; `your-ai` = only the AI on your own server */
   for: 'aiFor',
+  /** the to-dos it waits for, space-separated: "aiId" in the same note, "noteId:aiId" in another (see taskRefs) */
+  after: 'aiAfter',
+  /** 'high' or 'low' (none: normal) */
+  priority: 'aiPri',
+  /** the to-do an agent was doing when it found this one ("noteId:aiId") */
+  from: 'aiFrom',
 } as const
+
+/**
+ * The task graph
+ * --------------
+ *
+ * Like an issue tracker for agents: a to-do can wait for others (`after`):
+ * it isn't offered to an agent until each of those is ticked or done by AI.
+ * Nesting is the parent-child link. A blocker needs an `aiId` but not a status, so
+ * any to-do can be one (the user's own, too). The links live on the items, so they
+ * sync and merge like the rest of the note.
+ */
+export const PRIORITIES = ['high', 'low'] as const
+export type Priority = (typeof PRIORITIES)[number]
+/** high first, then normal, then low */
+export const priorityRank = (p: Priority | null) => (p === 'high' ? 0 : p === 'low' ? 2 : 1)
+
+/** "aiId" or "noteId:aiId" → "noteId:aiId" (a bare id is in `noteId`'s note). */
+export function fullRef(ref: string, noteId: string): string {
+  return ref.includes(':') ? ref : `${noteId}:${ref}`
+}
+/** "noteId:aiId" as stored on an item in `noteId`'s note: bare when it's in the same note. */
+export function storedRef(ref: string, noteId: string): string {
+  return ref.startsWith(`${noteId}:`) ? ref.slice(noteId.length + 1) : ref
+}
+const REF = /^(?:[a-z0-9]{8,64}:)?[a-z0-9]{6,64}$/
+/** The `after` attribute as a list of refs (as stored). */
+export function parseAfter(v: unknown): string[] {
+  return typeof v === 'string' ? [...new Set(v.split(/[\s,]+/).filter((r) => REF.test(r)))] : []
+}
+
+/** A to-do with an id (handed to AI, or linked to): what the graph needs of it. */
+export interface TaskNode {
+  el: Y.XmlElement
+  id: string
+  text: string
+  /** ticked, or done by AI */
+  done: boolean
+  status: AiStatus | null
+  after: string[]
+  priority: Priority | null
+  from: string | null
+}
+
+/** Every to-do in the note with an id, in order. */
+export function taskNodes(doc: Y.Doc): TaskNode[] {
+  const out: TaskNode[] = []
+  const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+    for (const c of el.toArray()) {
+      if (!(c instanceof Y.XmlElement)) continue
+      if (c.nodeName === 'taskItem') {
+        const id = c.getAttribute(AI_ATTRS.id) as unknown
+        if (typeof id === 'string' && id) {
+          const status = c.getAttribute(AI_ATTRS.status) as unknown
+          const checked = c.getAttribute('checked') as unknown
+          const first = c.toArray().find((x): x is Y.XmlElement => x instanceof Y.XmlElement)
+          out.push({
+            el: c,
+            id,
+            text: first ? plainOf(first).trim() : '',
+            done: checked === true || checked === 'true' || status === 'done',
+            status: isStatus(status) ? status : null,
+            after: parseAfter(c.getAttribute(AI_ATTRS.after)),
+            priority: readPriority(c.getAttribute(AI_ATTRS.priority)),
+            from: (c.getAttribute(AI_ATTRS.from) as string | undefined) || null,
+          })
+        }
+      }
+      walk(c)
+    }
+  }
+  walk(getContent(doc))
+  return out
+}
+
+const readPriority = (v: unknown): Priority | null => ((PRIORITIES as readonly unknown[]).includes(v) ? (v as Priority) : null)
 
 /** `aiFor` for a to-do meant for the AI models on your own Reconnotes server */
 export const YOUR_AI = 'your-ai'
@@ -69,6 +150,11 @@ export interface AiTask {
   text: string
   /** what's nested under it (sub-items, notes), as plain lines */
   details: string[]
+  /** the to-dos it waits for (refs as stored: see fullRef) */
+  after: string[]
+  priority: Priority | null
+  /** found while doing this one ("noteId:aiId") */
+  from: string | null
 }
 
 const isStatus = (s: unknown): s is AiStatus => typeof s === 'string' && (AI_STATUSES as readonly string[]).includes(s)
@@ -133,6 +219,9 @@ export function readAiTask(el: Y.XmlElement, now = Date.now()): AiTask | null {
     checked: checked === true || checked === 'true',
     text: kids[0] ? plainOf(kids[0]).trim() : '',
     details,
+    after: parseAfter(el.getAttribute(AI_ATTRS.after)),
+    priority: readPriority(el.getAttribute(AI_ATTRS.priority)),
+    from: (el.getAttribute(AI_ATTRS.from) as string | undefined) || null,
   }
 }
 

@@ -2,6 +2,7 @@ import type http from 'node:http'
 import fs from 'node:fs'
 import * as Y from 'yjs'
 import {
+  AI_ATTRS,
   AI_STATUS_LABELS,
   WORKSPACE_DOC,
   YOUR_AI,
@@ -19,8 +20,12 @@ import {
   noteToMarkdown,
   plainOf,
   readAiTask,
+  newId,
   setAiAttrs,
+  storedRef,
+  fullRef,
   type AiStatus,
+  type Priority,
   type AiTask,
   type FolderData,
   type FolderRule,
@@ -38,7 +43,9 @@ import { TaskError, changeTask, refreshMeta, writeOutcome } from './aiTaskWrite'
 import { markdownToNodes } from './importNotes'
 import { snapshotNow } from './versions'
 import { updateLine, type UpdateCheck } from './updates'
-import { CONTEXT_TAG, allContext, contextFor, contextMarkdown, headingTrail, linkedNotes } from './mcpContext'
+import { CONTEXT_TAG, allContext, contextFor, contextMarkdown } from './mcpContext'
+import { TaskGraph, byPriority, forgetNote, type GraphItem } from './taskGraph'
+import { itemName, taskBrief } from './taskBrief'
 import type { YourAi } from './yourAi'
 import { log } from './log'
 
@@ -89,6 +96,8 @@ interface Ctx {
 
 /** how long a claim holds without word from the agent */
 export const LEASE_MS = 30 * 60_000
+/** how much a claimed task's brief may hold (characters, about 10k tokens) */
+const BRIEF_CHARS = 40_000
 
 type Json = Record<string, unknown>
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
@@ -308,12 +317,12 @@ const LIST_TASKS = {
   name: 'list_tasks',
   title: 'List tasks for AI',
   description:
-    'To-do items the user handed to AI ("Ready for AI"), across the notes this app may see. By default the ones waiting to be picked up (and any you are working on). Each has a task id, its note and folder. Read the note (read_note) for the context around an item.',
+    'To-do items the user handed to AI ("Ready for AI"), across the notes this app may see. By default the ones you can start now (and any you are working on), high priority first; a to-do that comes after others that aren’t finished waits ("blocked" shows those, and what they wait for). Each has a task id, its note and folder. claim_task gives the whole picture of one.',
   inputSchema: {
     type: 'object',
     properties: {
       folder: { type: 'string', description: 'Only this folder (id, name or path) and its subfolders.' },
-      status: { type: 'string', enum: ['open', 'ready', 'working', 'question', 'done', 'dropped', 'all'], default: 'open', description: 'open = ready to pick up, plus your own in progress.' },
+      status: { type: 'string', enum: ['open', 'ready', 'blocked', 'working', 'question', 'done', 'dropped', 'all'], default: 'open', description: 'open = ready to start now, plus your own in progress; blocked = ready but waiting for other to-dos.' },
       limit: { type: 'integer', minimum: 1, maximum: 100, default: 30 },
     },
     additionalProperties: false,
@@ -325,7 +334,7 @@ const TASK_TOOLS = [
     name: 'claim_task',
     title: 'Claim a task',
     description:
-      'Start work on a task that is Ready for AI: it shows as "AI working" with your name in the user’s note, and nobody else can take it. The claim lasts 30 minutes – call update_task to say how it’s going and keep it. Returns the item with what’s nested under it.',
+      'Start work on a task that is Ready for AI (and not waiting for other to-dos): it shows as "AI working" with your name in the user’s note, and nobody else can take it. The claim lasts 30 minutes – call update_task to say how it’s going and keep it. Returns its brief: the item with what’s nested under it, where it sits in its note, the to-dos it comes after and those waiting for it, the user’s context for its folder, the notes it links to and passages from related notes.',
     inputSchema: { type: 'object', properties: { task: TASK_REF }, required: ['task'], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -367,6 +376,45 @@ const TASK_TOOLS = [
       'You need something from the user before going on: your question goes under the item and the task waits ("AI has a question"). Once they answer in the note, they make it ready again and it can be claimed afresh.',
     inputSchema: { type: 'object', properties: { task: TASK_REF, question: { type: 'string' } }, required: ['task', 'question'], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'create_task',
+    title: 'File a new to-do',
+    description:
+      'Add a to-do to the user’s notes – for work you found that should be done but isn’t part of your task (a bug you noticed, a follow-up), or to split a task into steps. With found_while (your current task) it goes right after that one, linked to it; with under it becomes a step nested in that task; otherwise at the end of `note`. It is Ready for AI unless ready is false (then it’s a to-do for the user). Don’t file what you’ll do yourself now.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'The to-do, one line.' },
+        details: { type: 'string', description: 'Optional: what to know about it, as lines under it.' },
+        found_while: { ...TASK_REF, description: 'The task you were working on when you found this (it goes after that one, in the same note).' },
+        under: { ...TASK_REF, description: 'A task this is a step of: it goes nested inside it.' },
+        note: { type: 'string', description: 'Or: the note (id or title) to add it to, at the end.' },
+        after: { type: 'array', items: TASK_REF, description: 'Tasks that must be finished before this one can start.' },
+        priority: { type: 'string', enum: ['high', 'normal', 'low'] },
+        ready: { type: 'boolean', default: true, description: 'Ready for AI (true) or a plain to-do for the user (false).' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'link_tasks',
+    title: 'Order tasks',
+    description:
+      'Say which to-dos a task comes after (it isn’t offered to agents until they’re ticked or done), and set its priority. `after` replaces what it waited for before ([] clears it). Any to-do can be one it comes after: give a task id, or a to-do’s exact text in the same note.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: TASK_REF,
+        after: { type: 'array', items: { type: 'string' }, description: 'Task ids (or exact to-do text in the same note) it comes after.' },
+        priority: { type: 'string', enum: ['high', 'normal', 'low'] },
+      },
+      required: ['task'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ]
 const HOME_AI_TOOLS = [
@@ -568,54 +616,81 @@ async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, a
     case 'list_tasks': {
       const fid = findFolder(v, args.folder)
       const inside = fid ? within(v, fid) : null
-      const want = String(args.status ?? 'open') as AiStatus | 'open' | 'all'
+      const want = String(args.status ?? 'open') as AiStatus | 'open' | 'blocked' | 'all'
       const limit = Math.max(1, Math.min(100, Number(args.limit) || 30))
-      const rows: string[] = []
-      let total = 0
+      const graph = TaskGraph.build(ctx.sync)
       const notes = [...v.meta.values()].filter((n) => v.canRead(n) && (!inside || inside.has(effectiveFolderId(n, v.liveFolders) ?? ''))).sort((a, b) => b.updatedAt - a.updatedAt)
+      const found: { t: AiTask; n: NoteData; blockers: GraphItem[]; priority: AiTask['priority'] }[] = []
+      let waiting = 0
       for (const n of notes) {
         const doc = ctx.sync.getDoc(noteDocName(n.id))
         if (!doc) continue
         for (const t of findAiTasks(doc, now)) {
+          const blockers = graph.blockers(`${n.id}:${t.id}`)
+          const ready = (t.status === 'ready' || t.stale) && free(t)
           const ok =
             want === 'all' ||
-            (want === 'open' ? ((t.status === 'ready' || t.stale) && free(t)) || mine(t) : want === 'ready' ? (t.status === 'ready' || t.stale) && free(t) : t.status === want && !(want === 'working' && t.stale))
-          if (!ok) continue
-          total++
-          if (rows.length >= limit) continue
-          rows.push(`- ${n.id}:${t.id} – ${t.checked ? '[x] ' : ''}${t.text || '(empty item)'}\n  in “${n.title || 'Untitled'}” (${folderOf(v, n)}) · ${mine(t) ? `you're working on it${t.note ? `: ${t.note}` : ''}` : taskState(t)}`)
+            (want === 'open'
+              ? (ready && !blockers.length) || mine(t)
+              : want === 'ready'
+                ? ready && !blockers.length
+                : want === 'blocked'
+                  ? ready && blockers.length > 0
+                  : t.status === want && !(want === 'working' && t.stale))
+          if (ready && blockers.length && (want === 'open' || want === 'ready')) waiting++
+          if (ok) found.push({ t, n, blockers, priority: t.priority })
         }
       }
-      if (!rows.length) return [{ type: 'text', text: want === 'open' ? 'No tasks are waiting. The user marks to-do items “Ready for AI” in Reconnotes.' : 'No tasks like that.' }]
+      const ordered = want === 'open' || want === 'ready' || want === 'blocked' ? byPriority(found) : found
+      const rows = ordered.slice(0, limit).map(({ t, n, blockers }) => {
+        const extra = [
+          t.priority ? `${t.priority} priority` : '',
+          blockers.length ? `waits for ${blockers.map((b) => itemName(v, b)).join('; ')}` : '',
+          t.after.length && !blockers.length ? 'what it came after is done' : '',
+        ].filter(Boolean)
+        return `- ${n.id}:${t.id} – ${t.checked ? '[x] ' : ''}${t.text || '(empty item)'}\n  in “${n.title || 'Untitled'}” (${folderOf(v, n)}) · ${mine(t) ? `you're working on it${t.note ? `: ${t.note}` : ''}` : taskState(t)}${extra.length ? ` · ${extra.join(' · ')}` : ''}`
+      })
+      const later = waiting ? `\n\n${waiting} more ${waiting === 1 ? 'is' : 'are'} ready but ${waiting === 1 ? 'waits' : 'wait'} for other to-dos first (status "blocked" shows them).` : ''
+      if (!rows.length)
+        return [{ type: 'text', text: (want === 'open' ? 'No tasks are waiting to be started. The user marks to-do items “Ready for AI” in Reconnotes.' : 'No tasks like that.') + later }]
       const how = key.tasks ? '' : '\n\n(This app may only read: it can’t claim tasks. The user can allow it in Settings › AI agents › AI apps.)'
-      return [{ type: 'text', text: rows.join('\n') + (total > rows.length ? `\n\n…and ${total - rows.length} more.` : '') + how }]
+      return [{ type: 'text', text: rows.join('\n') + (found.length > rows.length ? `\n\n…and ${found.length - rows.length} more.` : '') + later + how }]
     }
     case 'claim_task': {
-      const text = await changeTaskRef(ctx, v, args.task, (t, _doc, n) => {
+      const { note, aiId } = taskRef(v, args.task)
+      const ref = `${note.id}:${aiId}`
+      const graph = TaskGraph.build(ctx.sync)
+      const r = await changeTask(ctx, note.id, aiId, (t) => {
         if (t.for && t.for !== key.id) throw new ToolError(t.for === YOUR_AI ? 'This task is for the user’s own AI on their server, not for AI apps.' : 'This task is for another AI app.')
         if (mine(t)) {
           setAiAttrs(t.el, { lease: now + LEASE_MS })
-          return `You already have this task (claim renewed).`
+          return null
         }
         if (t.status === 'working' && !t.stale) throw new ToolError(`${t.by ?? 'Another agent'} is working on this task.`)
         if (t.status !== 'ready' && !t.stale) throw new ToolError(`This task is ${taskState(t)} – only tasks marked Ready for AI can be claimed.`)
+        const blockers = graph.blockers(ref)
+        if (blockers.length) throw new ToolError(`This task comes after to-dos that aren’t finished: ${blockers.map((b) => itemName(v, b)).join('; ')}. Do those first, or pick another (list_tasks).`)
         setAiAttrs(t.el, { status: 'working', by: key.name, key: key.id, at: now, lease: now + LEASE_MS, note: null })
-        const trail = headingTrail(_doc, t.el)
-        const links = linkedNotes(v, t.el)
-        return [
-          `Claimed. In “${n.title || 'Untitled'}” (${folderOf(v, n)})${trail.length ? `, under ${trail.map((h) => `“${h}”`).join(' › ')}` : ''}, the item reads:`,
-          ``,
-          `- [ ] ${t.text}`,
-          ...t.details.map((d) => `  ${d}`),
-          ...(links.length ? [``, `It links to: ${links.map((l) => `“${l.title || 'Untitled'}” (id: ${l.id})`).join(', ')}.`] : []),
-          ``,
-          `read_note("${n.id}") shows the whole note. When you're done: complete_task – or drop_task, or ask_user if you need something. update_task keeps your claim past 30 minutes.`,
-        ].join('\n')
+        return [`- [ ] ${t.text}`, ...t.details.map((d) => `  ${d}`)].join('\n')
       })
-      // what the user wants AI apps to know about work in this folder
-      const { note } = taskRef(v, args.task)
-      const context = contextFor(ctx.sync, v, effectiveFolderId(note, v.liveFolders))
-      return [{ type: 'text', text: context.length && !text.startsWith('You already') ? `${text}\n\n## Context from the user (#${CONTEXT_TAG} notes)\n\n${contextMarkdown(context)}` : text }]
+      if (r === null) return [{ type: 'text', text: 'You already have this task (claim renewed).' }]
+      const doc = ctx.sync.getDoc(noteDocName(note.id))
+      const t = doc ? findAiTasks(doc, now).find((x) => x.id === aiId) : undefined
+      const brief = doc && t ? await taskBrief(ctx, v, graph, { note, doc, el: t.el, aiId, item: r, folder: folderOf(v, note) }, { budget: BRIEF_CHARS, context: true, related: 3 }) : r
+      return [
+        {
+          type: 'text',
+          text: [
+            `Claimed ${ref}. The item:`,
+            ``,
+            brief,
+            ``,
+            `## When you're done`,
+            ``,
+            `read_note("${note.id}") shows the whole note. Finish with complete_task – or drop_task, or ask_user if you need something. update_task keeps your claim past 30 minutes. Work you find along the way that isn't part of this task: create_task with found_while "${ref}".`,
+          ].join('\n'),
+        },
+      ]
     }
     case 'update_task': {
       const progress = String(args.progress ?? '').trim().slice(0, 200)
@@ -650,15 +725,171 @@ async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, a
           type: 'text',
           text:
             status === 'done'
-              ? `Done – the item is ticked, with your summary under it${link ? ` and a link to the result note “${link.title}” (id: ${link.id})` : ''}.`
+              ? `Done – the item is ticked, with your summary under it${link ? ` and a link to the result note “${link.title}” (id: ${link.id})` : ''}.${freed(ctx, v, `${note.id}:${aiId}`)}`
               : status === 'dropped'
                 ? 'Dropped – your reason is under the item.'
                 : 'Asked – your question is under the item, and the task waits for the user. Look again later with list_tasks.',
         },
       ]
     }
+    case 'create_task': {
+      const text = String(args.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 500)
+      if (!text) throw new ToolError('Say what the to-do is.')
+      const details = String(args.details ?? '').trim().slice(0, 4000)
+      const ready = args.ready !== false
+      const priority = priorityArg(args.priority)
+      const from = args.found_while ? taskRef(v, args.found_while) : null
+      const under = args.under ? taskRef(v, args.under) : null
+      const note = under ? under.note : args.note ? findNote(v, args.note) : from ? from.note : null
+      if (!note) throw new ToolError('Say where it goes: found_while (your current task), under (a task it’s a step of) or note.')
+      if (noteReadOnly(note, v.rules).readOnly) throw new ToolError(`“${note.title || 'Untitled'}” is read only.`)
+      const graph = TaskGraph.build(ctx.sync)
+      const after = afterArg(v, graph, args.after, null)
+      const id = newId()
+      const ref = `${note.id}:${id}`
+      let placed = ''
+      await ctx.sync.change(noteDocName(note.id), (doc) => {
+        const item = new Y.XmlElement('taskItem')
+        item.setAttribute('checked', false as unknown as string)
+        const attrs: Record<string, string | number> = { [AI_ATTRS.id]: id }
+        if (ready) Object.assign(attrs, { [AI_ATTRS.status]: 'ready', [AI_ATTRS.at]: Date.now() })
+        if (after.length) attrs[AI_ATTRS.after] = after.map((r) => storedRef(r, note.id)).join(' ')
+        if (priority) attrs[AI_ATTRS.priority] = priority
+        if (from) attrs[AI_ATTRS.from] = `${from.note.id}:${from.aiId}`
+        for (const [k, val] of Object.entries(attrs)) item.setAttribute(k, val as unknown as string)
+        const para = (t: string) => {
+          const p = new Y.XmlElement('paragraph')
+          p.insert(0, [new Y.XmlText(t)])
+          return p
+        }
+        item.insert(0, [para(text), ...details.split(/\n+/).map((l) => l.trim()).filter(Boolean).slice(0, 20).map(para)])
+        const target = under ?? (from && from.note.id === note.id && !args.note ? from : null)
+        const el = target ? findAiTasks(doc).find((t) => t.id === target.aiId)?.el : undefined
+        if (target && !el) throw new ToolError('That task is gone from its note.')
+        if (el && under) {
+          // a step inside it: into its own list of sub-items (made the first time)
+          let list = el.toArray().find((c): c is Y.XmlElement => c instanceof Y.XmlElement && c.nodeName === 'taskList')
+          if (!list) {
+            list = new Y.XmlElement('taskList')
+            el.push([list])
+          }
+          list.push([item])
+          placed = 'inside it, as a step'
+        } else if (el && el.parent instanceof Y.XmlElement) {
+          const list = el.parent
+          list.insert(list.toArray().indexOf(el) + 1, [item])
+          placed = 'right after the task you’re on'
+        } else {
+          const root = getContent(doc)
+          const last = root.get(root.length - 1)
+          if (last instanceof Y.XmlElement && last.nodeName === 'taskList' && last.getAttribute('kind') !== 'list') last.push([item])
+          else {
+            const list = new Y.XmlElement('taskList')
+            list.insert(0, [item])
+            root.push([list])
+          }
+          placed = 'at the end of the note'
+        }
+      })
+      forgetNote(ctx.sync, note.id)
+      await refreshMeta(ctx, note.id, true)
+      return [
+        {
+          type: 'text',
+          text: `Filed ${ref} in “${note.title || 'Untitled'}”, ${placed}${ready ? ', Ready for AI' : ', as a to-do for the user'}${after.length ? `, after ${after.length === 1 ? 'one other to-do' : `${after.length} others`}` : ''}${priority ? `, ${priority} priority` : ''}.`,
+        },
+      ]
+    }
+    case 'link_tasks': {
+      const { note, aiId } = taskRef(v, args.task)
+      const ref = `${note.id}:${aiId}`
+      if (noteReadOnly(note, v.rules).readOnly) throw new ToolError(`“${note.title || 'Untitled'}” is read only.`)
+      // the user's own to-dos named by their text: given an id, so they can be waited for
+      if (Array.isArray(args.after)) await giveIds(ctx, note.id, args.after.map((x) => String(x ?? '').trim()).filter((x) => x && !/^[a-z0-9]{6,64}(:[a-z0-9]{6,64})?$/.test(x)))
+      const graph = TaskGraph.build(ctx.sync)
+      const after = args.after === undefined ? null : afterArg(v, graph, args.after, note)
+      if (after) {
+        if (after.includes(ref)) throw new ToolError('A task can’t come after itself.')
+        const loop = graph.wouldLoop(ref, after)
+        if (loop) throw new ToolError(`That would make a loop: ${itemName(v, graph.get(loop)!)} already comes (however far down) after this task.`)
+      }
+      const hasPriority = args.priority !== undefined
+      const priority = priorityArg(args.priority)
+      if (!after && !hasPriority) throw new ToolError('Give `after`, `priority`, or both.')
+      await changeTask(ctx, note.id, aiId, (t) => {
+        if (after) setAiAttrs(t.el, { after: after.length ? after.map((r) => storedRef(r, note.id)).join(' ') : null })
+        if (hasPriority) setAiAttrs(t.el, { priority })
+      })
+      const g = TaskGraph.build(ctx.sync)
+      const blockers = g.blockers(ref)
+      return [
+        {
+          type: 'text',
+          text: `Done. ${blockers.length ? `It waits for: ${blockers.map((b) => itemName(v, b)).join('; ')}.` : after?.length ? 'What it comes after is already finished, so it can start.' : 'It waits for nothing.'}${hasPriority ? ` Priority: ${priority ?? 'normal'}.` : ''}`,
+        },
+      ]
+    }
   }
   return null
+}
+
+const priorityArg = (x: unknown): Priority | null => {
+  if (x === undefined || x === null || x === '' || x === 'normal') return null
+  if (x === 'high' || x === 'low') return x
+  throw new ToolError('Priority is high, normal or low.')
+}
+
+/**
+ * The to-dos a task should come after, as full refs: task ids, or (with `here`) a to-do's exact text in
+ * that note – which is given an id if it has none, so the user's own to-dos can be waited for too.
+ */
+function afterArg(v: View, graph: TaskGraph, x: unknown, here: NoteData | null): string[] {
+  if (x === undefined || x === null) return []
+  if (!Array.isArray(x)) throw new ToolError('`after` is a list of task ids.')
+  const out: string[] = []
+  for (const raw of x.slice(0, 20)) {
+    const s = String(raw ?? '').trim()
+    if (!s) continue
+    if (/^[a-z0-9]{8,64}:[a-z0-9]{6,64}$/.test(s)) {
+      const { note, aiId } = taskRef(v, s)
+      if (!graph.get(`${note.id}:${aiId}`)) throw new ToolError(`No to-do ${s}: it was deleted, or isn’t one that can be waited for.`)
+      out.push(`${note.id}:${aiId}`)
+    } else if (here && graph.get(`${here.id}:${s}`)) out.push(`${here.id}:${s}`)
+    else if (here) {
+      const want = s.toLowerCase()
+      const hit = [...graph.all()].find((g) => g.noteId === here.id && g.text.toLowerCase() === want)
+      if (!hit) throw new ToolError(`No to-do in “${here.title || 'Untitled'}” with an id reads “${s}”. Give a task id (read_note shows them as ⟨AI task …⟩), or mark that to-do Ready for AI first.`)
+      out.push(hit.ref)
+    } else throw new ToolError(`“${s}” isn’t a task id like "notexyz:abc123".`)
+  }
+  return [...new Set(out)]
+}
+
+/** To-dos in the note that read exactly like one of these and have no id yet: give them one. */
+async function giveIds(ctx: Ctx, noteId: string, texts: string[]) {
+  if (!texts.length) return
+  const want = new Set(texts.map((t) => t.toLowerCase()))
+  await ctx.sync.change(noteDocName(noteId), (doc) => {
+    const walk = (el: Y.XmlElement | Y.XmlFragment) => {
+      for (const c of el.toArray()) {
+        if (!(c instanceof Y.XmlElement)) continue
+        if (c.nodeName === 'taskItem' && !c.getAttribute(AI_ATTRS.id)) {
+          const first = c.toArray().find((x): x is Y.XmlElement => x instanceof Y.XmlElement)
+          if (first && want.has(plainOf(first).trim().toLowerCase())) c.setAttribute(AI_ATTRS.id, newId())
+        }
+        walk(c)
+      }
+    }
+    walk(getContent(doc))
+  })
+  forgetNote(ctx.sync, noteId)
+}
+
+/** What finishing a to-do frees up (the ones that waited only for it), as a sentence for the agent. */
+function freed(ctx: Ctx, v: View, ref: string): string {
+  const graph = TaskGraph.build(ctx.sync)
+  const open = graph.dependents(ref).filter((d) => !d.done && !graph.blocked(d.ref) && d.status === 'ready')
+  return open.length ? ` That frees ${open.length === 1 ? 'a to-do' : `${open.length} to-dos`} that waited for it: ${open.map((d) => itemName(v, d)).join('; ')}.` : ''
 }
 
 /** how long an AI app's call waits for the user's AI before it gets a job id to come back with */
@@ -1028,7 +1259,10 @@ async function callTool(ctx: Ctx, key: AgentKeyRow, name: string, args: Json): P
         attachmentText: true,
         aiTasks: (item) => {
           const t = readAiTask(item)
-          return t ? `  ⟨AI task ${n.id}:${t.id} · ${taskState(t)}⟩` : ''
+          if (t) return `  ⟨AI task ${n.id}:${t.id} · ${taskState(t)}${t.priority ? ` · ${t.priority} priority` : ''}${t.after.length ? ` · after ${t.after.map((r) => fullRef(r, n.id)).join(', ')}` : ''}⟩`
+          // a to-do others wait for, not handed to AI: its id, so it can be named
+          const id = item.getAttribute(AI_ATTRS.id)
+          return typeof id === 'string' && id ? `  ⟨to-do ${n.id}:${id}⟩` : ''
         },
         attachmentUrl: (id) => (shown.has(id) ? `#image-${shown.get(id)}` : `#${(attName(id) || 'attachment').replace(/[\s()]+/g, '-')}`),
         drawingPlaceholder: (id) => (shown.has(id) ? `![Drawing](#image-${shown.get(id)})` : ''),
@@ -1060,7 +1294,7 @@ async function instructions(ctx: Ctx, key: AgentKeyRow): Promise<string> {
     'Reconnotes is the user’s notes app. Use these tools to find and read their notes: list_folders to see what is shared, list_notes and search_notes to find notes, read_note for a whole note with its pictures, recent_changes for what changed since you last looked. ' +
     'The user hands to-do items to AI by marking them “Ready for AI”; list_tasks shows them. ' +
     (key.tasks
-      ? 'To work on one: claim_task (it gives the item, where it sits in its note and the user’s context for its folder), do the work, then complete_task (or drop_task, or ask_user when you need the user). Claim only what you will work on now; report progress with update_task on long tasks. '
+      ? 'To work on one: claim_task (it gives the task’s brief: the item, where it sits in its note, the to-dos it comes after and those waiting for it, the user’s context for its folder and related notes), do the work, then complete_task (or drop_task, or ask_user when you need the user). Claim only what you will work on now; report progress with update_task on long tasks. A to-do can come after others: list_tasks offers it only once they’re finished. File work you find along the way with create_task (found_while: your task) instead of doing it unasked; order tasks with link_tasks. '
       : 'This app can’t claim or finish tasks. ') +
     (key.write
       ? 'You may add to notes (append_to_note), make notes (create_note) and move notes between folders (move_note) when the user asks you to; each change to a note can be undone from its history. '

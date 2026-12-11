@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { findAiTasks, noteDocName } from '@reconnotes/core'
+import { TaskGraph } from './taskGraph'
 import type { AgentKeys } from './agentKeys'
 import type { Notifier } from './notify'
 import type { Projects } from './projects'
@@ -34,11 +35,51 @@ export interface Engine {
   name: string
   model: string
   baseUrl: string
+  /** Ollama as this server reaches it (for its API), when not the same as baseUrl */
+  apiUrl?: string
 }
 
-/** What sends Claude Code to your own model: Ollama's Anthropic-compatible API. */
+/** What sends Claude Code to your own model: Ollama's Anthropic-compatible API. Its quick background
+ * calls (titles and the like, on "haiku") go to the same model: there's no haiku on Ollama. */
 export function engineEnv(e: Engine): string {
-  return `ANTHROPIC_BASE_URL=${sh(e.baseUrl)} ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= `
+  return `ANTHROPIC_BASE_URL=${sh(e.baseUrl)} ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= ANTHROPIC_DEFAULT_HAIKU_MODEL=${sh(e.model)} `
+}
+
+/**
+ * Claude Code's instructions and tools alone are some 20k tokens, and Ollama gives a model 2–4k
+ * unless told otherwise – then the model sees a cut-off part of the instructions and never your
+ * task ("Used: 1 tokens in (+2049 from the cache)" and a reply asking what to do). Its
+ * Anthropic API takes no context size, so a copy of the model with a bigger one is made in
+ * Ollama (sharing the same files: nothing is downloaded) and Claude Code runs on that.
+ */
+export const ENGINE_CONTEXT = 32768
+export const contextModelName = (model: string, ctx = ENGINE_CONTEXT) => {
+  const [name, tag = 'latest'] = model.split(/:(?=[^:/]*$)/)
+  return `${name}:${tag}-ctx${Math.round(ctx / 1024)}k`
+}
+export async function withEngineContext(e: Engine, ctx = ENGINE_CONTEXT, f: typeof fetch = fetch): Promise<{ engine: Engine; note: string | null }> {
+  const api = (e.apiUrl ?? e.baseUrl).replace(/\/+$/, '')
+  const post = async (path: string, body: unknown, ms: number) => {
+    const r = await f(`${api}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) })
+    if (!r.ok) throw new Error(`${path}: ${r.status} ${(await r.text().catch(() => '')).slice(0, 200)}`)
+    return r
+  }
+  try {
+    const show = (await (await post('/api/show', { model: e.model }, 10_000)).json()) as { parameters?: string; model_info?: Record<string, unknown> }
+    const has = Number(/^num_ctx\s+(\d+)/m.exec(show.parameters ?? '')?.[1] ?? 0)
+    if (has >= ctx) return { engine: e, note: null }
+    const maxKey = Object.keys(show.model_info ?? {}).find((k) => k.endsWith('.context_length'))
+    const max = maxKey ? Number(show.model_info![maxKey]) || 0 : 0
+    const want = max ? Math.min(ctx, max) : ctx
+    if (want <= has) return { engine: e, note: null }
+    const name = contextModelName(e.model, want)
+    const made = await post('/api/show', { model: name }, 10_000).then(() => true).catch(() => false)
+    if (!made) await post('/api/create', { model: name, from: e.model, parameters: { num_ctx: want }, stream: false }, 120_000)
+    return { engine: { ...e, model: name }, note: `${e.model} with room for ${Math.round(want / 1024)}k tokens (as ${name})` }
+  } catch (err) {
+    log.warn(`automation: couldn’t give ${e.model} a ${ctx}-token context in Ollama (${(err as Error).message}); it runs as it is`)
+    return { engine: e, note: `⚠ Couldn’t give ${e.model} more room in Ollama, so it may see only part of Claude Code’s instructions. Set OLLAMA_CONTEXT_LENGTH=${ctx} on the Ollama machine.` }
+  }
 }
 
 export interface Automation {
@@ -235,6 +276,8 @@ export class Automations {
       ready: () => boolean
       /** your own AI agents Claude Code can run on */
       engines?: () => Engine[]
+      /** your model with room for Claude Code's instructions (tests replace it) */
+      engineContext?: (e: Engine) => Promise<{ engine: Engine; note: string | null }>
     },
   ) {}
 
@@ -324,11 +367,13 @@ export class Automations {
     if (!key) return []
     const v = viewFor(this.ctx.sync, key)
     const out: string[] = []
+    // one that comes after unfinished to-dos isn't work yet: nothing to start for
+    const graph = TaskGraph.build(this.ctx.sync)
     for (const n of v.meta.values()) {
       if (!v.canRead(n)) continue
       const doc = this.ctx.sync.getDoc(noteDocName(n.id))
       if (!doc) continue
-      for (const t of findAiTasks(doc)) if ((t.status === 'ready' || t.stale) && !t.for) out.push(`${n.id}:${t.id}`)
+      for (const t of findAiTasks(doc)) if ((t.status === 'ready' || t.stale) && !t.for && !graph.blocked(`${n.id}:${t.id}`)) out.push(`${n.id}:${t.id}`)
     }
     return out
   }
@@ -410,20 +455,23 @@ export class Automations {
     const a = this.get(id)
     if (this.running.has(id)) throw new AutomationError(409, 'It’s running already.')
     const p = this.ctx.projects.get(a.projectId)
-    const engine = a.engine && a.engine !== 'claude' ? (this.ctx.engines?.().find((e) => e.id === a.engine) ?? null) : null
-    if (a.engine && a.engine !== 'claude' && !engine) throw new AutomationError(409, 'Its AI agent is gone or switched off: choose another in the automation.')
+    const chosen = a.engine && a.engine !== 'claude' ? (this.ctx.engines?.().find((e) => e.id === a.engine) ?? null) : null
+    if (a.engine && a.engine !== 'claude' && !chosen) throw new AutomationError(409, 'Its AI agent is gone or switched off: choose another in the automation.')
     const run: AutomationRun = { id: crypto.randomBytes(6).toString('hex'), automationId: id, at: Date.now(), ended: null, why, ok: null, output: '' }
     this.running.set(id, run)
     this.save(this.list().map((x) => (x.id === id ? { ...x, lastRun: run.at } : x)))
     log.info(`automation “${a.name}” (${p.name}): ${why}`)
     // in a terminal tab of its own (tmux), to watch live or read afterwards from the Workspace
     const session = this.ctx.projects.sessionName?.(p.id, sessionLabel(a.name)) ?? sessionLabel(a.name)
+    let engine = chosen
+    let engineNote: string | null = null
     try {
+      if (chosen) ({ engine, note: engineNote } = await (this.ctx.engineContext ?? withEngineContext)(chosen))
       const r = await this.ctx.ssh.exec(runScript({ dir: p.dir, command: claudeCommand(a.prompt, a.permission, engine, a.model ?? ''), session, pull: a.pull, title: `${a.name} – ${why}` }), {
         timeoutMs: RUN_TIMEOUT,
       })
       run.ok = r.code === 0
-      run.output = (r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trim()
+      run.output = ((engineNote ? `${engineNote}\n\n` : '') + r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trim()
     } catch (e) {
       run.ok = false
       run.output = (e as Error).message

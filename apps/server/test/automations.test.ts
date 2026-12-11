@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Automations, claudeCommand, limitsFrom, runScript, sessionLabel, takeUsage } from '../src/automations'
+import { Automations, claudeCommand, contextModelName, limitsFrom, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
 import { recentMemory } from '../src/projects'
 
 function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = [], gate?: Promise<void>) {
@@ -20,6 +20,7 @@ function make(ready: string[][] = [], engines: { id: string; name: string; model
     notifier: { alert: (n: { title: string }) => alerts.push(n.title) } as never,
     ready: () => true,
     engines: () => engines,
+    engineContext: async (e) => ({ engine: e, note: null }),
   })
   a.readyTasks = () => readyNow
   const setReady = (r: string[]) => (readyNow = r)
@@ -29,13 +30,46 @@ function make(ready: string[][] = [], engines: { id: string; name: string; model
 const settle = () => new Promise((r) => setTimeout(r, 10))
 
 describe('automations', () => {
+  it('gives your Ollama model room for Claude Code’s instructions', async () => {
+    expect(contextModelName('qwen3:8b')).toBe('qwen3:8b-ctx32k')
+    expect(contextModelName('qwen3-coder')).toBe('qwen3-coder:latest-ctx32k')
+    expect(contextModelName('host:5000/me/m:q4', 65536)).toBe('host:5000/me/m:q4-ctx64k')
+    const e = { id: 'a', name: 'Ollama', model: 'qwen3:8b', baseUrl: 'http://127.0.0.1:11434', apiUrl: 'http://ollama:11434' }
+    const calls: string[] = []
+    const fake = (made: boolean, params = '') =>
+      (async (url: string, init: { body: string }) => {
+        const body = JSON.parse(init.body)
+        calls.push(`${url} ${body.model}${body.parameters ? ` ${body.parameters.num_ctx}` : ''}`)
+        if (url.endsWith('/api/show') && body.model.includes('ctx') && !made) return new Response('not found', { status: 404 })
+        if (url.endsWith('/api/show')) return Response.json({ parameters: params, model_info: { 'qwen3.context_length': 40960 } })
+        return Response.json({ status: 'success' })
+      }) as unknown as typeof fetch
+    const r = await withEngineContext(e, 32768, fake(false))
+    expect(r.engine.model).toBe('qwen3:8b-ctx32k')
+    expect(r.engine.baseUrl).toBe('http://127.0.0.1:11434')
+    expect(calls).toEqual(['http://ollama:11434/api/show qwen3:8b', 'http://ollama:11434/api/show qwen3:8b-ctx32k', 'http://ollama:11434/api/create qwen3:8b-ctx32k 32768'])
+    // made before: used as it is
+    calls.length = 0
+    expect((await withEngineContext(e, 32768, fake(true))).engine.model).toBe('qwen3:8b-ctx32k')
+    expect(calls.some((c) => c.includes('/api/create'))).toBe(false)
+    // the model has room already
+    expect((await withEngineContext(e, 32768, fake(false, 'num_ctx                        65536'))).engine.model).toBe('qwen3:8b')
+    // Ollama unreachable: runs as it is, and says why it may go wrong
+    const down = (async () => {
+      throw new Error('ECONNREFUSED')
+    }) as unknown as typeof fetch
+    const d = await withEngineContext(e, 32768, down)
+    expect(d.engine.model).toBe('qwen3:8b')
+    expect(d.note).toContain('OLLAMA_CONTEXT_LENGTH')
+  })
+
   it('builds the claude command for what it may do without asking', () => {
     expect(claudeCommand("it's", 'notes')).toBe(`claude -p 'it'\\''s' --allowedTools 'mcp__reconnotes'`)
     expect(claudeCommand('x', 'edit')).toContain('--permission-mode acceptEdits')
     expect(claudeCommand('x', 'all')).toContain('--dangerously-skip-permissions')
     // on your own model: Claude Code sent to Ollama's Anthropic-compatible API
     const local = claudeCommand('x', 'notes', { id: 'a', name: 'Ollama', model: 'qwen3-coder', baseUrl: 'http://127.0.0.1:11434' })
-    expect(local).toBe(`ANTHROPIC_BASE_URL='http://127.0.0.1:11434' ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= claude --model 'qwen3-coder' -p 'x' --allowedTools 'mcp__reconnotes'`)
+    expect(local).toBe(`ANTHROPIC_BASE_URL='http://127.0.0.1:11434' ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= ANTHROPIC_DEFAULT_HAIKU_MODEL='qwen3-coder' claude --model 'qwen3-coder' -p 'x' --allowedTools 'mcp__reconnotes'`)
   })
 
   it('won’t take an AI agent Claude Code can’t run on', () => {

@@ -27,6 +27,14 @@ describe('3D model pieces', () => {
     const u = withLine("ERR: line 4: unknown identifier 'chair'", 'units("mm")\nseat = box(1,1,1)\n_leg = cyl(1,1)\nchair | add(seat)')
     expect(u).toContain('the names made before that line are: seat, _leg')
     expect(u).toContain('chair = seat | add(_leg)')
+    // the spec's placeholders, and a material on a line of its own
+    expect(withLine("ERR: line 2: unknown identifier 'edges'", 'units("mm")\na = box(1,1,1) | bevel(edges, 2)')).toContain('bevel(all, 2)')
+    expect(withLine("ERR: line 2: pipe into 'mat': expected mesh", 'units("mm")\nc = (0.5,0.3,0.1) | mat("wood")')).toContain('go at the end of the line that makes it')
+  })
+
+  it('reads bevel(edges, …) as bevel(all, …), unless the script names something edges', () => {
+    expect(tidyScript('a = box(1,1,1) | bevel(edges, 2) | bevel( edges )')).toBe('a = box(1,1,1) | bevel(all, 2) | bevel(all)')
+    expect(tidyScript('edges = 3\na = box(1,1,1) | bevel(edges, 2)')).toBe('edges = 3\na = box(1,1,1) | bevel(edges, 2)')
   })
 
 

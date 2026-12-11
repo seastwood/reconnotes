@@ -439,8 +439,9 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
               {!phone && (
                 <div className="ws-side-tabs">
                   {sideTabs.map((t) => (
-                    <button key={t.id} className={side === t.id ? 'on' : undefined} onClick={() => (setSide(t.id), t.id === 'git' && setGitKey((k) => k + 1))}>
-                      {t.icon} {t.label}
+                    <button key={t.id} className={side === t.id ? 'on' : undefined} title={t.label} aria-label={t.label} onClick={() => (setSide(t.id), t.id === 'git' && setGitKey((k) => k + 1))}>
+                      {t.icon}
+                      <span className="ws-side-label">{t.label}</span>
                     </button>
                   ))}
                 </div>

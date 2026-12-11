@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
-import { WORKSPACE_DOC, createFolder, createNote, effectiveFolderId, findAiTasks, getContent, listFolders, moveFolder, noteDocName, noteToMarkdown } from '@reconnotes/core'
+import { WORKSPACE_DOC, createFolder, createNote, effectiveFolderId, findAiTasks, getContent, listFolders, moveFolder, noteDocName, noteToMarkdown, type AiTask } from '@reconnotes/core'
+import { TaskGraph, byPriority } from './taskGraph'
 import type { AgentKeyRow, AgentKeys } from './agentKeys'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
@@ -400,14 +401,24 @@ export class Projects {
       )
     }
     // its open to-dos for AI
-    const tasks: string[] = []
+    const found: { line: string; priority: AiTask['priority'] }[] = []
+    let waiting = 0
+    const graph = TaskGraph.build(this.ctx.sync)
     for (const n of v.meta.values()) {
       if (!v.canRead(n) || effectiveFolderId(n, v.liveFolders) !== p.folderId) continue
       const doc = this.ctx.sync.getDoc(noteDocName(n.id))
       if (!doc) continue
-      for (const t of findAiTasks(doc)) if (t.status === 'ready' || t.stale) tasks.push(`- ${n.id}:${t.id} – ${t.text} (in “${n.title}”)`)
+      for (const t of findAiTasks(doc)) {
+        if (!(t.status === 'ready' || t.stale)) continue
+        if (graph.blocked(`${n.id}:${t.id}`)) waiting++
+        else found.push({ line: `- ${n.id}:${t.id} – ${t.text}${t.priority ? ` (${t.priority} priority)` : ''} (in “${n.title}”)`, priority: t.priority })
+      }
     }
-    if (tasks.length) parts.push(`## To-dos marked Ready for AI\n\n${tasks.slice(0, 30).join('\n')}\n\nThe user may ask you to work on these: claim_task first.`)
+    const tasks = byPriority(found).map((f) => f.line)
+    if (tasks.length || waiting)
+      parts.push(
+        `## To-dos marked Ready for AI\n\n${tasks.slice(0, 30).join('\n') || '(none can start yet)'}${waiting ? `\n\n${waiting} more wait for other to-dos to be finished first (list_tasks with status "blocked").` : ''}\n\nThe user may ask you to work on these: claim_task first (it gives each one's brief). File work you find along the way with create_task.`,
+      )
     const day = Date.now() - 86_400_000
     const recent = [...v.meta.values()].filter((n) => v.canRead(n) && n.updatedAt >= day && n.id !== p.memoryNoteId).sort((a, b) => b.updatedAt - a.updatedAt)
     if (recent.length) parts.push(`## Notes edited in the last day\n\n${recent.slice(0, 15).map((n) => `- ${n.title || 'Untitled'} (id: ${n.id})`).join('\n')}`)

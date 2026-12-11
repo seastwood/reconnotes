@@ -193,6 +193,9 @@ export function NoteList({ view, noteId, onOpen, onBack, onToggleFolders, onHide
   const templates = useMemo(() => sortNotes(ws.notes.filter((n) => !n.trashedAt && n.template), 'title'), [ws.notes])
   const [templateMenu, setTemplateMenu] = useState(false)
   const templateBtn = useRef<HTMLButtonElement>(null)
+  // narrow list: the less-used buttons move into this ⋯ menu (CSS shows it, see .lh-extra)
+  const [moreMenu, setMoreMenu] = useState(false)
+  const moreBtn = useRef<HTMLButtonElement>(null)
   const fromTemplate = async (templateId: string) => {
     setTemplateMenu(false)
     onOpen(await newNoteFromTemplate(templateId, view.kind === 'folder' ? view.folderId : null))
@@ -285,7 +288,7 @@ export function NoteList({ view, noteId, onOpen, onBack, onToggleFolders, onHide
         {onToggleExpand && <ExpandButton expanded={Boolean(expanded)} onToggle={onToggleExpand} />}
         {canSelect && (
           <button
-            className={`icon${selecting ? ' on' : ''}`}
+            className={`icon lh-extra${selecting ? ' on' : ''}`}
             onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
             aria-label={selecting ? 'Done selecting' : 'Select notes'}
             title={selecting ? 'Done (Esc)' : 'Select several notes (or ⌘-click / Shift-click)'}
@@ -315,7 +318,7 @@ export function NoteList({ view, noteId, onOpen, onBack, onToggleFolders, onHide
         ) : (
           <>
             {templates.length > 0 && view.kind !== 'templates' && (
-              <div className="menu-anchor">
+              <div className="menu-anchor lh-extra">
                 <button ref={templateBtn} className="icon" onClick={() => setTemplateMenu(!templateMenu)} aria-label="New from template" title="New from template">
                   <LayoutTemplate size={19} />
                 </button>
@@ -333,7 +336,7 @@ export function NoteList({ view, noteId, onOpen, onBack, onToggleFolders, onHide
             )}
             {canAddFiles && (
               <>
-                <button className="icon" onClick={() => filesInput.current?.click()} aria-label="Add files" title="Add files (PDFs, documents, spreadsheets…)">
+                <button className="icon lh-extra" onClick={() => filesInput.current?.click()} aria-label="Add files" title="Add files (PDFs, documents, spreadsheets…)">
                   <Paperclip size={19} />
                 </button>
                 <input
@@ -350,15 +353,56 @@ export function NoteList({ view, noteId, onOpen, onBack, onToggleFolders, onHide
               </>
             )}
             {view.kind !== 'templates' && (
-              <button className="icon" onClick={() => setWebImport(true)} aria-label="Import" title="Import a web page, a PDF, photos of pages, or documents (Word, Excel, Pages…)">
+              <button className="icon lh-extra" onClick={() => setWebImport(true)} aria-label="Import" title="Import a web page, a PDF, photos of pages, or documents (Word, Excel, Pages…)">
                 <Import size={19} />
               </button>
             )}
             {view.kind !== 'templates' && (
-              <button className="icon" onClick={() => void startMeeting(view.kind === 'folder' ? view.folderId : null).then(onOpen)} aria-label="New meeting" title="New meeting – records, then writes a summary, decisions and action items">
+              <button className="icon lh-extra" onClick={() => void startMeeting(view.kind === 'folder' ? view.folderId : null).then(onOpen)} aria-label="New meeting" title="New meeting – records, then writes a summary, decisions and action items">
                 <Users size={19} />
               </button>
             )}
+            <div className="menu-anchor lh-more">
+              <button ref={moreBtn} className="icon" onClick={() => setMoreMenu(!moreMenu)} aria-label="More" title="More">
+                <MoreHorizontal size={20} />
+              </button>
+              {moreMenu && (
+                <Popover anchorRef={moreBtn} align="right" onClose={() => setMoreMenu(false)}>
+                  <div onClick={() => setMoreMenu(false)}>
+                    {canSelect && (
+                      <button onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
+                        <CircleCheck size={16} /> {selecting ? 'Done selecting' : 'Select notes'}
+                      </button>
+                    )}
+                    {canAddFiles && (
+                      <button onClick={() => filesInput.current?.click()}>
+                        <Paperclip size={16} /> Add files
+                      </button>
+                    )}
+                    {view.kind !== 'templates' && (
+                      <button onClick={() => setWebImport(true)}>
+                        <Import size={16} /> Import
+                      </button>
+                    )}
+                    {view.kind !== 'templates' && (
+                      <button onClick={() => void startMeeting(view.kind === 'folder' ? view.folderId : null).then(onOpen)}>
+                        <Users size={16} /> New meeting
+                      </button>
+                    )}
+                    {templates.length > 0 && view.kind !== 'templates' && (
+                      <>
+                        <div className="menu-label">New note from template</div>
+                        {templates.map((t) => (
+                          <button key={t.id} onClick={() => void fromTemplate(t.id)}>
+                            <LayoutTemplate size={16} /> {t.title || 'Untitled template'}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                </Popover>
+              )}
+            </div>
             <button className="icon primary" onClick={newNote} aria-label={view.kind === 'templates' ? 'New template' : 'New note'} title={view.kind === 'templates' ? 'New template' : 'New note'}>
               <SquarePen size={20} />
             </button>
