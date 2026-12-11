@@ -244,6 +244,12 @@ export class Sculta {
     return text
   }
 
+  /** Check a script without building it (fast): Sculta's verdict and messages. */
+  async lint(script: string): Promise<{ ok: boolean; messages: string }> {
+    const r = await exec(await this.command(), ['lint', '-'], { input: script, timeoutMs: 30_000 })
+    return { ok: r.code === 0, messages: r.out.trim().slice(-6000) }
+  }
+
   /** Build a script: the formats asked for, and Sculta's messages (strict, with its critique: what to fix). */
   async build(script: string, formats: Format[] = ['glb', 'png']): Promise<Built> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnotes-sculta-'))

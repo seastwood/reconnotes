@@ -6,7 +6,7 @@ import type * as Y from 'yjs'
 import { copyChecklistItem } from './checklistCopy'
 import { handToAi, startNow } from './aiTask'
 import { itemHere } from './itemButtonsRoom'
-import { addItemBelow, canMove, deleteItem, duplicateItem, itemAt, moveItem } from './itemActions'
+import { addItemBelow, canMove, deleteItem, duplicateItem, itemAt, itemsUnder, moveItem } from './itemActions'
 import { Popover } from '../components/Popover'
 import { useYourAi } from '../lib/aiApps'
 import { showActionToast } from '../lib/toast'
@@ -15,7 +15,7 @@ import { showActionToast } from '../lib/toast'
  * A small ⋯ button next to the checklist item the cursor is in, with the item's
  * menu: copy it (a plain tap, which iOS lets copy – pressing and holding the
  * checkbox does too, where it can), add an item below, duplicate, move up or
- * down, indent or outdent, give it to your AI, delete it with what's under it. It sits at the right edge, level with the item's first line,
+ * down, indent or outdent, give it to your AI, delete it (what's under it moves up). It sits at the right edge, level with the item's first line,
  * in room kept free beside that line only (itemButtonsRoom.ts) – so it doesn't
  * move as you type and is never over what you're reading or editing, while the
  * rest of the item still uses the note's whole width.
@@ -192,7 +192,7 @@ function ItemMenu({
   const canSink = editor.can().chain().setTextSelection(item + 1).sinkListItem('taskItem').run()
   const canLift = editor.can().chain().setTextSelection(item + 1).liftListItem('taskItem').run()
   const toDo = !at.node.attrs.aiStatus && at.list.attrs.kind !== 'list'
-  const nested = at.node.childCount > 1
+  const nested = itemsUnder(at.node).length > 0
   return (
     <>
       <span ref={anchor} style={{ position: 'fixed', left: rect.left, top: rect.top, width: rect.width, height: rect.height, pointerEvents: 'none' }} />
@@ -240,10 +240,10 @@ function ItemMenu({
           className="danger"
           onClick={() => {
             run(deleteItem(editor.state, item))
-            showActionToast(nested ? 'Deleted the item and what was under it' : 'Deleted the item', 'Undo', () => void editor.commands.undo())
+            showActionToast(nested ? 'Deleted the item – what was under it moved up' : 'Deleted the item', 'Undo', () => void editor.commands.undo())
           }}
         >
-          <Trash2 size={16} /> Delete{nested ? ' with what’s under it' : ''}
+          <Trash2 size={16} /> Delete
         </button>
       </Popover>
     </>

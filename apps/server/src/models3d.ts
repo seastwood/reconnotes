@@ -108,6 +108,54 @@ export function scriptFrom(answer: string): string {
     .trim()
 }
 
+/** `//` comments (C, JS) as Sculta's `#` – only outside "strings". */
+export function tidyScript(script: string): string {
+  return script
+    .split('\n')
+    .map((line) => {
+      let quoted = false
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === '"') quoted = !quoted
+        else if (!quoted && line[i] === '/' && line[i + 1] === '/' && (i === 0 || /\s/.test(line[i - 1]))) return `${line.slice(0, i)}#${line.slice(i + 2)}`
+      }
+      return line
+    })
+    .join('\n')
+}
+
+/** A line of words, not code (a sentence or list item, not `for i in …:`): "Here is the model:", "1. **Base**: 80 mm", "This makes a stand." */
+function looksLikeProse(line: string): boolean {
+  const t = line.trim()
+  return Boolean(t) && !t.includes('=') && !t.startsWith('|') && !t.startsWith('#') && /^([A-Z]|\d+[.)]|[-*>•])/.test(t) && /[A-Za-z*]{2,}\s+[A-Za-z]{2,}/.test(t)
+}
+
+/**
+ * Local models often put words around the script – "Here is the model:",
+ * a numbered explanation after it – which Sculta can't read
+ * ("line 33: unexpected character ':'"). Lines Sculta stops at that are
+ * plainly words, not code, are made comments, until it reads the rest
+ * (or stops at real code: then the AI is told what to fix).
+ */
+export async function dropProse(script: string, lint: (s: string) => Promise<{ ok: boolean; messages: string }>, max = 40): Promise<string> {
+  let lines = script.split('\n')
+  for (let n = 0; n < max; n++) {
+    const r = await lint(lines.join('\n'))
+    if (r.ok) break
+    const m = /line (\d+):/.exec(r.messages)
+    const i = m ? Number(m[1]) - 1 : -1
+    if (i < 0 || i >= lines.length || !looksLikeProse(lines[i])) break
+    lines = [...lines.slice(0, i), `# ${lines[i].trim()}`, ...lines.slice(i + 1)]
+  }
+  return lines.join('\n')
+}
+
+/** Sculta's messages, with the line it names quoted: small models can't count lines. */
+export function withLine(messages: string, script: string): string {
+  const m = /line (\d+):/.exec(messages)
+  const line = m ? script.split('\n')[Number(m[1]) - 1] : undefined
+  return line === undefined ? messages : `${messages}\n\nLine ${m![1]} is:\n${line}`
+}
+
 export function scriptPrompt(spec: string, request: string, current: string, failed?: { script: string; messages: string }): string {
   return [
     'You write 3D models in Sculta-Pipe, the modelling language of Sculta (a headless 3D modelling engine). Sizes are in millimetres unless asked otherwise.',
@@ -115,7 +163,7 @@ export function scriptPrompt(spec: string, request: string, current: string, fai
     current ? `The model's script now:\n\n\`\`\`sculta\n${current}\n\`\`\`\n\nChange it as asked, keeping the rest as it is:` : 'Make this model:',
     request,
     failed ? `Your last script:\n\n\`\`\`sculta\n${failed.script}\n\`\`\`\n\nSculta couldn't build it. It said:\n\n${failed.messages}\n\nFix the script.` : '',
-    'Answer with only the whole script, in one ```sculta block. No backticks inside the script.',
+    'Answer with only the whole script, in one ```sculta block: no words before or after it, and no backticks inside it. Comments start with # (never //). Arguments are name=value (never name: value). No Python-style blocks ending in ":" – loops are [expr for i in range(n)] and functions def f(a=1)=expr.',
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -194,12 +242,13 @@ export class Models3d {
         this.check()
         const { text, agent } = await this.ctx.ai.writeCode(scriptPrompt(spec, request, current.script, failed))
         by = agent
-        script = scriptFrom(text)
+        script = tidyScript(scriptFrom(text))
+        script = await dropProse(script, (s) => this.sculta.lint(s)).catch(() => script)
         this.check()
         reportProgress('Building it…')
         built = await this.sculta.build(script)
         if (built.ok) break
-        failed = { script, messages: built.messages }
+        failed = { script, messages: withLine(built.messages, script) }
         log.info(`3D model: try ${tries} didn't build: ${built.messages.split('\n')[0]}`)
       }
     }

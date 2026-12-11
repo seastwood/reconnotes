@@ -99,6 +99,19 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
   const [view, setView] = useState<PhoneView>('files')
   const [newOpen, setNewOpen] = useState(false)
   const [menu, setMenu] = useState<'project' | 'plus' | null>(null)
+  // the workspace stays mounted while it's away: a menu left open mustn't greet you next time
+  useEffect(() => setMenu(null), [hidden])
+  // a tap anywhere outside the menu (and its button) closes it, as does Escape
+  useEffect(() => {
+    if (!menu) return
+    const down = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest?.('.ws-menu-wrap, .ws-menu')) setMenu(null)
+    }
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(null)
+    document.addEventListener('pointerdown', down, true)
+    document.addEventListener('keydown', key)
+    return () => (document.removeEventListener('pointerdown', down, true), document.removeEventListener('keydown', key))
+  }, [menu])
   const [sessions, setSessions] = useState<Session[]>([])
   const [gitKey, setGitKey] = useState(0)
   const [notice, setNotice] = useState<string[] | null>(null)

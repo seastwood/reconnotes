@@ -7,9 +7,25 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WORKSPACE_DOC, createNote, extractNote, getContent, noteDocName, noteToMarkdown, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
-import { findModel, readModel, scriptFrom, scriptPrompt } from '../src/models3d'
+import { dropProse, findModel, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
 
 describe('3D model pieces', () => {
+  it('reads a local model’s words around the script as comments', async () => {
+    expect(tidyScript('b = box(1,1,1) // base\n// top\nt = text3d("http://x")')).toBe('b = box(1,1,1) # base\n# top\nt = text3d("http://x")')
+    // a stand-in for `sculta lint`: any line with ':' or '.' outside a comment stops it
+    const lint = async (s: string) => {
+      const i = s.split('\n').findIndex((l) => !l.trim().startsWith('#') && /[:.]/.test(l))
+      return i < 0 ? { ok: true, messages: 'OK' } : { ok: false, messages: `ERR: line ${i + 1}: unexpected character ':'` }
+    }
+    expect(await dropProse('Here is the model:\nb = box(80,60,5)\n\n1. **Base**: 80 mm wide\nThis makes a stand.', lint)).toBe(
+      '# Here is the model:\nb = box(80,60,5)\n\n# 1. **Base**: 80 mm wide\n# This makes a stand.',
+    )
+    // real code that's wrong stays, for the AI to fix
+    expect(await dropProse('for i in range(3):\n  b = box(1,1,1)', lint)).toBe('for i in range(3):\n  b = box(1,1,1)')
+    expect(withLine("ERR: line 2: unexpected character ':'", 'a = 1\nb = box(w: 1)')).toContain('Line 2 is:\nb = box(w: 1)')
+  })
+
+
   it('takes the script out of an AI’s answer', () => {
     expect(scriptFrom('Here you go:\n```sculta\nbox 40 30 20 | bevel 2\n```\nEnjoy')).toBe('box 40 30 20 | bevel 2')
     expect(scriptFrom('<think>hmm</think>box 1 1 1')).toBe('box 1 1 1')

@@ -41,11 +41,28 @@ function keepCursor(tr: Transaction, state: EditorState, at: At, newFrom: number
   return tr.setSelection(TextSelection.near(tr.doc.resolve(newFrom + off)))
 }
 
-/** The item with everything under it – its list too, when it was the only item in it. */
+/** The items nested under this one, which deleting it keeps (moved up into its place). */
+export function itemsUnder(node: PMNode): PMNode[] {
+  const kids: PMNode[] = []
+  node.forEach((c) => {
+    if (c.type.name === 'taskList') c.forEach((k) => void kids.push(k))
+  })
+  return kids
+}
+
+/**
+ * Just the item: what's nested under it moves up one level into its place.
+ * With nothing under it, its list goes too when it was the only item in it.
+ */
 export function deleteItem(state: EditorState, item: number): Transaction | null {
   const at = itemAt(state, item)
   if (!at) return null
   const tr = state.tr
+  const kids = itemsUnder(at.node)
+  if (kids.length) {
+    tr.replaceWith(at.from, at.to, kids)
+    return tr.setSelection(TextSelection.near(tr.doc.resolve(at.from + 2))).scrollIntoView()
+  }
   if (at.list.childCount > 1) tr.delete(at.from, at.to)
   else {
     // a list can't be empty: the whole list goes – and if it was all the note had, an empty line stays

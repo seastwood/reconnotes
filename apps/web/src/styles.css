@@ -8079,9 +8079,21 @@ button.ask-chat-title:disabled {
   border-radius: 9px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
+/* the + menu hangs from the tab bar's right edge, not from the + (which can sit
+   anywhere along it): never past the screen's edge */
+.ws-tabs .ws-menu-wrap {
+  position: static;
+}
 .ws-tabs .ws-menu {
-  left: 0;
-  right: auto;
+  left: auto;
+  right: 6px;
+  max-width: min(360px, calc(100% - 12px));
+  max-height: 70vh;
+  overflow-y: auto;
+}
+.ws-menu button small {
+  margin-left: auto;
+  padding-left: 8px;
 }
 .ws-menu button {
   background: none;
