@@ -1454,6 +1454,23 @@ export class AgentRegistry {
     )
   }
 
+  /** Agents that write text (not speech-to-text or embedding only): ones you can pick for a job ("Made by" on a 3D model). */
+  writers(): AgentConfig[] {
+    return this.agents().filter((a) => a.enabled && a.kind !== 'wyoming' && !(a.kind === 'openai' && SPEECH_MODEL.test(a.model)) && !EMBED_MODEL.test(a.model))
+  }
+
+  /** One agent you picked (no failover: you asked for that one). */
+  async runOne<T>(id: string, fn: (backend: Backend, agent: AgentConfig) => Promise<T>): Promise<{ result: T; agent: AgentConfig }> {
+    const agent = this.writers().find((a) => a.id === id)
+    if (!agent) throw new Error('The AI picked for this is gone or switched off: pick another under “Made by”.')
+    const limit = agentLimit.getStore()
+    if (limit && !limit(agent)) throw new Error(`${agent.name} isn’t one AI apps may use.`)
+    reportAgent(agent.model ? `${agent.name} (${agent.model})` : agent.name)
+    const result = await fn(makeBackend(agent), agent)
+    this.status.set(agent.id, { ...this.statusOf(agent.id), lastOkAt: Date.now() })
+    return { result, agent }
+  }
+
   recordProbe(id: string, r: ProbeResult) {
     const s = this.statusOf(id)
     this.status.set(id, r.ok ? { ...s, lastOkAt: Date.now(), lastError: null } : { ...s, lastError: r.message, lastErrorAt: Date.now() })

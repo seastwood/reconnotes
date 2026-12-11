@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Sculta } from '../src/sculta'
+import { consumedParts, Sculta } from '../src/sculta'
 
 // a stand-in for npm: "view" says the newest version; "install" lays out a package whose
 // sculta command works, unless the version is 9.9.9 (it installs, but doesn't run)
@@ -58,5 +58,12 @@ chmod +x "$prefix/node_modules/.bin/sculta-3d"
     expect(await s.status()).toMatchObject({ installed: '1.0.0', previous: '1.1.0' })
     s.setAuto(true)
     expect((await s.status()).auto).toBe(true)
+  })
+})
+
+describe('building every part', () => {
+  it('finds the parts that went into another part', () => {
+    expect(consumedParts("NOTE: --scene includes 2 consumed helper part(s) [back, seat]; prefix helpers with '_' or call del()")).toEqual(['back', 'seat'])
+    expect(consumedParts('OK [26ms] parts=1')).toEqual([])
   })
 })

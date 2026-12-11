@@ -10,6 +10,7 @@ import { saveBlob } from '../lib/files'
 import { NoteContext } from '../drawing/DrawingNode'
 import { tap } from './nodes'
 import { isFinished, useJobs } from '../lib/jobs'
+import { lastMaker, setLastMaker, useMakers } from '../lib/makers'
 
 const Viewer3d = lazy(() => import('./Viewer3d').then((m) => ({ default: m.Viewer3d })))
 
@@ -41,6 +42,8 @@ export const Model3dNode = Node.create({
   addAttributes() {
     return {
       modelId: { default: null },
+      /** who makes it ("Made by"): '' as Settings › AI says, an agent's id, or 'claude' (Claude Code on your plan) */
+      maker: { default: '' },
       title: { default: '' },
       script: { default: '' },
       glb: { default: '' },
@@ -62,13 +65,13 @@ export const Model3dNode = Node.create({
         tag: 'div[data-model3d]',
         getAttrs: (el) => {
           const d = (el as HTMLElement).dataset
-          return { modelId: newId(), title: d.title ?? '', script: d.script ?? '', glb: d.glb ?? '', png: d.png ?? '', versions: d.versions ?? '[]', status: '', since: '', job: '', error: '' }
+          return { modelId: newId(), maker: d.maker ?? '', title: d.title ?? '', script: d.script ?? '', glb: d.glb ?? '', png: d.png ?? '', versions: d.versions ?? '[]', status: '', since: '', job: '', error: '' }
         },
       },
     ]
   },
   renderHTML({ HTMLAttributes: h }) {
-    return ['div', mergeAttributes({ 'data-model3d': h.modelId, 'data-title': h.title, 'data-script': h.script, 'data-glb': h.glb, 'data-png': h.png, 'data-versions': h.versions })]
+    return ['div', mergeAttributes({ 'data-model3d': h.modelId, 'data-maker': h.maker, 'data-title': h.title, 'data-script': h.script, 'data-glb': h.glb, 'data-png': h.png, 'data-versions': h.versions })]
   },
   addNodeView() {
     return ReactNodeViewRenderer(Model3dView, {
@@ -82,7 +85,7 @@ export function insertModel3d(editor: Editor) {
   editor
     .chain()
     .focus()
-    .insertContent([{ type: 'model3d', attrs: { modelId: newId(), title: '', script: '', glb: '', png: '', status: '', error: '', versions: '[]' } }, { type: 'paragraph' }])
+    .insertContent([{ type: 'model3d', attrs: { modelId: newId(), maker: lastMaker(), title: '', script: '', glb: '', png: '', status: '', error: '', versions: '[]' } }, { type: 'paragraph' }])
     .run()
 }
 
@@ -118,7 +121,7 @@ const FORMATS = [
 
 function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
   const ctx = useContext(NoteContext)
-  const a = node.attrs as { modelId: string; title: string; script: string; glb: string; png: string; status: string; since: string; job: string; error: string; versions: string }
+  const a = node.attrs as { modelId: string; maker: string; title: string; script: string; glb: string; png: string; status: string; since: string; job: string; error: string; versions: string }
   // a read-only note: look, turn round and download – no changes
   const editable = editor.isEditable
   const job = useJobs((s) => (a.job ? (s.jobs.find((j) => j.id === a.job) ?? null) : null))
@@ -132,6 +135,7 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
   const png = useUrl(a.png)
   const glb = useUrl(a.glb)
   const [request, setRequest] = useState('')
+  const makers = useMakers()
   const [panel, setPanel] = useState<'3d' | 'script' | 'versions' | 'files' | null>(null)
   const [script, setScript] = useState(a.script)
   const [busy, setBusy] = useState<string | null>(null)
@@ -149,7 +153,7 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
     if (!ctx?.noteId) return
     updateAttributes({ status: 'working', since: String(Date.now()), error: '' })
     try {
-      const r = await api<{ jobId: string }>('POST', '/api/models3d/change', { noteId: ctx.noteId, modelId: a.modelId, title: a.title, ...body })
+      const r = await api<{ jobId: string }>('POST', '/api/models3d/change', { noteId: ctx.noteId, modelId: a.modelId, title: a.title, maker: a.maker, ...body })
       updateAttributes({ job: r.jobId })
       setRequest('')
     } catch (e) {
@@ -215,6 +219,28 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
             <Send size={15} />
           </button>
         </form>
+        )}
+        {editable && makers && makers.length > 0 && (
+          <label className="model3d-maker">
+            Made by
+            <select
+              value={a.maker}
+              disabled={working}
+              onChange={(e) => {
+                updateAttributes({ maker: e.target.value })
+                setLastMaker(e.target.value)
+              }}
+            >
+              <option value="">Your AI (as in Settings › AI)</option>
+              {makers.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                  {m.model ? ` · ${m.model}` : ''}
+                </option>
+              ))}
+              {a.maker && !makers.some((m) => m.id === a.maker) && <option value={a.maker}>(gone – pick another)</option>}
+            </select>
+          </label>
         )}
         {!empty && (
           <div className="model3d-tools">

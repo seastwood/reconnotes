@@ -23,6 +23,10 @@ describe('3D model pieces', () => {
     // real code that's wrong stays, for the AI to fix
     expect(await dropProse('for i in range(3):\n  b = box(1,1,1)', lint)).toBe('for i in range(3):\n  b = box(1,1,1)')
     expect(withLine("ERR: line 2: unexpected character ':'", 'a = 1\nb = box(w: 1)')).toContain('Line 2 is:\nb = box(w: 1)')
+    // a name used before it's made: the names there are, and how to make it
+    const u = withLine("ERR: line 4: unknown identifier 'chair'", 'units("mm")\nseat = box(1,1,1)\n_leg = cyl(1,1)\nchair | add(seat)')
+    expect(u).toContain('the names made before that line are: seat, _leg')
+    expect(u).toContain('chair = seat | add(_leg)')
   })
 
 
@@ -47,6 +51,11 @@ describe('3D model pieces', () => {
     expect(p).toContain('box 10 10 10')
     expect(p).toContain('make it taller')
     expect(p).toContain('dangling |')
+    // a new model gets an example that builds and the rules small models miss
+    const n = scriptPrompt('SPEC', 'a curvy chair', '')
+    expect(n).toContain('units("mm")')
+    expect(n).toContain('only use a name after the line that makes it')
+    expect(p).not.toContain('An example that builds')
   })
 })
 
@@ -142,6 +151,18 @@ done
     expect(r.status).toBe(200)
     expect(r.headers.get('content-disposition')).toContain('Phone stand.stl')
     expect(await r.text()).toBe('model:box 1 2 3')
+  })
+
+  it('is made by the AI picked under “Made by”', async () => {
+    const r = await fetch(`${base}/api/models3d/makers`, { headers: { Authorization: `Bearer ${TOKEN}` } })
+    const { makers } = (await r.json()) as { makers: { id: string }[] }
+    // no terminal set up here: Claude on your plan isn't offered
+    expect(makers.some((m) => m.id === 'claude')).toBe(false)
+    expect((await call('/api/models3d/change', { noteId: NOTE, modelId: 'model0000000001', request: 'taller', maker: '../x' })).status).toBe(400)
+    // an agent that's gone: said, not some other AI used instead
+    expect((await call('/api/models3d/change', { noteId: NOTE, modelId: 'model0000000001', request: 'taller', maker: 'goneagent0000001' })).status).toBe(202)
+    for (let i = 0; i < 100 && model().status !== 'error'; i++) await new Promise((r) => setTimeout(r, 50))
+    expect(model().error).toContain('gone or switched off')
   })
 
   it('leaves a command of your own (RECON_SCULTA) alone', async () => {

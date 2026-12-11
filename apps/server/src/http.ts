@@ -44,7 +44,7 @@ import { ProjectError, Projects } from './projects'
 import { GithubLoginFlow } from './githubLogin'
 import { checkWorkspace } from './workspaceCheck'
 import { AutomationError, Automations, DEFAULT_PROMPT, engineEnv, type Engine } from './automations'
-import { Models3d } from './models3d'
+import { CLAUDE_CODE, Models3d } from './models3d'
 import { refreshMeta } from './aiTaskWrite'
 import { markdownToNodes } from './importNotes'
 import { FORMATS, type Format } from './sculta'
@@ -145,7 +145,24 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   const automations = new Automations({ store, sync, keys: agentKeys, ssh: userSsh, projects, notifier, ready: () => Boolean(terminal.user), engines })
   automations.start()
   // 3D models in notes (models3d.ts): your AI writes Sculta scripts, Sculta builds them
-  const models3d = new Models3d({ store, sync, ai, jobs, dataDir: config.dataDir, yourAi })
+  const models3d = new Models3d({
+    store,
+    sync,
+    ai,
+    jobs,
+    dataDir: config.dataDir,
+    yourAi,
+    // "Made by: Claude": Claude Code on your plan, as the terminal's user – one answer, no tools, the prompt on stdin
+    claudeCode: async (prompt) => {
+      if (!terminal.user) throw new Error('Claude needs the terminal set up on the server (Settings › Sync › Terminal).')
+      const r = await userSsh.exec(
+        `cd && command -v claude >/dev/null || { echo 'Claude Code isn’t installed for the terminal’s user.' >&2; exit 127; }; claude -p --max-turns 1 --tools '' --output-format text`,
+        { input: prompt, timeoutMs: 5 * 60_000 },
+      )
+      if (r.code !== 0 || !r.stdout.trim()) throw new Error(`Claude Code: ${(r.stderr || r.stdout).trim().slice(0, 300) || 'no answer'}`)
+      return r.stdout
+    },
+  })
   models3d.register()
   // a shell on the server in the app: off unless the server's configuration switches it on (terminal.ts)
   const terminal = new Terminal(
@@ -329,8 +346,23 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     json(res, r.code === 0 ? 200 : 502, { output: (r.stdout + r.stderr).trim(), claude: await claudeCodeStatus() })
   })
   // a new model, described: at the end of a note, or in a new note of its own (in a folder, or none) – "Make it in 3D" in Ask
+  // who can make a model ("Made by"): your AI agents that write text, and Claude on your plan when the terminal is set up
+  route('GET', '/api/models3d/makers', async (_req, res) => {
+    json(res, 200, {
+      makers: [
+        ...ai.agents.writers().map((a) => ({ id: a.id, name: a.name, model: a.model })),
+        ...(terminal.user ? [{ id: CLAUDE_CODE, name: 'Claude', model: 'your Claude plan' }] : []),
+      ],
+    })
+  })
+  const makerOf = (v: unknown): string => {
+    const m = typeof v === 'string' ? v : ''
+    if (m && m !== CLAUDE_CODE && !/^[a-z0-9]{8,64}$/.test(m)) throw new HttpError(400, 'Say who makes it.')
+    return m
+  }
   route('POST', '/api/models3d/add', async (req, res) => {
-    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string }>(req)
+    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string }>(req)
+    const maker = makerOf(b.maker)
     const request = String(b.request ?? '').trim().slice(0, 4000)
     if (!request) throw new HttpError(400, 'Say what to make.')
     const rules = folderRules(listFolders(sync.getDoc(WORKSPACE_DOC)!))
@@ -348,12 +380,13 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       await sync.change(WORKSPACE_DOC, (ws) => void (noteId = createNote(ws, { title, folderId })))
       await sync.change(noteDocName(noteId), (doc) => void getContent(doc).insert(0, markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })))
     }
-    const r = await models3d.add(noteId, { request, title: String(b.title ?? '').slice(0, 80) }, { device: deviceName(req) })
+    const r = await models3d.add(noteId, { request, title: String(b.title ?? '').slice(0, 80), maker }, { device: deviceName(req) })
     await refreshMeta({ sync }, noteId, true)
     json(res, 202, { ...r, noteId })
   })
   route('POST', '/api/models3d/change', async (req, res) => {
-    const b = await readJson<{ noteId?: string; modelId?: string; request?: string; script?: string; title?: string }>(req)
+    const b = await readJson<{ noteId?: string; modelId?: string; request?: string; script?: string; title?: string; maker?: string }>(req)
+    const maker = makerOf(b.maker)
     const noteId = String(b.noteId ?? '')
     const modelId = String(b.modelId ?? '')
     if (!/^[a-z0-9]{8,64}$/.test(noteId) || !/^[a-z0-9]{8,64}$/.test(modelId)) throw new HttpError(400, 'Say which note and model.')
@@ -362,7 +395,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     const meta = sync.noteMeta().get(noteId)
     if (!meta) throw new HttpError(404, 'No such note.')
     if (noteReadOnly(meta, folderRules(listFolders(sync.getDoc(WORKSPACE_DOC)!))).readOnly) throw new HttpError(409, 'This note is read only.')
-    json(res, 202, { jobId: models3d.change(noteId, modelId, { request: b.request, script: b.script, title: b.title }, { device: deviceName(req) }) })
+    json(res, 202, { jobId: models3d.change(noteId, modelId, { request: b.request, script: b.script, title: b.title, maker }, { device: deviceName(req) }) })
   })
   route('POST', '/api/models3d/export', async (req, res) => {
     const b = await readJson<{ script?: string; format?: string; name?: string }>(req)

@@ -2,7 +2,7 @@ import * as Y from 'yjs'
 import { getContent, newId, noteDocName } from '@reconnotes/core'
 import type { Ai } from './ai'
 import type { Jobs } from './jobs'
-import { JobCancelledError, jobSignal, reportProgress } from './jobs'
+import { JobCancelledError, jobSignal, reportAgent, reportProgress } from './jobs'
 import type { YourAi } from './yourAi'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
@@ -29,6 +29,8 @@ import { log } from './log'
 export const MODEL_NODE = 'model3d'
 const MAX_VERSIONS = 25
 const TRIES = 3
+/** "Made by": Claude Code on your Claude plan (else an agent's id, or '' for Settings › AI) */
+export const CLAUDE_CODE = 'claude'
 
 export interface ModelVersion {
   script: string
@@ -149,21 +151,51 @@ export async function dropProse(script: string, lint: (s: string) => Promise<{ o
   return lines.join('\n')
 }
 
-/** Sculta's messages, with the line it names quoted: small models can't count lines. */
+/** The part names a script makes before a line (`seat = …`, `_leg = …`). */
+function namesBefore(lines: string[], n: number): string[] {
+  const names = lines.slice(0, n).map((l) => /^\s*([A-Za-z_]\w*)\s*=(?!=)/.exec(l)?.[1]).filter((s): s is string => Boolean(s))
+  return [...new Set(names)]
+}
+
+/**
+ * Sculta's messages, with the line it names quoted: small models can't count
+ * lines. A name used before it's made ("unknown identifier 'chair'": `chair | add(seat)`)
+ * also gets the names there are and how to make a new part.
+ */
 export function withLine(messages: string, script: string): string {
   const m = /line (\d+):/.exec(messages)
-  const line = m ? script.split('\n')[Number(m[1]) - 1] : undefined
-  return line === undefined ? messages : `${messages}\n\nLine ${m![1]} is:\n${line}`
+  const lines = script.split('\n')
+  const line = m ? lines[Number(m[1]) - 1] : undefined
+  if (line === undefined) return messages
+  let out = `${messages}\n\nLine ${m![1]} is:\n${line}`
+  const unknown = /unknown identifier '([^']+)'/.exec(messages)
+  if (unknown) {
+    const names = namesBefore(lines, Number(m![1]) - 1)
+    out += `\n\n'${unknown[1]}' is used there before anything is assigned to it. Every part must first be made with a line \`name = shape(...) | ...\`${names.length ? `; the names made before that line are: ${names.join(', ')}` : ''}. To join parts into one, write e.g. \`${unknown[1]} = ${names[0] ?? 'seat'} | add(${names[1] ?? 'box(...)'})\` – or just leave them as separate parts: all of them are shown.`
+  }
+  return out
 }
+
+/** A short script that builds, for small models to follow (a table, not what's usually asked for). */
+const EXAMPLE = `units("mm")
+# a round side table, 500 mm tall: each part on its own line, name = shape | changes
+top = cyl(250, 24, segs=64, z0=476) | bevel(top_rim, 6)
+# a curved leg along a bezier curve; a name starting with _ is a helper, not shown
+_leg = tube(bezier([(60,0,0),(180,0,150),(40,0,330),(90,0,476)]), r=14)
+legs = _leg | radial(3, r=0)
+ring = torus(100, 8, at=(0,0,160))`
 
 export function scriptPrompt(spec: string, request: string, current: string, failed?: { script: string; messages: string }): string {
   return [
     'You write 3D models in Sculta-Pipe, the modelling language of Sculta (a headless 3D modelling engine). Sizes are in millimetres unless asked otherwise.',
     spec ? `The language, as Sculta describes it:\n\n${spec}` : 'Write Sculta-Pipe: a pipeline of operations joined by |, e.g. `box 40 30 20 | bevel 2 | shell 2`.',
+    current
+      ? ''
+      : `An example that builds:\n\n\`\`\`sculta\n${EXAMPLE}\n\`\`\`\n\nRules: start with units("mm"). Make each part on its own line as \`name = shape(...) | change | change\`, and only use a name after the line that makes it. Every part is shown together, so a model can be several parts (seat, back, legs). Place parts with at=(x,y,z) or z0=; Z is up. For curves and organic shapes use tube(bezier([...]), r=), sweep, revolve, loft, deform("bend", ...), subsurf and bevel.`,
     current ? `The model's script now:\n\n\`\`\`sculta\n${current}\n\`\`\`\n\nChange it as asked, keeping the rest as it is:` : 'Make this model:',
     request,
     failed ? `Your last script:\n\n\`\`\`sculta\n${failed.script}\n\`\`\`\n\nSculta couldn't build it. It said:\n\n${failed.messages}\n\nFix the script.` : '',
-    'Answer with only the whole script, in one ```sculta block: no words before or after it, and no backticks inside it. Comments start with # (never //). Arguments are name=value (never name: value). No Python-style blocks ending in ":" – loops are [expr for i in range(n)] and functions def f(a=1)=expr.',
+    'Answer with only the whole script, in one ```sculta block: no words before or after it, and no backticks inside it. Comments start with # (never //). Arguments are name=value (never name: value). No Python-style blocks ending in ":" – loops are [expr for i in range(n)] and functions def f(a=1)=expr. No ** (write x*x).',
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -173,7 +205,16 @@ export class Models3d {
   readonly sculta: Sculta
 
   constructor(
-    private ctx: { store: Store; sync: SyncEngine; ai: Ai; jobs: Jobs; dataDir: string; yourAi?: YourAi },
+    private ctx: {
+      store: Store
+      sync: SyncEngine
+      ai: Ai
+      jobs: Jobs
+      dataDir: string
+      yourAi?: YourAi
+      /** Claude Code on your Claude plan, as the terminal's user: one answer, no tools (null: not set up) */
+      claudeCode?: (prompt: string) => Promise<string>
+    },
   ) {
     this.sculta = new Sculta(ctx.dataDir, {
       get: () => ({ auto: ctx.store.getSetting<{ auto: boolean }>('addons.sculta')?.auto ?? false }),
@@ -187,6 +228,7 @@ export class Models3d {
       const noteId = String(job.input.noteId ?? '')
       const modelId = String(job.input.modelId ?? '')
       const request = String(job.input.request ?? '').trim().slice(0, 4000)
+      const maker = typeof job.input.maker === 'string' ? job.input.maker : ''
       // AI apps over MCP sometimes send the script still in its ``` fence
       const given = typeof job.input.script === 'string' ? job.input.script.slice(0, 100_000) : null
       const handScript = given !== null && given.includes('`') ? scriptFrom(given) : given
@@ -196,7 +238,8 @@ export class Models3d {
       try {
         // asked by an AI app: only on the agents apps may use (your own, unless you allow others)
         const keyId = typeof job.input.keyId === 'string' ? job.input.keyId : null
-        const go = () => this.make(noteId, modelId, request, handScript)
+        // (an AI app gets your AI as you've set it up, not Claude on your plan)
+        const go = () => this.make(noteId, modelId, request, handScript, keyId ? '' : maker)
         const r = keyId && this.ctx.yourAi ? await this.ctx.yourAi.asApp(go) : await go()
         return { result: { modelId, tries: r.tries }, agent: r.by }
       } catch (e) {
@@ -222,7 +265,7 @@ export class Models3d {
   }
 
   /** Write (or take) the script, build it, keep the files and put the new version in the note. */
-  private async make(noteId: string, modelId: string, request: string, handScript: string | null): Promise<{ tries: number; by: string }> {
+  private async make(noteId: string, modelId: string, request: string, handScript: string | null, maker = ''): Promise<{ tries: number; by: string }> {
     const doc = this.ctx.sync.getDoc(noteDocName(noteId))
     const el = doc ? findModel(doc, modelId) : null
     if (!el) throw new Error('That 3D model isn’t in the note any more.')
@@ -240,7 +283,7 @@ export class Models3d {
         tries++
         reportProgress(tries === 1 ? 'Writing the model…' : `Fixing the model (try ${tries} of ${TRIES})…`)
         this.check()
-        const { text, agent } = await this.ctx.ai.writeCode(scriptPrompt(spec, request, current.script, failed))
+        const { text, agent } = await this.write(scriptPrompt(spec, request, current.script, failed), maker)
         by = agent
         script = tidyScript(scriptFrom(text))
         script = await dropProse(script, (s) => this.sculta.lint(s)).catch(() => script)
@@ -267,6 +310,14 @@ export class Models3d {
     return { tries, by }
   }
 
+  /** The script from whoever was picked under "Made by": Claude Code on your plan, one of your AI agents, or as Settings › AI says. */
+  private async write(prompt: string, maker: string): Promise<{ text: string; agent: string }> {
+    if (maker !== CLAUDE_CODE) return this.ctx.ai.writeCode(prompt, maker || undefined)
+    if (!this.ctx.claudeCode) throw new Error('Claude Code isn’t set up on the server: it runs as the terminal’s user (Workspace).')
+    reportAgent('Claude (your Claude plan)')
+    return { text: await this.ctx.claudeCode(prompt), agent: 'Claude' }
+  }
+
   private keep(data: Buffer, format: Format, title: string): string {
     const id = newId()
     const name = `${title.replace(/[^\w -]+/g, '').trim().slice(0, 60) || 'model'}.${format}`
@@ -275,12 +326,12 @@ export class Models3d {
   }
 
   /** A new model at the end of a note; it's made by a job (your AI writes it, or the script given is built). */
-  async add(noteId: string, o: { title?: string; request?: string; script?: string }, origin: { device?: string | null; keyId?: string } = {}): Promise<{ modelId: string; jobId: string }> {
+  async add(noteId: string, o: { title?: string; request?: string; script?: string; maker?: string }, origin: { device?: string | null; keyId?: string } = {}): Promise<{ modelId: string; jobId: string }> {
     const modelId = newId()
     let ok = false
     await this.ctx.sync.change(noteDocName(noteId), (doc) => {
       const el = new Y.XmlElement(MODEL_NODE)
-      for (const [k, v] of Object.entries({ modelId, title: o.title ?? '', script: '', glb: '', png: '', status: 'working', since: String(Date.now()), error: '', versions: '[]' })) el.setAttribute(k, v)
+      for (const [k, v] of Object.entries({ modelId, maker: o.maker ?? '', title: o.title ?? '', script: '', glb: '', png: '', status: 'working', since: String(Date.now()), error: '', versions: '[]' })) el.setAttribute(k, v)
       const content = getContent(doc)
       content.insert(content.length, [el, new Y.XmlElement('paragraph')])
       ok = true
@@ -290,12 +341,12 @@ export class Models3d {
   }
 
   /** A change to a model: described (your AI rewrites the script) or a new script. Returns the job's id. */
-  change(noteId: string, modelId: string, o: { request?: string; script?: string; title?: string }, origin: { device?: string | null; keyId?: string } = {}): string {
+  change(noteId: string, modelId: string, o: { request?: string; script?: string; title?: string; maker?: string }, origin: { device?: string | null; keyId?: string } = {}): string {
     const job = this.ctx.jobs.submit({
       kind: 'model3d',
       title: o.title || o.request?.slice(0, 60) || '3D model',
       noteId,
-      input: { noteId, modelId, request: o.request ?? '', ...(typeof o.script === 'string' ? { script: o.script } : {}), ...(origin.keyId ? { keyId: origin.keyId } : {}) },
+      input: { noteId, modelId, request: o.request ?? '', ...(o.maker ? { maker: o.maker } : {}), ...(typeof o.script === 'string' ? { script: o.script } : {}), ...(origin.keyId ? { keyId: origin.keyId } : {}) },
       device: origin.device ?? null,
     })
     // the note shows it working (and which job), whoever asked – an AI app too

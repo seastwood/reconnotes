@@ -18,6 +18,7 @@ import { SaveAsNoteDialog } from './SaveAsNoteDialog'
 import { useNoteReadOnly } from '../lib/readOnly'
 import { api } from '../lib/api'
 import { showToast } from '../lib/toast'
+import { lastMaker } from '../lib/makers'
 import type { TurnToSave } from '../lib/askToNote'
 
 /**
@@ -350,6 +351,7 @@ function AskChat({
       try {
         const r = await api<{ noteId: string }>('POST', '/api/models3d/add', {
           request: question,
+          maker: lastMaker(),
           ...(canEdit ? { noteId: target.noteId } : { folderId: target.folderId ?? (target.noteId ? current?.folderId : null) ?? null }),
         })
         showToast(canEdit ? 'Making the 3D model at the end of this note: it shows there as it’s built.' : 'Making the 3D model in a new note: it shows there as it’s built.')

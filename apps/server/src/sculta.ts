@@ -29,6 +29,12 @@ export interface Built {
   files: Partial<Record<Format, Buffer>>
 }
 
+/** "NOTE: --scene includes 2 consumed helper part(s) [seat, back]" → ['seat', 'back'] */
+export function consumedParts(out: string): string[] {
+  const m = /consumed helper part\(s\) \[([^\]]*)\]/.exec(out)
+  return m ? m[1].split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z]\w*$/.test(s)) : []
+}
+
 const TIMEOUT = 90_000
 const SPEC_MAX = 16_000
 
@@ -254,11 +260,18 @@ export class Sculta {
   async build(script: string, formats: Format[] = ['glb', 'png']): Promise<Built> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnotes-sculta-'))
     try {
-      fs.writeFileSync(path.join(dir, 'model.sculta'), script)
-      const args = ['eval', '--strict']
+      // --scene: every part (seat, back, legs…) – without it only the last one comes out
+      const args = ['eval', '--strict', '--scene']
       for (const f of formats) args.push(...(f === 'png' ? ['--render', 'model.png'] : ['--out', `model.${f}`]))
       args.push('model.sculta')
-      const r = await exec(await this.command(), args, { cwd: dir })
+      fs.writeFileSync(path.join(dir, 'model.sculta'), script)
+      let r = await exec(await this.command(), args, { cwd: dir })
+      // parts that were added into another part would come out twice: left out
+      const used = consumedParts(r.out)
+      if (r.code === 0 && used.length) {
+        fs.writeFileSync(path.join(dir, 'model.sculta'), `${script}\n${used.map((p) => `del(${JSON.stringify(p)})`).join('\n')}\n`)
+        r = await exec(await this.command(), args, { cwd: dir })
+      }
       const files: Built['files'] = {}
       for (const f of formats) {
         const p = path.join(dir, `model.${f}`)

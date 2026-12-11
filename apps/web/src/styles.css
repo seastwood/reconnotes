@@ -9034,6 +9034,24 @@ body.col-resizing .ws-dock-resizer {
   background: transparent;
   color: inherit;
 }
+.model3d-maker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.model3d-maker select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 16px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text, inherit);
+}
 .model3d-ask button,
 .model3d-tools button,
 .model3d-files button,

@@ -598,11 +598,11 @@ ${partNotes.join('\n\n')}
    * (which drops repeated lines and words: in code they're often meant). Only its thinking comes off.
    */
   /** Code (a 3D model's script) from a prompt: the "3D models" agents, else those for Ask your notes, else Compile. */
-  async writeCode(prompt: string): Promise<{ text: string; agent: string }> {
+  /** `agentId`: that agent only (picked under "Made by") */
+  async writeCode(prompt: string, agentId?: string): Promise<{ text: string; agent: string }> {
     const task = this.agents.available('model3d') ? 'model3d' : this.agents.available('ask') ? 'ask' : 'compile'
-    const { result, agent } = await this.agents.run(task, async (backend) =>
-      (await backend.generate([{ text: prompt }], 3000, { think: false })).replace(/<think>[\s\S]*?<\/think>/g, '').trim(),
-    )
+    const write = async (backend: Backend) => (await backend.generate([{ text: prompt }], 3000, { think: false })).replace(/<think>[\s\S]*?<\/think>/g, '').trim()
+    const { result, agent } = agentId ? await this.agents.runOne(agentId, write) : await this.agents.run(task, write)
     return { text: result, agent: agent.name }
   }
 
