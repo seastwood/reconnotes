@@ -32,6 +32,37 @@ export function Viewer3d({ url }: { url: string }) {
     const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100_000)
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
+    // In a note the model's block can be dragged to move it (ProseMirror: draggable). Pressing on the
+    // model must turn it, not pick up the block. A native drag would also swallow the pointerup, so
+    // the model kept turning after letting go until the next click. While a button is down on the
+    // model, the blocks around it aren't draggable, and a drag that starts anyway is cancelled.
+    const canvas = renderer.domElement
+    canvas.draggable = false
+    let held: HTMLElement[] = []
+    const release = () => {
+      held.forEach((x) => x.setAttribute('draggable', 'true'))
+      held = []
+      window.removeEventListener('pointerup', release, true)
+      window.removeEventListener('pointercancel', release, true)
+    }
+    const press = () => {
+      release()
+      for (let x = el.parentElement; x; x = x.parentElement) {
+        if (x.getAttribute('draggable') === 'true') {
+          x.setAttribute('draggable', 'false')
+          held.push(x)
+        }
+        if (x.classList.contains('ProseMirror')) break
+      }
+      window.addEventListener('pointerup', release, true)
+      window.addEventListener('pointercancel', release, true)
+    }
+    const noDrag = (e: DragEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    canvas.addEventListener('pointerdown', press, true)
+    el.addEventListener('dragstart', noDrag)
     let frame = 0
     let disposed = false
     const draw = () => {
@@ -82,6 +113,9 @@ export function Viewer3d({ url }: { url: string }) {
       if (frame) cancelAnimationFrame(frame)
       ro.disconnect()
       controls.dispose()
+      release()
+      canvas.removeEventListener('pointerdown', press, true)
+      el.removeEventListener('dragstart', noDrag)
       model?.traverse((o) => {
         const m = o as THREE.Mesh
         m.geometry?.dispose()

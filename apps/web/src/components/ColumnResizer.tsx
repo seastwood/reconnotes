@@ -34,8 +34,9 @@ export function ColumnResizer({ name, label }: { name: ColumnVar; label: string 
     handle.setPointerCapture(e.pointerId)
     const startX = e.clientX
     const startW = col.getBoundingClientRect().width
-    // the note keeps its room: what the other columns and the chat take is left alone
-    const others = [...app.querySelectorAll<HTMLElement>('.panel-sidebar, .panel-list, .ask-dock')].filter((x) => !x.contains(col)).reduce((w, x) => w + x.getBoundingClientRect().width, 0)
+    // the note keeps its room: what the other columns and the chat take is left alone (not
+    // what's stacked in this column: see StackColumn)
+    const others = [...app.querySelectorAll<HTMLElement>('.panel-sidebar, .panel-list, .ask-dock')].filter((x) => !x.contains(col) && !col.contains(x)).reduce((w, x) => w + x.getBoundingClientRect().width, 0)
     const [lo, hi] = LIMITS[name]
     const max = Math.max(lo, Math.min(hi, app.clientWidth - others - NOTE_MIN))
     let w = startW

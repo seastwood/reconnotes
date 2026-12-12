@@ -44,7 +44,7 @@ import { ProjectError, Projects } from './projects'
 import { GithubLoginFlow } from './githubLogin'
 import { checkWorkspace } from './workspaceCheck'
 import { AutomationError, Automations, DEFAULT_PROMPT, engineEnv, type Engine } from './automations'
-import { CLAUDE_CODE, Models3d } from './models3d'
+import { CLAUDE_CODE, Models3d, aboutOf } from './models3d'
 import { refreshMeta } from './aiTaskWrite'
 import { markdownToNodes } from './importNotes'
 import { FORMATS, type Format } from './sculta'
@@ -161,6 +161,19 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       )
       if (r.code !== 0 || !r.stdout.trim()) throw new Error(`Claude Code: ${(r.stderr || r.stdout).trim().slice(0, 300) || 'no answer'}`)
       return r.stdout
+    },
+    // "based on this game manual, make a robot…": the notes read the way Ask reads them, for what the model must be
+    brief: async (request, about) => {
+      const r = await askNotes(
+        store,
+        sync,
+        ai,
+        `I'm about to design this as a 3D model: “${request}”. From these notes, list what the design must meet and do: size limits (with units), rules and limits it must keep to, the jobs it must do and the objects it must handle (with their sizes). Then say in 3–6 lines what the object should be made of, as parts (shape, size, where each sits). A plain list, facts only, no introduction.`,
+        sync.meaning,
+        {},
+        { notes: about.notes, unlocked: about.unlocked, folders: [] },
+      )
+      return { text: r.answer, agent: r.agent }
     },
   })
   models3d.register()
@@ -362,7 +375,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     return m
   }
   route('POST', '/api/models3d/add', async (req, res) => {
-    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string; refs?: string[] }>(req)
+    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string; refs?: string[]; about?: unknown }>(req)
     const maker = makerOf(b.maker)
     const request = String(b.request ?? '').trim().slice(0, 4000)
     if (!request) throw new HttpError(400, 'Say what to make.')
@@ -381,7 +394,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       await sync.change(WORKSPACE_DOC, (ws) => void (noteId = createNote(ws, { title, folderId })))
       await sync.change(noteDocName(noteId), (doc) => void getContent(doc).insert(0, markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })))
     }
-    const r = await models3d.add(noteId, { request, title: String(b.title ?? '').slice(0, 80), maker, refs: b.refs }, { device: deviceName(req) })
+    const r = await models3d.add(noteId, { request, title: String(b.title ?? '').slice(0, 80), maker, refs: b.refs, about: aboutOf(b.about) }, { device: deviceName(req) })
     await refreshMeta({ sync }, noteId, true)
     json(res, 202, { ...r, noteId })
   })

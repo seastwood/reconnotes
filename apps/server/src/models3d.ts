@@ -46,6 +46,18 @@ export interface ModelVersion {
 
 /** Reference pictures for a model: attachment ids, at most this many. */
 export const MAX_REFS = 4
+/** The notes a model is designed from ("based on this game manual, make…"): their ids, and the locked folders unlocked by the asker. */
+export interface ModelAbout {
+  notes: string[]
+  unlocked: string[]
+}
+const ids = (v: unknown, max: number): string[] => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && /^[a-z0-9]{8,64}$/.test(x)))].slice(0, max) : [])
+export const aboutOf = (v: unknown): ModelAbout | null => {
+  const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
+  const notes = ids(o.notes, 8)
+  return notes.length ? { notes, unlocked: ids(o.unlocked, 50) } : null
+}
+
 export const refsOf = (v: unknown): string[] =>
   Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && /^[a-z0-9_-]{8,64}$/i.test(x)))].slice(0, MAX_REFS) : []
 
@@ -817,6 +829,8 @@ export class Models3d {
       yourAi?: YourAi
       /** Claude Code on your Claude plan, as the terminal's user: one answer, no tools (null: not set up) */
       claudeCode?: (prompt: string) => Promise<string>
+      /** what the notes say a model must be (sizes, rules, what it must do), read from them like Ask does */
+      brief?: (request: string, about: ModelAbout) => Promise<{ text: string; agent: string }>
     },
   ) {
     this.sculta = new Sculta(ctx.dataDir, {
@@ -833,6 +847,7 @@ export class Models3d {
       const request = String(job.input.request ?? '').trim().slice(0, 4000)
       const maker = typeof job.input.maker === 'string' ? job.input.maker : ''
       const refs = refsOf(job.input.refs)
+      const about = aboutOf(job.input.about)
       // AI apps over MCP sometimes send the script still in its ``` fence
       const given = typeof job.input.script === 'string' ? job.input.script.slice(0, 100_000) : null
       const handScript = given !== null && given.includes('`') ? scriptFrom(given) : given
@@ -843,7 +858,7 @@ export class Models3d {
         // asked by an AI app: only on the agents apps may use (your own, unless you allow others)
         const keyId = typeof job.input.keyId === 'string' ? job.input.keyId : null
         // (an AI app gets your AI as you've set it up, not Claude on your plan)
-        const go = () => this.make(noteId, modelId, request, handScript, keyId ? '' : maker, refs)
+        const go = () => this.make(noteId, modelId, request, handScript, keyId ? '' : maker, refs, about)
         const r = keyId && this.ctx.yourAi ? await this.ctx.yourAi.asApp(go) : await go()
         return { result: { modelId, tries: r.tries }, agent: r.by }
       } catch (e) {
@@ -869,7 +884,7 @@ export class Models3d {
   }
 
   /** Write (or take) the script, build it, keep the files and put the new version in the note. */
-  private async make(noteId: string, modelId: string, request: string, handScript: string | null, maker = '', refs: string[] = []): Promise<{ tries: number; by: string }> {
+  private async make(noteId: string, modelId: string, request: string, handScript: string | null, maker = '', refs: string[] = [], about: ModelAbout | null = null): Promise<{ tries: number; by: string }> {
     const doc = this.ctx.sync.getDoc(noteDocName(noteId))
     const el = doc ? findModel(doc, modelId) : null
     if (!el) throw new Error('That 3D model isn’t in the note any more.')
@@ -884,6 +899,19 @@ export class Models3d {
       const spec = await this.sculta.spec().catch(() => '')
       // pictures of what it should look like: described in words for the AI that writes it
       let asked = request
+      // "based on this game manual, make a robot…": what the notes ask of it, in words, for the AI that designs it
+      if (about && this.ctx.brief) {
+        reportProgress('Reading your notes for what it needs…')
+        const b = await this.ctx.brief(request, about).catch((e: Error) => {
+          log.warn(`3D model: reading the notes failed: ${e.message}`)
+          return null
+        })
+        this.check()
+        if (b?.text.trim()) {
+          log.info(`3D model: requirements from the notes (${b.agent}):\n${b.text}`)
+          asked = `${asked}\n\nWhat it must be and do, from the user's notes (design to this; turn inches into mm, 1 in = 25.4 mm):\n${b.text.trim().slice(0, 3000)}`
+        }
+      }
       if (refs.length) {
         reportProgress(refs.length > 1 ? 'Looking at your pictures…' : 'Looking at your picture…')
         const pictures = refs.map((id) => {
@@ -894,7 +922,7 @@ export class Models3d {
         const seen = await this.ctx.ai.describeForModel(pictures, request)
         this.check()
         log.info(`3D model: pictures described by ${seen.agent}:\n${seen.text}`)
-        asked = `${request}\n\nWhat it should look like, from ${refs.length > 1 ? 'the reference pictures' : 'a reference picture'} (follow it):\n${seen.text}`
+        asked = `${asked}\n\nWhat it should look like, from ${refs.length > 1 ? 'the reference pictures' : 'a reference picture'} (follow it):\n${seen.text}`
       }
       const r = await designModel({
         sculta: this.sculta,
@@ -943,7 +971,7 @@ export class Models3d {
   }
 
   /** A new model at the end of a note; it's made by a job (your AI writes it, or the script given is built). */
-  async add(noteId: string, o: { title?: string; request?: string; script?: string; maker?: string; refs?: string[] }, origin: { device?: string | null; keyId?: string } = {}): Promise<{ modelId: string; jobId: string }> {
+  async add(noteId: string, o: { title?: string; request?: string; script?: string; maker?: string; refs?: string[]; about?: ModelAbout | null }, origin: { device?: string | null; keyId?: string } = {}): Promise<{ modelId: string; jobId: string }> {
     const modelId = newId()
     let ok = false
     await this.ctx.sync.change(noteDocName(noteId), (doc) => {
@@ -958,12 +986,12 @@ export class Models3d {
   }
 
   /** A change to a model: described (your AI rewrites the script) or a new script. Returns the job's id. */
-  change(noteId: string, modelId: string, o: { request?: string; script?: string; title?: string; maker?: string; refs?: string[] }, origin: { device?: string | null; keyId?: string } = {}): string {
+  change(noteId: string, modelId: string, o: { request?: string; script?: string; title?: string; maker?: string; refs?: string[]; about?: ModelAbout | null }, origin: { device?: string | null; keyId?: string } = {}): string {
     const job = this.ctx.jobs.submit({
       kind: 'model3d',
       title: o.title || o.request?.slice(0, 60) || '3D model',
       noteId,
-      input: { noteId, modelId, request: o.request ?? '', ...(o.maker ? { maker: o.maker } : {}), ...(refsOf(o.refs).length ? { refs: refsOf(o.refs) } : {}), ...(typeof o.script === 'string' ? { script: o.script } : {}), ...(origin.keyId ? { keyId: origin.keyId } : {}) },
+      input: { noteId, modelId, request: o.request ?? '', ...(o.maker ? { maker: o.maker } : {}), ...(refsOf(o.refs).length ? { refs: refsOf(o.refs) } : {}), ...(aboutOf(o.about) ? { about: aboutOf(o.about) } : {}), ...(typeof o.script === 'string' ? { script: o.script } : {}), ...(origin.keyId ? { keyId: origin.keyId } : {}) },
       device: origin.device ?? null,
     })
     // the note shows it working (and which job), whoever asked – an AI app too

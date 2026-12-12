@@ -36,6 +36,7 @@ export function AskChatHost({
   onShowFolder,
   current,
   noteOnScreen,
+  slot,
 }: {
   onOpen: (noteId: string, find?: string) => void
   onShowFolder: (folderId: string) => void
@@ -43,6 +44,8 @@ export function AskChatHost({
   current: { noteId: string; title: string; folderId: string | null } | null
   /** a note is what's on screen (the right-edge swipe opens the chat only from a note) */
   noteOnScreen: boolean
+  /** big screens: the chat is stacked in a column at the left (see lib/columns) – drawn in there */
+  slot?: HTMLElement | null
 }) {
   const target = useStore(askChat, (s) => s.target)
   const hidden = useStore(askChat, (s) => s.hidden)
@@ -65,6 +68,7 @@ export function AskChatHost({
   ) : (
     <AskChat target={target} docked={docked} current={current} onOpen={onOpen} onShowFolder={onShowFolder} />
   )
+  if (docked && slot) return createPortal(<aside className="ask-dock stacked">{inner}</aside>, slot)
   if (docked) return <ChatDock>{inner}</ChatDock>
   if (hidden && target && !browsing)
     return createPortal(
@@ -349,9 +353,13 @@ function AskChat({
     // "make a 3D model of a phone stand": made (Sculta builds what your AI writes) – in this note, or a new one – rather than answered
     if (as !== 'edit' && MAKE_3D.test(question)) {
       try {
+        // the notes it's about: this note, or those the chat's answers came from
+        const fromChat = [...saved.flatMap((t) => t.sources.map((x) => x.noteId)), ...live.flatMap((j) => ((j.result as unknown as AskResult | undefined)?.sources ?? []).map((x) => x.noteId))]
+        const notes = [...new Set(target.noteId ? [target.noteId] : fromChat.reverse())].slice(0, 8)
         const r = await api<{ noteId: string }>('POST', '/api/models3d/add', {
           request: question,
           maker: lastMaker(),
+          ...(notes.length && FROM_NOTES.test(question) ? { about: { notes, unlocked: access.unlockedIds } } : {}),
           ...(canEdit ? { noteId: target.noteId } : { folderId: target.folderId ?? (target.noteId ? current?.folderId : null) ?? null }),
         })
         showToast(canEdit ? 'Making the 3D model at the end of this note: it shows there as it’s built.' : 'Making the 3D model in a new note: it shows there as it’s built.')
@@ -694,9 +702,12 @@ function AskChat({
 /** what each chat window answers from (by its key): 'notes' or 'general' */
 const MODES = 'reconnotes.askMode'
 /** a request to change the note, not a question about it ("turn this into a checklist", "sort the list") */
+/** a 3D model asked for from the notes ("based on this game manual, make…", "…that can win the competition"): the notes are read for what it must be */
+export const FROM_NOTES =
+  /\b(?:based on|according to|following|from|using|per|in|for|with)\s+(?:th(?:is|ese|e)|my|our)\b|\b(?:th(?:is|ese|e)|my|our)\s+(?:notes?|manual|rules?|rulebook|document|doc|pdf|specs?|specifications?|requirements|game|competition|challenge|contest|match|event|plans?)\b|\b(?:above|described|mentioned)\b/i
 /** a request to make a 3D model ("make a 3D model of…", "design a 3D printable hook", "3D print a…", "create an STL of…") */
 export const MAKE_3D =
-  /^\s*(?:please\s+|can you\s+|could you\s+|would you\s+|i(?:'|’)?d like (?:you )?to\s+|i want (?:you )?to\s+)*(?:(?:make|create|design|model|build|generate|sculpt|draw)\b(?=[^?]*(?:\b3-?d\s+(?:model|object|part|print\b|printable|version|design|shape)|\b(?:an?|in)\s+3-?d\b|\b(?:stl|3mf)\b|\bprintable\b))|3-?d[- ]?print\s+(?:me\s+)?(?:a|an|some|the)\b)/i
+  /(?:^|[,.;:!?]\s+|\b(?:and|then|so|now)\s+)\s*(?:please\s+|can you\s+|could you\s+|would you\s+|i(?:'|’)?d like (?:you )?to\s+|i want (?:you )?to\s+)*(?:(?:make|create|design|model|build|generate|sculpt|draw)\b(?=[^?]*(?:\b3-?d\s+(?:model|object|part|print\b|printable|version|design|shape)|\b(?:an?|in)\s+3-?d\b|\b(?:stl|3mf)\b|\bprintable\b))|3-?d[- ]?print\s+(?:me\s+)?(?:a|an|some|the)\b)/i
 
 const CHANGE_REQUEST =
   /^\s*(?:please\s+|can you\s+|could you\s+|would you\s+)*(?:make|turn|convert|change|format|reformat|rewrite|reword|organi[sz]e|reorgani[sz]e|sort|alphabeti[sz]e|put|move|add|insert|remove|delete|fix|correct|clean up|tidy|split|merge|combine|group|number|bullet|bold|highlight|rename|replace|translate|shorten|expand)\b/i

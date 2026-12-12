@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { ArrowLeft, FolderCode, PanelLeft, X } from 'lucide-react'
 import { getNotes, readNote } from '@reconnotes/core'
@@ -30,6 +30,9 @@ import { HideKeyboardButton } from './components/HideKeyboardButton'
 import { Panel } from './components/Panel'
 import { refreshAiApps } from './lib/aiApps'
 import { ColumnResizer, savedColumnWidths } from './components/ColumnResizer'
+import { StackColumn } from './components/StackColumn'
+import { ColumnDrag } from './components/ColumnDrag'
+import { DEFAULT_LAYOUT, columnLayout, columnOf, hasStacks, isStacked, moveColumns, stackPanel, useColumnLayout, type PanelId } from './lib/columns'
 import { ImageViewerHost } from './components/ImageViewer'
 import { CommandPalette } from './components/CommandPalette'
 import { shouldShowTour } from './components/Tour'
@@ -719,8 +722,13 @@ export function App() {
     // worked out from the columns' widths (measuring mid-animation would take away too much)
     const css = getComputedStyle(document.querySelector('.app') ?? document.documentElement)
     const px = (name: string, fallback: number) => parseFloat(css.getPropertyValue(name)) || fallback
-    const chatW = document.querySelector('.ask-dock')?.getBoundingClientRect().width ?? 420
-    const noteW = (l: 1 | 2 | 3) => innerWidth - chatW - (l >= 3 ? px('--sidebar-w', 260) : 0) - (l >= 2 && !(listHidden && l === 3) ? px('--list-w', 320) : 0)
+    const cl = columnLayout.get()
+    // the chat stacked at the left takes no room beside the note
+    const chatW = columnOf(cl, 'chat') ? 0 : (document.querySelector('.ask-dock')?.getBoundingClientRect().width ?? 420)
+    const shownAt = (p: PanelId, l: 1 | 2 | 3) => (p === 'folders' ? l >= 3 : p === 'notes' ? l >= 2 && !(listHidden && l === 3) : true)
+    // each column at the left (stacked ones count once) that has something shown in it
+    const noteW = (l: 1 | 2 | 3) =>
+      innerWidth - chatW - cl.left.reduce((w, c) => (c.some((p) => shownAt(p, l)) ? w + (c.includes('notes') ? px('--list-w', 320) : px('--sidebar-w', 260)) : w), 0)
     let fit = layout
     while (fit > 1 && noteW(fit) < 460) fit = (fit - 1) as 1 | 2
     if (fit !== layout) {
@@ -805,6 +813,10 @@ export function App() {
       { id: 'new-note', label: 'New note', section: N, keywords: 'create add', run: () => a().openNote(createNote(workspaceDoc, { folderId: folderNow() })) },
       { id: 'ask-chat', label: 'Ask your notes (chat)', section: N, keywords: 'question ai chat answer', run: () => openAskChat(ALL_NOTES) },
       { id: 'chat-toggle', label: 'Show or hide the chat', section: N, keywords: 'ask ai panel side', run: () => toggleAskChat(null) },
+      // stacked columns (lib/columns): the same moves as dragging a column's header, undoable
+      { id: 'cols-folders', label: 'Stack the folders above the notes list', section: N, keywords: 'columns layout panels split cramped', run: () => moveColumns(stackPanel(columnLayout.get(), 'folders', 'notes', 'above'), 'Folders and Notes share a column now') },
+      { id: 'cols-chat', label: 'Stack the chat under the notes list', section: N, keywords: 'columns layout panels split cramped ask', run: () => moveColumns(stackPanel(columnLayout.get(), 'chat', 'notes', 'below'), 'The chat is under the notes list now') },
+      { id: 'cols-reset', label: 'Put the columns side by side again', section: N, keywords: 'columns layout panels unstack reset', run: () => moveColumns(DEFAULT_LAYOUT, 'The columns are side by side again') },
       { id: 'chats', label: 'All chats', section: N, keywords: 'ask ai history conversations', run: () => browseChats() },
       { id: 'new-meeting', label: 'New meeting', section: N, keywords: 'record minutes agenda action items', run: () => void startMeeting(folderNow()).then((id) => a().openNote(id)) },
       {
@@ -858,74 +870,102 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [templatesKey, nav.view, openNoteMeta?.id, openNoteMeta?.pinned])
 
-  return (
-    <div className={`app${narrow ? ' narrow' : ''}${wide ? ' wide' : ''}${wsDocked ? ' ws-docked' : ''}${!narrow && listExpanded && listVisible ? ' list-expanded' : ''}`} style={narrow ? undefined : columnWidths}>
-      <Panel
-        show={sidebarVisible || peek === 'folders'}
-        mode={narrow ? 'push' : overlay && !sidebarInline ? 'none' : 'side'}
-        dir={navDir.current}
-        className="panel-sidebar"
-        instant={narrow ? instant || peek !== null : sideDrag !== null}
-        style={narrow ? peekStyle('folders') : sideStyle('folders')}
-      >
-        {overlay && !sidebarInline && <div className="sidebar-backdrop" onClick={() => setOverlay(false)} />}
-        <Sidebar
-          overlay={overlay && !sidebarInline}
-          view={nav.view}
-          onView={(view) => {
-            setNav({ ...nav, view })
-            if (narrow) setPane('list')
-            else if (overlay) setOverlay(false)
-            if (!narrow && layout === 1) setLayout(2)
-            // choosing a folder brings its notes back
-            if (listHidden) setListHidden(false)
-          }}
-          onClose={narrow ? undefined : () => (overlay ? setOverlay(false) : setLayout(2))}
-          onSettings={(tab) => setSettingsOpen(tab ?? true)}
-          onCommands={() => setPaletteOpen(true)}
-          onMoveFolder={(id) => setMoving({ kind: 'folder', id })}
-          search={search}
-          onSearch={setSearch}
-          activeNoteId={nav.noteId}
-          onOpenResult={(id, findText) => {
-            // the note opens with its find bar on the match
-            openNote(id, findText ?? search)
-            if (overlay && !sidebarInline) setOverlay(false)
-          }}
-        />
-        {!narrow && !(overlay && !sidebarInline) && <ColumnResizer name="--sidebar-w" label="folders" />}
-      </Panel>
-      <Panel show={listVisible || peek === 'list'} mode={narrow ? 'push' : 'side'} dir={navDir.current} className="panel-list" instant={narrow ? instant || peek !== null : sideDrag !== null} style={narrow ? peekStyle('list') : sideStyle('list')}>
-        <div className="list-col">
-          {nav.view.kind === 'jobs' ? (
-            <Suspense fallback={null}>
-            <JobsPanel
-              onOpenNote={openNote}
+  // the columns at the left of the note: the folders and the notes list, side by side or stacked
+  // (lib/columns); the chat can be stacked in with them. Phones: always the usual screens.
+  const cols = useColumnLayout()
+  const colLayout = narrow ? DEFAULT_LAYOUT : cols
+  const [chatSlot, setChatSlot] = useState<HTMLElement | null>(null)
+  const foldersStacked = !narrow && isStacked(colLayout, 'folders')
+  // stacked folders show in their column when called up, not floating over the notes
+  const floatFolders = overlay && !sidebarInline && !foldersStacked
+  const panelEl = (p: PanelId) => {
+    const stacked = !narrow && isStacked(colLayout, p)
+    if (p === 'chat') return <div key="chat" className="stack-chat-slot" ref={setChatSlot} />
+    if (p === 'folders')
+      return (
+        <Panel
+          key="folders"
+          show={sidebarVisible || peek === 'folders'}
+          mode={narrow ? 'push' : (overlay && !sidebarInline) || stacked ? 'none' : 'side'}
+          dir={navDir.current}
+          className="panel-sidebar"
+          instant={narrow ? instant || peek !== null : sideDrag !== null}
+          style={narrow ? peekStyle('folders') : stacked ? undefined : sideStyle('folders')}
+        >
+          {floatFolders && <div className="sidebar-backdrop" onClick={() => setOverlay(false)} />}
+          <Sidebar
+            overlay={floatFolders}
+            view={nav.view}
+            onView={(view) => {
+              setNav({ ...nav, view })
+              if (narrow) setPane('list')
+              else if (overlay) setOverlay(false)
+              if (!narrow && layout === 1) setLayout(2)
+              // choosing a folder brings its notes back
+              if (listHidden) setListHidden(false)
+            }}
+            onClose={narrow ? undefined : () => (overlay ? setOverlay(false) : setLayout(2))}
+            onSettings={(tab) => setSettingsOpen(tab ?? true)}
+            onCommands={() => setPaletteOpen(true)}
+            onMoveFolder={(id) => setMoving({ kind: 'folder', id })}
+            search={search}
+            onSearch={setSearch}
+            activeNoteId={nav.noteId}
+            onOpenResult={(id, findText) => {
+              // the note opens with its find bar on the match
+              openNote(id, findText ?? search)
+              if (overlay && !sidebarInline) setOverlay(false)
+            }}
+          />
+          {!narrow && !floatFolders && !stacked && <ColumnResizer name="--sidebar-w" label="folders" />}
+        </Panel>
+    )
+    return (
+        <Panel key="notes" show={listVisible || peek === 'list'} mode={narrow ? 'push' : stacked ? 'none' : 'side'} dir={navDir.current} className="panel-list" instant={narrow ? instant || peek !== null : sideDrag !== null} style={narrow ? peekStyle('list') : stacked ? undefined : sideStyle('list')}>
+          <div className="list-col">
+            {nav.view.kind === 'jobs' ? (
+              <Suspense fallback={null}>
+              <JobsPanel
+                onOpenNote={openNote}
+                onBack={narrow ? () => setPane('folders') : undefined}
+                onToggleFolders={!narrow && !sidebarInline ? toggleFolders : undefined}
+                onHide={sidebarInline ? () => setListHidden(true) : undefined}
+                expanded={listExpanded}
+                onToggleExpand={narrow ? undefined : () => setListExpanded(!listExpanded)}
+              />
+              </Suspense>
+            ) : (
+            <NoteList
+              view={nav.view}
+              noteId={nav.noteId}
+              onOpen={openNote}
               onBack={narrow ? () => setPane('folders') : undefined}
               onToggleFolders={!narrow && !sidebarInline ? toggleFolders : undefined}
               onHide={sidebarInline ? () => setListHidden(true) : undefined}
               expanded={listExpanded}
               onToggleExpand={narrow ? undefined : () => setListExpanded(!listExpanded)}
+              onMoveNote={(id) => setMoving({ kind: 'note', id })}
+              onMoveNotes={(ids) => setMoving({ kind: 'notes', ids })}
+              onOpenFolder={(folderId) => showView({ kind: 'folder', folderId })}
             />
-            </Suspense>
-          ) : (
-          <NoteList
-            view={nav.view}
-            noteId={nav.noteId}
-            onOpen={openNote}
-            onBack={narrow ? () => setPane('folders') : undefined}
-            onToggleFolders={!narrow && !sidebarInline ? toggleFolders : undefined}
-            onHide={sidebarInline ? () => setListHidden(true) : undefined}
-            expanded={listExpanded}
-            onToggleExpand={narrow ? undefined : () => setListExpanded(!listExpanded)}
-            onMoveNote={(id) => setMoving({ kind: 'note', id })}
-            onMoveNotes={(ids) => setMoving({ kind: 'notes', ids })}
-            onOpenFolder={(folderId) => showView({ kind: 'folder', folderId })}
-          />
-          )}
-        </div>
-        {!narrow && !listExpanded && <ColumnResizer name="--list-w" label="notes list" />}
-      </Panel>
+            )}
+          </div>
+          {!narrow && !listExpanded && !stacked && <ColumnResizer name="--list-w" label="notes list" />}
+        </Panel>
+    )
+  }
+  const paneShown = (p: PanelId) => (p === 'folders' ? sidebarVisible || peek === 'folders' : p === 'notes' ? listVisible || peek === 'list' : chatDocked)
+  const leftColumns = colLayout.left.map((c) =>
+    c.length === 1 ? (
+      <Fragment key={c[0]}>{panelEl(c[0])}</Fragment>
+    ) : (
+      <StackColumn key={c.join('+')} panels={c} render={panelEl} shown={paneShown} expanded={listExpanded && listVisible} resizable={!narrow} />
+    ),
+  )
+
+  return (
+    <div className={`app${narrow ? ' narrow' : ''}${wide ? ' wide' : ''}${wsDocked ? ' ws-docked' : ''}${!narrow && listExpanded && listVisible ? ' list-expanded' : ''}${!narrow && hasStacks(colLayout) ? ' stacked-cols' : ''}`} style={narrow ? undefined : columnWidths}>
+      {leftColumns}
       <Panel show={editorVisible || peek === 'note'} mode={narrow ? 'push' : 'none'} dir={navDir.current} className="panel-editor" instant={narrow && (instant || peek !== null)} style={peekStyle('note')}>
         <main className="editor-col">
           {noteLockedBy ? (
@@ -975,6 +1015,7 @@ export function App() {
         onShowFolder={(folderId) => showView({ kind: 'folder', folderId })}
         current={note && nav.noteId && !note.trashedAt ? { noteId: nav.noteId, title: note.title, folderId: note.folderId ?? null } : null}
         noteOnScreen={noteShown && editorVisible && !noteLockedBy}
+        slot={!narrow && columnOf(colLayout, 'chat') ? chatSlot : null}
       />
       <Suspense fallback={null}>
         {workspace !== 'never' && (
@@ -1037,6 +1078,7 @@ export function App() {
           onTab={onPhoneTab}
         />
       )}
+      <ColumnDrag enabled={!narrow} />
       <Toaster />
       <HideKeyboardButton />
       <RecordingPill shownNoteId={editorVisible ? nav.noteId : null} onOpen={(id) => openFromReminder.current(id)} />
