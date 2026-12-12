@@ -165,6 +165,30 @@ export function TermSession({
     window.addEventListener('focus', look)
     const el = box.current
     el.addEventListener('pointerdown', look, true)
+    // A finger swipe in a full-screen program that takes the mouse (tmux, with its mouse mode on): sent as mouse
+    // wheel turns, so tmux scrolls its history. (Its screen has no scrollback of its own for the swipe to scroll.)
+    let swipeY: number | null = null
+    const takesWheel = () => t.buffer.active.type === 'alternate' && t.modes.mouseTrackingMode !== 'none'
+    const touchStart = (e: TouchEvent) => {
+      swipeY = e.touches.length === 1 && takesWheel() ? e.touches[0].clientY : null
+    }
+    const touchMove = (e: TouchEvent) => {
+      if (swipeY === null || e.touches.length !== 1 || !takesWheel()) return
+      const row = el.clientHeight / (t.rows || 24)
+      const y = e.touches[0].clientY
+      const turns = Math.trunc((y - swipeY) / row)
+      e.preventDefault()
+      e.stopPropagation()
+      if (!turns) return
+      swipeY += turns * row
+      const r = el.getBoundingClientRect()
+      const col = Math.min(t.cols, Math.max(1, Math.ceil(((e.touches[0].clientX - r.left) / r.width) * t.cols)))
+      const line = Math.min(t.rows, Math.max(1, Math.ceil(((y - r.top) / r.height) * t.rows)))
+      // finger down: back through the history (wheel up, 64); finger up: wheel down (65)
+      send(`\x1b[<${turns > 0 ? 64 : 65};${col};${line}M`.repeat(Math.abs(turns)))
+    }
+    el.addEventListener('touchstart', touchStart, { capture: true, passive: true })
+    el.addEventListener('touchmove', touchMove, { capture: true, passive: false })
     t.onData((d) => {
       // Ctrl from the key row: the next letter as its control key
       if (ctrlRef.current && d.length === 1 && /[a-z@[\\\]^_]/i.test(d)) {
@@ -192,6 +216,8 @@ export function TermSession({
       window.removeEventListener('online', back)
       window.removeEventListener('focus', look)
       el.removeEventListener('pointerdown', look, true)
+      el.removeEventListener('touchstart', touchStart, true)
+      el.removeEventListener('touchmove', touchMove, true)
       ro.disconnect()
       socket?.close()
       t.dispose()

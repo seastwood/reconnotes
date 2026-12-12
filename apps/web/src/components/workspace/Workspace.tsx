@@ -136,6 +136,8 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     if (n) onOpenNote(n.id)
   }
   const handles = useRef(new Map<string, TermHandle>())
+  /** terminal tabs whose session ended (tmux shows "[exited]"): never reused for a session of the same name */
+  const endedTabs = useRef(new Set<string>())
   const lastTerm = useRef<Record<string, string>>({})
 
   const load = async () => {
@@ -245,8 +247,19 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
   }
 
   const openTab = (t: Tab) => {
-    const same = tabs.find((x) => (x.kind === t.kind && 'path' in x && 'path' in t && x.path === t.path) || (x.kind === 'term' && t.kind === 'term' && x.session === t.session))
+    const same = tabs.find((x) => (x.kind === t.kind && 'path' in x && 'path' in t && x.path === t.path) || (x.kind === 'term' && t.kind === 'term' && x.session === t.session && !endedTabs.current.has(x.id)))
     if (same) return activate(same.id)
+    // a tab of an earlier run of this session that has ended: a fresh tab takes its place
+    const dead = t.kind === 'term' ? tabs.find((x) => x.kind === 'term' && x.session === t.session && endedTabs.current.has(x.id)) : undefined
+    if (dead) {
+      endedTabs.current.delete(dead.id)
+      handles.current.delete(dead.id)
+      setTabs((list) => list.map((x) => (x.id === dead.id ? t : x)))
+      if (current) setActiveBy((m) => ({ ...m, [current]: t.id }))
+      if (current) lastTerm.current[current] = t.id
+      if (phone) setView('tabs')
+      return
+    }
     setTabs((list) => [...list, t])
     if (current) setActiveBy((m) => ({ ...m, [current]: t.id }))
     if (t.kind === 'term' && current) lastTerm.current[current] = t.id
@@ -254,7 +267,7 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
   }
   /** an automation's terminal (its tmux session): its tab, or a new one */
   const openWatched = (session: string) => {
-    const open = tabs.find((t) => t.kind === 'term' && t.session === session)
+    const open = tabs.find((t) => t.kind === 'term' && t.session === session && !endedTabs.current.has(t.id))
     if (open) activate(open.id)
     else openTab({ id: uid(), kind: 'term', session, label: session })
   }
@@ -285,6 +298,7 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     const t = tabs.find((x) => x.id === id)
     if (t?.kind === 'code' && t.dirty && !confirm(`${base(t.path)} has changes that aren’t saved. Close it anyway?`)) return
     handles.current.delete(id)
+    endedTabs.current.delete(id)
     const rest = tabs.filter((x) => x.id !== id)
     setTabs(() => rest)
     if (active === id && current) setActiveBy((m) => ({ ...m, [current]: rest[rest.length - 1]?.id ?? null }))
@@ -581,7 +595,7 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
                     visible={t.id === active}
                     touch={touch}
                     handle={(h) => handles.current.set(t.id, h)}
-                    onEnded={() => setGitKey((k) => k + 1)}
+                    onEnded={() => (endedTabs.current.add(t.id), setGitKey((k) => k + 1))}
                   />
                 ) : t.kind === 'code' ? (
                   <Suspense key={t.id} fallback={<p className="ws-empty">Opening…</p>}>

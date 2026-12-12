@@ -646,12 +646,16 @@ export class Projects {
     return said.split('\n').pop() || 'Up to date.'
   }
 
-  /** The command a terminal tab runs: the project's tmux session (made if new), or a shell in its folder without tmux. */
+  /**
+   * The command a terminal tab runs: the project's tmux session (made if new), or a shell in its folder without tmux.
+   * tmux's mouse mode is on so scrolling scrolls its history (without it, tmux's screen has no scrollback and the
+   * terminal turns a scroll into arrow keys, typed into the shell).
+   */
   terminalCommand(id: string, label: unknown): { command: string; name: string } {
     const p = this.get(id)
     const l = slug(String(label ?? '')) || '1'
     const name = this.prefix(p) + l
-    const command = `bash -lc ${sh(`cd ${sh(p.dir)} 2>/dev/null || cd; if command -v tmux >/dev/null; then exec tmux new-session -A -s ${sh(name)} -c ${sh(p.dir)}; else exec "\${SHELL:-bash}" -l; fi`)}`
+    const command = `bash -lc ${sh(`cd ${sh(p.dir)} 2>/dev/null || cd; if command -v tmux >/dev/null; then exec tmux new-session -A -s ${sh(name)} -c ${sh(p.dir)} \\; set-option -q mouse on; else exec "\${SHELL:-bash}" -l; fi`)}`
     return { command, name }
   }
 

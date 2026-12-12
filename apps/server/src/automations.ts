@@ -270,14 +270,16 @@ export const sessionLabel = (name: string) =>
  * "step|detail", which the server reads for the app's "AI working" signs.
  */
 export const FORMATTER = `const fs = require('fs')
-const [usageFile, outFile, stateFile] = process.argv.slice(2)
+const [usageFile, outFile, stateFile, pidFile] = process.argv.slice(2)
 const rl = require('readline').createInterface({ input: process.stdin })
 const tty = process.stdout.isTTY
 const seen = {}
 const k = (n) => (n >= 10000 ? Math.round(n / 1000) + 'k' : String(n || 0))
 const short = (v, n = 160) => { let s = typeof v === 'string' ? v : JSON.stringify(v); s = String(s).replace(/\\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s }
 const tool = (n) => String(n).replace(/^mcp__reconnotes__/, 'reconnotes: ')
-let model = 'the model', step = '', detail = '', since = Date.now(), last = Date.now(), chars = 0, liveOn = false, wrote = 0
+let model = 'the model', step = '', detail = '', since = Date.now(), last = Date.now(), chars = 0, liveOn = false, wrote = 0, finished = false, stopped = false
+// how long it may say nothing at all before it counts as stuck (shorter once its to-do is finished)
+const QUIET = 10 * 60000, QUIET_AFTER = 3 * 60000
 const state = (s, d = '') => {
   if (s !== step) { step = s; since = Date.now() }
   detail = d
@@ -288,11 +290,26 @@ const clear = () => { if (liveOn) { process.stdout.write('\\r\\x1b[K'); liveOn =
 const say = (t) => { clear(); console.log(t); if (outFile) try { fs.appendFileSync(outFile, t + '\\n') } catch {} }
 const live = () => {
   if (!tty || !step || step === 'Finished') return
-  const quiet = Date.now() - last > 20000 ? ' · no word from ' + model + ' for ' + secs(last) : ''
-  process.stdout.write('\\r\\x1b[K\\x1b[2m⋯ ' + step + (detail ? ' (' + detail + ')' : '') + ' · ' + secs(since) + quiet + '\\x1b[0m')
+  const quiet = Date.now() - last > 20000 ? ' · no word for ' + secs(last) : ''
+  let t = '⋯ ' + step + (detail ? ' (' + detail + ')' : '') + ' · ' + secs(since) + quiet
+  // one row, never wider than the terminal: a wrapped line can't be redrawn in place, so each second would add a line
+  const w = Math.max(10, (process.stdout.columns || 80) - 1)
+  if ([...t].length > w) t = [...t].slice(0, w - 1).join('') + '…'
+  process.stdout.write('\\r\\x1b[K\\x1b[2m' + t + '\\x1b[0m')
   liveOn = true
 }
-const tick = setInterval(() => { live(); if (stateFile && step) { wrote = 0; state(step, detail) } }, 1000)
+// stuck (the model stopped answering): Claude Code is stopped, so the run ends instead of waiting for its time limit
+const stuck = () => {
+  if (stopped || !pidFile || step === 'Finished' || Date.now() - last < (finished ? QUIET_AFTER : QUIET)) return
+  let pid = 0
+  try { pid = Number(fs.readFileSync(pidFile, 'utf8')) } catch {}
+  if (!pid) return
+  stopped = true
+  say('\\n' + (finished ? '✓ Its to-do is finished, but ' + model + ' then said nothing for ' + secs(last) + ', so it was stopped here.' : '✗ ' + model + ' said nothing for ' + secs(last) + ', so it was stopped: it seems stuck. Try again, or choose a bigger model.'))
+  if (finished && stateFile) try { fs.writeFileSync(require('path').join(require('path').dirname(stateFile), 'done-stopped'), '1') } catch {}
+  try { process.kill(pid, 'SIGTERM') } catch {}
+}
+const tick = setInterval(() => { live(); stuck(); if (stateFile && step) { wrote = 0; state(step, detail) } }, 1000)
 const waiting = (after) => state('Waiting for ' + model + (after ? ' (after ' + after + ')' : '’s first word'), after ? '' : 'it reads Claude Code’s instructions first')
 rl.on('line', (l) => {
   last = Date.now()
@@ -323,6 +340,7 @@ rl.on('line', (l) => {
   } else if (m.type === 'user') {
     let name = step.startsWith('Running ') ? step.slice(8) : ''
     for (const c of (m.message && m.message.content) || []) {
+      if (c.type === 'tool_result' && !c.is_error && /^reconnotes: (complete_task|ask_user|drop_task)$/.test(name)) finished = true
       if (c.type === 'tool_result' && c.is_error) say('  ✗ ' + short(Array.isArray(c.content) ? c.content.map((x) => x.text || '').join(' ') : c.content, 300))
     }
     waiting(name || 'a tool')
@@ -368,7 +386,10 @@ export function runScript(o: { dir: string; command: string; session: string; pu
       : '',
     `st 'Starting Claude Code'`,
     'if command -v node >/dev/null 2>&1; then',
-    `  ${o.command} --output-format stream-json --verbose --include-partial-messages </dev/null 2>&1 | node "$d/fmt.js" "$d/usage.json" "$d/out" "$d/state"; code=\${PIPESTATUS[0]}`,
+    // (in the background with its pid kept, so the formatter can stop it when the model is stuck)
+    `  { ${o.command} --output-format stream-json --verbose --include-partial-messages </dev/null 2>&1 & echo $! > "$d/pid"; wait $!; } | node "$d/fmt.js" "$d/usage.json" "$d/out" "$d/state" "$d/pid"; code=\${PIPESTATUS[0]}`,
+    // stopped after its to-do was finished: that's a success
+    `  [ -f "$d/done-stopped" ] && code=0`,
     'else',
     `  ${o.command} </dev/null 2>&1 | tee -a "$d/out"; code=\${PIPESTATUS[0]}`,
     'fi',
@@ -393,6 +414,8 @@ export function runScript(o: { dir: string; command: string; session: string; pu
     'if command -v tmux >/dev/null 2>&1; then',
     `  tmux kill-session -t ${exact} 2>/dev/null`,
     `  tmux new-session -d -s ${s} -c ${sh(o.dir)} -x 200 -y 50 "bash $d/run.sh $d tmux"`,
+    // scrolling scrolls its history (see Projects.terminalCommand)
+    `  tmux set-option -q -t ${exact} mouse on 2>/dev/null`,
     `  while [ ! -f "$d/code" ] && tmux has-session -t ${exact} 2>/dev/null; do ${report}; sleep 2; done`,
     'else',
     '  bash "$d/run.sh" "$d" >/dev/null & pid=$!',
