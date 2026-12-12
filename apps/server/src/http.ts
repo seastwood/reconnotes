@@ -163,15 +163,19 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       return r.stdout
     },
     // "based on this game manual, make a robot…": the notes read the way Ask reads them, for what the model must be
-    brief: async (request, about) => {
+    brief: async (request, about, history) => {
       const r = await askNotes(
         store,
         sync,
         ai,
-        `I'm about to design this as a 3D model: “${request}”. From these notes, list what the design must meet and do: size limits (with units), rules and limits it must keep to, the jobs it must do and the objects it must handle (with their sizes). Then say in 3–6 lines what the object should be made of, as parts (shape, size, where each sits). A plain list, facts only, no introduction.`,
+        `I'm about to design this as a 3D model: “${request}”. From these notes, write what the designer needs, as a plain list of facts (no introduction), in three parts:
+1. THE OBJECT: its size limits (with units), weight or other limits, and the rules it must keep to.
+2. WHAT IT WORKS WITH (not part of it – don't design these): the objects it must pick up, carry or score, with their sizes; the places it must reach, fit under or into, with their heights and sizes.
+3. ITS PARTS: in 4–8 lines, the parts a good real one is built from (as teams or makers really build it) – each part's shape, size and where it sits on the object – and which job each part does.`,
         sync.meaning,
         {},
         { notes: about.notes, unlocked: about.unlocked, folders: [] },
+        history,
       )
       return { text: r.answer, agent: r.agent }
     },
@@ -394,7 +398,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
   }
   const idList = (v: unknown, max: number): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && /^[a-z0-9]{8,64}$/.test(x)).slice(0, max) : [])
   route('POST', '/api/models3d/add', async (req, res) => {
-    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string; refs?: string[]; about?: unknown; chat?: { question?: string; thread?: string; notes?: unknown; folders?: unknown; unlocked?: unknown } }>(req)
+    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string; refs?: string[]; about?: unknown; chat?: { question?: string; thread?: string; history?: unknown; notes?: unknown; folders?: unknown; unlocked?: unknown } }>(req)
     const maker = makerOf(b.maker)
     const request = String(b.request ?? '').trim().slice(0, 4000)
     if (!request) throw new HttpError(400, 'Say what to make.')
@@ -403,7 +407,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       const c = b.chat
       const thread = typeof c.thread === 'string' && /^[a-z0-9_-]{8,64}$/i.test(c.thread) ? c.thread : undefined
       const scope = { notes: idList(c.notes, 8), folders: idList(c.folders, 50), unlocked: idList(c.unlocked, 50) }
-      const jobId = models3d.makeInChat({ request, question: String(c.question ?? request).slice(0, 4000), scope, thread, maker, about: aboutOf(b.about) }, { device: deviceName(req) })
+      const jobId = models3d.makeInChat({ request, question: String(c.question ?? request).slice(0, 4000), scope, thread, history: thread ? c.history : undefined, maker, about: aboutOf(b.about) }, { device: deviceName(req) })
       return json(res, 202, { jobId })
     }
     const noteId = await noteForModel(b, (String(b.title ?? '').trim() || `3D model: ${request.replace(/\s+/g, ' ')}`).slice(0, 80))

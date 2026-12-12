@@ -10306,7 +10306,7 @@ body:has(.phone-nav.min:not(.away)) .toast {
    so all four bars' buttons line up in one row, clear of the window's top edge. */
 @media (min-width: 700px) {
   .editor-toolbar,
-  .ws-top {
+  .ws-overlay.ws-docked:is(.ws-at-left, .ws-at-right) > .ws-top {
     padding-top: 12px;
     padding-bottom: 8px;
     min-height: 53px;
@@ -10529,4 +10529,118 @@ body.col-dragging * {
 }
 .chat-model3d-placed button.text {
   padding: 0;
+}
+
+/* --- workspace: less room for bars, more for the tabs ------------------------ */
+/* the top bar is slim on computers (a phone keeps room for fingers); docked beside the notes it lines up with their bars (above) */
+.ws-overlay:not(.ws-phone) > .ws-top {
+  padding: 3px 8px;
+  min-height: 36px;
+  gap: 6px;
+}
+.ws-overlay:not(.ws-phone) .ws-tabs {
+  padding-top: 2px;
+}
+.ws-overlay:not(.ws-phone) .ws-tab button {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.ws-overlay:not(.ws-phone) .ws-dir {
+  flex: 0 1000 auto;
+  font-size: 12px;
+}
+/* an automation at work, as a chip in the top bar (it was a row of its own): click to watch its terminal */
+.ws-overlay .ws-run-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(380px, 40%);
+  flex: 0 1 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.ws-overlay .ws-run-chip:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.ws-overlay .ws-run-chip.slow {
+  border-color: color-mix(in srgb, #d29922 55%, transparent);
+}
+.ws-run-chip.waiting .ws-run-dot {
+  background: var(--accent);
+}
+.ws-run-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* --- workspace: split view (drag a tab into a half of the tabs' area) ------- */
+.ws-pane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.ws-tab-body.split {
+  display: grid;
+  gap: 1px;
+  background: var(--ws-line);
+}
+.ws-tab-body.split > .ws-pane {
+  background: #16181d;
+}
+/* the pane with the keyboard */
+.ws-tab-body.split > .ws-pane.on::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+.ws-overlay .ws-pane-x {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 3;
+  padding: 3px;
+  border-radius: 6px;
+  border: 1px solid var(--ws-line);
+  background: #1f2228;
+  color: var(--ws-soft);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.ws-pane:hover > .ws-pane-x,
+.ws-pane-x:focus-visible {
+  opacity: 1;
+}
+/* tabs shown in the split view */
+.ws-tab.shown:not(.on) {
+  color: #e6e6e6;
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 45%, transparent);
+}
+/* while a tab is dragged: catches the drop (over terminals and editors), and shows the half it would take */
+.ws-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+}
+.ws-drop-half {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  pointer-events: none;
+  transition: left 0.08s, top 0.08s, width 0.08s, height 0.08s;
 }

@@ -10,6 +10,7 @@ import { DrawingNode } from '../drawing/DrawingNode'
 import { AudioNode, FileNode, ImageNode } from '../editor/nodes'
 import { DueDate } from '../editor/dueDate'
 import { NoteLink } from '../editor/noteLink'
+import { Model3dNode } from '../editor/model3d'
 import { markdownToHtml } from './ai'
 import { sync } from './sync'
 
@@ -34,6 +35,7 @@ const makeExtensions = () => [
   NoteLink,
   AudioNode,
   FileNode,
+  Model3dNode,
 ]
 let extensions: ReturnType<typeof makeExtensions> | null = null
 let schema: ReturnType<typeof getSchema> | null = null
@@ -79,7 +81,7 @@ function linkNotes(node: JSONContent, titles: Map<string, string>, made: MadeLin
 }
 
 /** Markdown text → a new note in `folderId`. Returns its id. */
-export async function noteFromMarkdown(markdown: string, fileName: string, folderId: string | null, made: MadeLink[] = []): Promise<string> {
+export async function noteFromMarkdown(markdown: string, fileName: string, folderId: string | null, made: MadeLink[] = [], blocks: JSONContent[] = []): Promise<string> {
   extensions ??= makeExtensions()
   schema ??= getSchema(extensions)
   const md = markdown
@@ -96,6 +98,12 @@ export async function noteFromMarkdown(markdown: string, fileName: string, folde
     if (!n.trashedAt && n.title) titles.set(n.title.trim().toLowerCase(), id)
   })
   const doc = linkNotes(json, titles, made)[0]
+  // a paragraph that is only "⟦B<n>⟧": the block made for it (a chat's 3D model)
+  if (blocks.length)
+    doc.content = (doc.content ?? []).flatMap((c) => {
+      const m = c.type === 'paragraph' && c.content?.length === 1 ? /^\s*⟦B(\d+)⟧\s*$/.exec(c.content[0].text ?? '') : null
+      return m ? (blocks[Number(m[1])] ? [blocks[Number(m[1])]] : []) : [c]
+    })
   // the first line is the note's title: start with the file name unless the text already does
   const name = fileName.replace(/\.[^.]+$/, '').trim() || 'Untitled'
   const first = doc.content?.[0]

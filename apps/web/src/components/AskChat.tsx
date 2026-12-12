@@ -351,18 +351,38 @@ function AskChat({
   const send = async (question: string, as: 'notes' | 'general' | 'edit' = edit ? 'edit' : mode) => {
     setError(null)
     if (!isSyncConfigured()) return setError('Asking uses the AI agents on your Reconnotes server – connect one in Settings.')
+    // the chat so far, so a follow-up can say "it" and "that" (a model made in it: what it is, and its script)
+    const modelText = (m: ChatModel) => `Made a 3D model: ${m.title}. Its Sculta script:\n${m.script.slice(0, 4000)}`
+    const turns = [
+      ...saved.map((t) => ({
+        question: t.question,
+        answer: t.model ? modelText(t.model) : t.answer,
+        sources: t.sources.map((s) => s.noteId),
+      })),
+      ...live
+        .filter((j) => j.status === 'done' && (typeof j.result?.answer === 'string' || (j.kind === 'model3d' && j.result?.model)))
+        .map((j) => {
+          if (j.kind === 'model3d') return { question: String(j.input.question ?? j.input.request), answer: modelText(j.result!.model as ChatModel), sources: [] as string[] }
+          const r = j.result as unknown as AskResult
+          return {
+            question: String(j.input.question),
+            answer: r.answer,
+            sources: r.sources.map((s) => s.noteId),
+          }
+        }),
+    ]
     // "make a 3D model of a phone stand": made (Sculta builds what your AI writes) and shown here in the chat,
     // rather than answered – added to a note only if you want it
     if (as !== 'edit' && MAKE_3D.test(question)) {
       try {
         // the notes it's about: this note, or those the chat's answers came from
-        const fromChat = [...saved.flatMap((t) => t.sources.map((x) => x.noteId)), ...live.flatMap((j) => ((j.result as unknown as AskResult | undefined)?.sources ?? []).map((x) => x.noteId))]
+        const fromChat = turns.flatMap((t) => t.sources)
         const notes = [...new Set(target.noteId ? [target.noteId] : fromChat.reverse())].slice(0, 8)
         const r = await api<{ jobId: string }>('POST', '/api/models3d/add', {
           request: question,
           maker: lastMaker(),
-          ...(notes.length && FROM_NOTES.test(question) ? { about: { notes, unlocked: access.unlockedIds } } : {}),
-          chat: { ...scope, question, ...(chatId ? { thread: chatId } : {}) },
+          ...(notes.length && (FROM_NOTES.test(question) || turns.some((t) => t.sources.length)) ? { about: { notes, unlocked: access.unlockedIds } } : {}),
+          chat: { ...scope, question, ...(chatId ? { thread: chatId, history: turns } : {}) },
         })
         trackJob(r.jobId)
         if (!chatId) setChat(r.jobId)
@@ -385,24 +405,6 @@ function AskChat({
         const j = await submitJob({ kind: 'ask', title: question, input })
         setChat(j.id)
       } else {
-        // the chat so far, so a follow-up can say "it" and "that"
-        const turns = [
-          ...saved.map((t) => ({
-            question: t.question,
-            answer: t.answer,
-            sources: t.sources.map((s) => s.noteId),
-          })),
-          ...live
-            .filter((j) => j.status === 'done' && typeof j.result?.answer === 'string')
-            .map((j) => {
-              const r = j.result as unknown as AskResult
-              return {
-                question: String(j.input.question),
-                answer: r.answer,
-                sources: r.sources.map((s) => s.noteId),
-              }
-            }),
-        ]
         await submitJob({
           kind: 'ask',
           title: question,
@@ -429,8 +431,12 @@ function AskChat({
   // saving an answer (or the whole chat) as a note
   const [saving, setSaving] = useState<TurnToSave[] | null>(null)
   const doneLive: TurnToSave[] = live
-    .filter((j) => j.status === 'done' && typeof j.result?.answer === 'string' && j.input.mode !== 'edit')
+    .filter((j) => j.status === 'done' && j.input.mode !== 'edit' && (typeof j.result?.answer === 'string' || (j.kind === 'model3d' && j.result?.model)))
     .map((j) => {
+      if (j.kind === 'model3d') {
+        const model = j.result!.model as ChatModel
+        return { question: String(j.input.question ?? j.input.request), answer: `Made a 3D model: ${model.title}.`, sources: [], model }
+      }
       const r = j.result as unknown as AskResult
       return { question: String(j.input.question), answer: r.answer, sources: r.sources, cites: r.cites }
     })
@@ -456,7 +462,7 @@ function AskChat({
         <PencilLine size={14} /> Make this change to the note
       </button>
     ) : null
-  const allTurns: TurnToSave[] = [...saved.filter((t) => !t.edit && !t.model).map((t) => ({ question: t.question, answer: t.answer, sources: t.sources, cites: t.cites })), ...doneLive]
+  const allTurns: TurnToSave[] = [...saved.filter((t) => !t.edit).map((t) => ({ question: t.question, answer: t.answer, sources: t.sources, cites: t.cites, ...(t.model ? { model: t.model } : {}) })), ...doneLive]
   const saveButton = (t: TurnToSave) => (
     <>
       <button className="text ask-save" onClick={() => setSaving([t])}>
@@ -723,7 +729,7 @@ export const FROM_NOTES =
   /\b(?:based on|according to|following|from|using|per|in|for|with)\s+(?:th(?:is|ese|e)|my|our)\b|\b(?:th(?:is|ese|e)|my|our)\s+(?:notes?|manual|rules?|rulebook|document|doc|pdf|specs?|specifications?|requirements|game|competition|challenge|contest|match|event|plans?)\b|\b(?:above|described|mentioned)\b/i
 /** a request to make a 3D model ("make a 3D model of…", "design a 3D printable hook", "3D print a…", "create an STL of…") */
 export const MAKE_3D =
-  /(?:^|[,.;:!?]\s+|\b(?:and|then|so|now)\s+)\s*(?:please\s+|can you\s+|could you\s+|would you\s+|i(?:'|’)?d like (?:you )?to\s+|i want (?:you )?to\s+)*(?:(?:make|create|design|model|build|generate|sculpt|draw)\b(?=[^?]*(?:\b3-?d\s+(?:model|object|part|print\b|printable|version|design|shape)|\b(?:an?|in)\s+3-?d\b|\b(?:stl|3mf)\b|\bprintable\b))|3-?d[- ]?print\s+(?:me\s+)?(?:a|an|some|the)\b)/i
+  /(?:^|[,.;:!?]\s+|\b(?:and|then|so|now)\s+)\s*(?:please\s+|can you\s+|could you\s+|would you\s+|i(?:'|’)?d like (?:you )?to\s+|i want (?:you )?to\s+|(?:try|go ahead|let(?:'|’)?s|lets)\s+(?:and\s+|to\s+)?|(?:try\s+)?again\s+(?:and\s+|to\s+)?)*(?:(?:make|create|design|model|build|generate|sculpt|draw)\b(?=[^?]*(?:\b3-?d\s+(?:model|object|part|print\b|printable|version|design|shape)|\b(?:an?|in)\s+3-?d\b|\b(?:stl|3mf)\b|\bprintable\b))|3-?d[- ]?print\s+(?:me\s+)?(?:a|an|some|the)\b)/i
 
 const CHANGE_REQUEST =
   /^\s*(?:please\s+|can you\s+|could you\s+|would you\s+)*(?:make|turn|convert|change|format|reformat|rewrite|reword|organi[sz]e|reorgani[sz]e|sort|alphabeti[sz]e|put|move|add|insert|remove|delete|fix|correct|clean up|tidy|split|merge|combine|group|number|bullet|bold|highlight|rename|replace|translate|shorten|expand)\b/i

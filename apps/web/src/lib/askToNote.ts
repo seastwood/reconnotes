@@ -1,6 +1,9 @@
 import { effectiveFolderId, folderPaths, getNotes, listFolders, readNote } from '@reconnotes/core'
+import { newId } from '@reconnotes/core'
+import type { JSONContent } from '@tiptap/core'
 import { noteFromMarkdown, type MadeLink } from './markdownNotes'
 import { workspaceDoc } from './workspace'
+import type { ChatModel } from '../components/ChatModel3d'
 
 /**
  * An Ask answer – or a whole chat – kept as a note
@@ -18,13 +21,25 @@ export interface TurnToSave {
   sources: { n: number; noteId: string; title: string; section?: string; find?: string }[]
   /** each citation in order: where its own sentence came from */
   cites?: { n: number; find?: string }[]
+  /** a 3D model made in the chat: it goes in the note as the model itself */
+  model?: ChatModel
+}
+
+/** A chat's 3D model as the note's model block (a copy of its own, as "Add to this note" puts it). */
+function modelBlock(m: ChatModel): JSONContent {
+  return { type: 'model3d', attrs: { modelId: newId(), maker: m.maker, title: m.title, script: m.script, glb: m.glb, png: m.png ?? '', versions: JSON.stringify([m.version]) } }
 }
 
 /**
  * One answer, its [1] citations made links (put in as "⟦L<i>⟧", the link `links[i]`), with the
  * notes it cites listed under it.
  */
-function answerMarkdown(t: TurnToSave, links: MadeLink[]): string {
+function answerMarkdown(t: TurnToSave, links: MadeLink[], blocks: JSONContent[]): string {
+  // a model: "⟦B<i>⟧" on a line of its own becomes the model block
+  if (t.model) {
+    blocks.push(modelBlock(t.model))
+    return `⟦B${blocks.length - 1}⟧`
+  }
   const cited = new Set([...t.answer.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])))
   let k = -1
   const answer = t.answer.trim().replace(/\[(\d+)\]/g, (m, n: string) => {
@@ -41,10 +56,15 @@ function answerMarkdown(t: TurnToSave, links: MadeLink[]): string {
 }
 
 /** The note's text: one answer under its question, or every question and answer of a chat – and its citations' links. */
-export function chatMarkdown(turns: TurnToSave[]): { markdown: string; links: MadeLink[] } {
+export function chatMarkdown(turns: TurnToSave[]): { markdown: string; links: MadeLink[]; blocks: JSONContent[] } {
   const links: MadeLink[] = []
-  const markdown = turns.length === 1 ? answerMarkdown(turns[0], links) : turns.map((t) => `## ${t.question.replace(/\n+/g, ' ')}\n\n${answerMarkdown(t, links)}`).join('\n\n')
-  return { markdown, links }
+  const blocks: JSONContent[] = []
+  // one plain answer: under the note's title (its question); a model, or a whole chat: each question over its answer
+  const markdown =
+    turns.length === 1 && !turns[0].model
+      ? answerMarkdown(turns[0], links, blocks)
+      : turns.map((t) => `## ${t.question.replace(/\n+/g, ' ')}\n\n${answerMarkdown(t, links, blocks)}`).join('\n\n')
+  return { markdown, links, blocks }
 }
 
 /**
@@ -78,6 +98,6 @@ export function folderLabel(folderId: string | null): string {
 
 /** Make the note. Returns its id. */
 export function saveChatAsNote(turns: TurnToSave[], title: string, folderId: string | null): Promise<string> {
-  const { markdown, links } = chatMarkdown(turns)
-  return noteFromMarkdown(markdown, `${title.trim() || turns[0]?.question || 'Answer'}.md`, folderId, links)
+  const { markdown, links, blocks } = chatMarkdown(turns)
+  return noteFromMarkdown(markdown, `${title.trim() || turns[0]?.question || 'Answer'}.md`, folderId, links, blocks)
 }

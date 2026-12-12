@@ -38,6 +38,7 @@ const KEYS: { label: string; send?: string; ctrl?: true }[] = [
 export function TermSession({
   getTicket,
   visible,
+  focus = true,
   touch,
   onReady,
   onEnded,
@@ -45,6 +46,8 @@ export function TermSession({
 }: {
   getTicket: (cols: number, rows: number) => Promise<string>
   visible: boolean
+  /** the tab in use (in a split view, several are visible but one has the keyboard) */
+  focus?: boolean
   /** a touch screen: show the row of keys a touch keyboard lacks */
   touch: boolean
   onReady?: () => void
@@ -239,9 +242,9 @@ export function TermSession({
         /* not laid out yet */
       }
       look()
-      if (!touch) term.current?.focus()
+      if (!touch && focus) term.current?.focus()
     })
-  }, [visible, touch])
+  }, [visible, focus, touch])
 
   return (
     <div className="ws-term" style={{ display: visible ? undefined : 'none' }}>

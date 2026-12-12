@@ -3,7 +3,7 @@ import { Popover } from './Popover'
 import { ExpandButton } from './ExpandButton'
 import { LockedScreen } from './LockedScreen'
 import { useFolderAccess } from '../lib/folderLock'
-import { PenOff, ArrowUpDown, Folder, Lock, ChevronRight, ChevronLeft, Copy, Import, FolderInput, PanelLeft, Pin, SquarePen, RotateCcw, Trash2, LayoutTemplate, Sparkles, Paperclip, FileText, CircleCheck, Hash, Users, BookOpen, MoreHorizontal, PinOff, MessageCircleQuestion, CheckSquare, PanelLeftClose } from 'lucide-react'
+import { PenOff, ArrowUpDown, Folder, Lock, ChevronRight, ChevronLeft, Copy, Import, FolderInput, PanelLeft, Pin, SquarePen, RotateCcw, Trash2, LayoutTemplate, Sparkles, Paperclip, FileText, CircleCheck, Hash, Users, BookOpen, MoreHorizontal, PinOff, MessageCircleQuestion, CheckSquare, PanelLeftClose, Link2 } from 'lucide-react'
 import {
   createNote,
   effectiveFolderId,
@@ -36,6 +36,8 @@ import { duplicateNote, saveAsTemplate } from '../lib/templates'
 import { openAskChat } from '../lib/askChat'
 import { useStore } from '../lib/store'
 import { loadRefs, openRefs, refsStore } from '../lib/refs'
+import { copyNoteLink } from '../lib/copyNoteLink'
+import { showToast } from '../lib/toast'
 
 // opened now and then: loaded the first time it is
 const WebImportDialog = lazy(() => import('./WebImportDialog').then((m) => ({ default: m.WebImportDialog })))
@@ -580,6 +582,9 @@ export function NoteList({ view, noteId, onOpen, onBack, onToggleFolders, onHide
               </button>
               <button onClick={act(() => onMoveNote(n.id))}>
                 <FolderInput size={16} /> Move to folder…
+              </button>
+              <button onClick={act(async () => (await copyNoteLink(n.id, n.title), showToast('Link copied: paste it into a note, or anywhere for its web address')))}>
+                <Link2 size={16} /> Copy link
               </button>
               <button onClick={act(async () => onOpen(await duplicateNote(n.id)))}>
                 <Copy size={16} /> Duplicate

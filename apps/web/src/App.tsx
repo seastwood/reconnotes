@@ -32,7 +32,7 @@ import { refreshAiApps } from './lib/aiApps'
 import { ColumnResizer, savedColumnWidths } from './components/ColumnResizer'
 import { StackColumn } from './components/StackColumn'
 import { ColumnDrag } from './components/ColumnDrag'
-import { useWsLayout, setWsLayout, moveWorkspace, PLACE_TEXT, SIDE_TEXT, type WsPlace, type WsSide } from './lib/workspaceLayout'
+import { useWsLayout, wsLayout, wasWorkspaceShown, rememberWorkspaceShown, setWsLayout, moveWorkspace, PLACE_TEXT, SIDE_TEXT, type WsPlace, type WsSide } from './lib/workspaceLayout'
 import { DEFAULT_LAYOUT, columnLayout, columnOf, hasStacks, isStacked, moveColumns, stackPanel, useColumnLayout, type PanelId } from './lib/columns'
 import { ImageViewerHost } from './components/ImageViewer'
 import { CommandPalette } from './components/CommandPalette'
@@ -364,12 +364,16 @@ export function App() {
   }, [])
   // the workspace (projects: code, terminals and notes): open; hidden behind a note opened from it; or closed – still
   // there, so its terminal tabs stay connected and open again as they were
-  const [workspace, setWorkspaceState] = useState<'never' | 'open' | 'hidden' | 'closed'>('never')
+  // big screens open it docked (along the bottom, unless moved) as it was left – shown the first time
+  const [workspace, setWorkspaceState] = useState<'never' | 'open' | 'hidden' | 'closed'>(() =>
+    window.matchMedia?.('(min-width: 1100px)').matches && isSyncConfigured() && wsLayout.get().docked && wasWorkspaceShown() ? 'open' : 'never',
+  )
   // once opened, a "Workspace" pill stays at the bottom so it's one tap away (until dismissed with its ×)
   const [wsPillOff, setWsPillOff] = useState(false)
   const setWorkspace = (w: 'open' | 'hidden' | 'closed') => {
     setWorkspaceState(w)
     if (w === 'open') setWsPillOff(false)
+    if (w !== 'hidden') rememberWorkspaceShown(w === 'open')
   }
   // big screens: the workspace can sit beside the notes instead of over them
   const canDock = useMedia('(min-width: 1100px)')

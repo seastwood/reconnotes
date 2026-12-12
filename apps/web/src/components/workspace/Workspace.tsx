@@ -43,15 +43,19 @@ type PhoneView = Side | 'tabs'
 const LAST = 'reconnotes.workspaceProject'
 const TABS = 'reconnotes.workspaceTabs'
 /** the tabs open in each project, kept so they come back (a terminal tab reattaches to its tmux session) */
-function savedTabs(): { tabsBy: Record<string, Tab[]>; activeBy: Record<string, string | null> } {
+type SavedTabs = { tabsBy: Record<string, Tab[]>; activeBy: Record<string, string | null>; splitBy?: Record<string, string[]> }
+function savedTabs(): SavedTabs {
   try {
-    const v = JSON.parse(localStorage.getItem(TABS) ?? 'null') as { tabsBy: Record<string, Tab[]>; activeBy: Record<string, string | null> } | null
+    const v = JSON.parse(localStorage.getItem(TABS) ?? 'null') as SavedTabs | null
     if (v?.tabsBy) return v
   } catch {
     /* none */
   }
   return { tabsBy: {}, activeBy: {} }
 }
+/** a tab dragged over the tabs' area: the pane it would go beside, and on which side */
+type DropAt = { target: string; after: boolean; box: { left: number; top: number; width: number; height: number } }
+const TAB_MIME = 'application/x-reconnotes-tab'
 const uid = () => Math.random().toString(36).slice(2, 10)
 const base = (p: string) => p.split('/').pop() || p
 
@@ -96,14 +100,28 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
   const [current, setCurrent] = useState<string | null>(() => localStorage.getItem(LAST))
   const [tabsBy, setTabsBy] = useState<Record<string, Tab[]>>(() => savedTabs().tabsBy)
   const [activeBy, setActiveBy] = useState<Record<string, string | null>>(() => savedTabs().activeBy)
+  /** split view: the tabs shown side by side in each project (two or more; otherwise just the active one) */
+  const [splitBy, setSplitBy] = useState<Record<string, string[]>>(() => savedTabs().splitBy ?? {})
+  const [dragTab, setDragTab] = useState<string | null>(null)
+  const [dropAt, setDropAt] = useState<DropAt | null>(null)
+  const [bodyEl, bodyRef] = useState<HTMLDivElement | null>(null)
+  /** the tabs' area is wider than tall: split panes go side by side */
+  const [bodyWide, setBodyWide] = useState(true)
+  useEffect(() => {
+    const el = bodyEl
+    if (!el) return
+    const ro = new ResizeObserver(() => setBodyWide(el.clientWidth >= el.clientHeight * 1.2))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [bodyEl])
   useEffect(() => {
     try {
       const clean = Object.fromEntries(Object.entries(tabsBy).map(([k, list]) => [k, list.map((t) => (t.kind === 'code' ? { ...t, dirty: false } : t))]))
-      localStorage.setItem(TABS, JSON.stringify({ tabsBy: clean, activeBy }))
+      localStorage.setItem(TABS, JSON.stringify({ tabsBy: clean, activeBy, splitBy }))
     } catch {
       /* private mode */
     }
-  }, [tabsBy, activeBy])
+  }, [tabsBy, activeBy, splitBy])
   const [side, setSide] = useState<Side>('files')
   const [view, setView] = useState<PhoneView>('files')
   const [newOpen, setNewOpen] = useState(false)
@@ -243,8 +261,38 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
   const tabs = (current && tabsBy[current]) || []
   const active = (current && activeBy[current]) || null
   const setTabs = (fn: (t: Tab[]) => Tab[]) => current && setTabsBy((m) => ({ ...m, [current]: fn(m[current] ?? []) }))
+  // split view (not on phones: one tab at a time there)
+  const panes = phone ? [] : ((current && splitBy[current]) || []).filter((id) => tabs.some((t) => t.id === id))
+  const split = panes.length > 1
+  const setSplit = (list: string[]) => current && setSplitBy((m) => ({ ...m, [current]: list.length > 1 ? list : [] }))
+  /** shown now: the panes of the split view, or the active tab */
+  const shown = (id: string) => (split ? panes.includes(id) : id === active)
+  /** a tab chosen (from the tab bar, the files…) while tabs are split: it takes the place of the pane in use */
+  const intoSplit = (id: string) => {
+    if (!split || panes.includes(id)) return
+    const at = active && panes.includes(active) ? panes.indexOf(active) : panes.length - 1
+    setSplit(panes.map((x, i) => (i === at ? id : x)))
+  }
+  /** a tab dropped beside another: both are shown, with the others already split */
+  const dropTab = (id: string, target: string, after: boolean) => {
+    if (id === target) return
+    const list = (split ? panes : [active && active !== id ? active : target]).filter((x) => x !== id)
+    if (!list.includes(target)) list.push(target)
+    list.splice(list.indexOf(target) + (after ? 1 : 0), 0, id)
+    setSplit(list)
+    if (current) setActiveBy((m) => ({ ...m, [current]: id }))
+    const t = tabs.find((x) => x.id === id)
+    if (t?.kind === 'term' && current) lastTerm.current[current] = id
+  }
+  /** a pane taken out of the split view (its tab stays open) */
+  const unsplit = (id: string) => {
+    const rest = panes.filter((x) => x !== id)
+    setSplit(rest)
+    if (active === id && current) setActiveBy((m) => ({ ...m, [current]: rest[0] ?? id }))
+  }
   const activate = (id: string | null) => {
     if (!current) return
+    if (id) intoSplit(id)
     setActiveBy((m) => ({ ...m, [current]: id }))
     if (phone && id) setView('tabs')
     const t = tabs.find((x) => x.id === id)
@@ -260,12 +308,14 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
       endedTabs.current.delete(dead.id)
       handles.current.delete(dead.id)
       setTabs((list) => list.map((x) => (x.id === dead.id ? t : x)))
+      if (split) setSplit(panes.map((x) => (x === dead.id ? t.id : x)))
       if (current) setActiveBy((m) => ({ ...m, [current]: t.id }))
       if (current) lastTerm.current[current] = t.id
       if (phone) setView('tabs')
       return
     }
     setTabs((list) => [...list, t])
+    intoSplit(t.id)
     if (current) setActiveBy((m) => ({ ...m, [current]: t.id }))
     if (t.kind === 'term' && current) lastTerm.current[current] = t.id
     if (phone) setView('tabs')
@@ -306,7 +356,9 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
     endedTabs.current.delete(id)
     const rest = tabs.filter((x) => x.id !== id)
     setTabs(() => rest)
-    if (active === id && current) setActiveBy((m) => ({ ...m, [current]: rest[rest.length - 1]?.id ?? null }))
+    const left = panes.filter((x) => x !== id)
+    if (panes.includes(id)) setSplit(left)
+    if (active === id && current) setActiveBy((m) => ({ ...m, [current]: (left.length ? left[0] : rest[rest.length - 1]?.id) ?? null }))
   }
 
   /** Type into the terminal running Claude: the active one, the last one used, or a new one that starts Claude. */
@@ -402,6 +454,103 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
       <NotesPanel project={project} onOpenNote={openNote} onSendToClaude={toClaude} />
     )
 
+  // the split view's grid: side by side where it's wide, one above another where it's tall; more than 3 make two rows (columns)
+  const grid = (() => {
+    const n = panes.length
+    const across = n <= 3 ? n : Math.ceil(n / 2)
+    const down = Math.ceil(n / across)
+    const cols = bodyWide ? across : down
+    const rows = bodyWide ? down : across
+    return {
+      style: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` } as React.CSSProperties,
+      place: (i: number): React.CSSProperties => {
+        if (i < 0) return {}
+        // row by row where it's wide, column by column where it's tall; the last one fills what's left of its line
+        const line = Math.floor(i / across)
+        const at = i % across
+        const last = i === n - 1 && at < across - 1
+        return bodyWide ? { gridRow: line + 1, gridColumn: last ? `${at + 1} / -1` : at + 1 } : { gridColumn: line + 1, gridRow: last ? `${at + 1} / -1` : at + 1 }
+      },
+    }
+  })()
+  /** where a dragged tab would go: the half of the pane under the pointer (left/right where it's wide, top/bottom where it's tall) */
+  const dropTarget = (x: number, y: number): DropAt | null => {
+    const body = bodyEl
+    if (!body) return null
+    const outer = body.getBoundingClientRect()
+    for (const el of body.querySelectorAll<HTMLElement>(':scope > .ws-pane')) {
+      if (el.style.display === 'none') continue
+      const r = el.getBoundingClientRect()
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue
+      const after = bodyWide ? x > r.left + r.width / 2 : y > r.top + r.height / 2
+      const box = bodyWide
+        ? { left: r.left - outer.left + (after ? r.width / 2 : 0), top: r.top - outer.top, width: r.width / 2, height: r.height }
+        : { left: r.left - outer.left, top: r.top - outer.top + (after ? r.height / 2 : 0), width: r.width, height: r.height / 2 }
+      return { target: el.dataset.pane!, after, box }
+    }
+    // nothing shown yet: the whole area
+    return null
+  }
+  /** an automation at work: which AI, where it is, for how long (phones: a bar under the top; bigger screens: a chip in it) */
+  const slowRun = (r: (typeof runsHere)[number]) => Boolean(r.step?.startsWith('Waiting for') && r.stepAt && Date.now() - r.stepAt > 60_000)
+  const runAbout = (r: (typeof runsHere)[number]) =>
+    `“${r.name}” running ${agoText(r.since)}` +
+    (r.tasks?.length ? ` for “${r.tasks[0].slice(0, 60)}${r.tasks[0].length > 60 ? '…' : ''}”${r.tasks.length > 1 ? ` and ${r.tasks.length - 1} more` : ''}` : '') +
+    (slowRun(r) ? ' · still running: a local model can take minutes to read Claude Code’s instructions before its first word' : '')
+  const canWatch = (r: (typeof runsHere)[number]) => !(r.step && /ready on Ollama$/.test(r.step))
+  const waitingHere = Boolean(waiting && waiting.project === current && !runsHere.length)
+  const runChips = (
+    <>
+      {waitingHere && waiting && (
+        <span className="ws-run-chip waiting" role="status" title="Automations look for newly marked to-dos once a minute; its terminal opens here as soon as one starts.">
+          <span className="ws-run-dot" />
+          <span className="ws-run-chip-text">Waiting for an automation · {agoText(waiting.since)}</span>
+        </span>
+      )}
+      {runsHere.map((r) => (
+        <button
+          key={r.id}
+          className={`ws-run-chip${slowRun(r) ? ' slow' : ''}`}
+          role="status"
+          disabled={!canWatch(r)}
+          onClick={() => openWatched(r.session)}
+          title={`${r.agent ?? 'Claude'} · ${r.step ?? 'Working'}${r.detail ? ` (${r.detail})` : ''}\n${runAbout(r)}${canWatch(r) ? '\nClick to watch its terminal' : ''}`}
+        >
+          <span className="ws-run-dot" />
+          <span className="ws-run-chip-text">
+            <b>{r.agent ?? 'Claude'}</b> · {r.step ?? 'Working'}
+            {r.stepAt ? ` · ${agoText(r.stepAt)}` : ''}
+          </span>
+          {canWatch(r) && <SquareTerminal size={13} />}
+        </button>
+      ))}
+    </>
+  )
+  const runBars = (
+    <>
+      {waitingHere && waiting && (
+        <div className="ws-run waiting" role="status">
+          <span className="ws-run-dot" />
+          <span className="ws-run-text">
+            <b>Waiting for an automation to start</b> · {agoText(waiting.since)}
+            <span className="ws-run-sub">Automations look for newly marked to-dos once a minute; its terminal opens here as soon as one starts.</span>
+          </span>
+        </div>
+      )}
+      {runsHere.map((r) => (
+        <div key={r.id} className={`ws-run${slowRun(r) ? ' slow' : ''}`} role="status">
+          <span className="ws-run-dot" />
+          <span className="ws-run-text">
+            <b>{r.agent ?? 'Claude'}</b> · {r.step ?? 'Working'}
+            {r.detail ? <span className="ws-run-detail"> ({r.detail})</span> : null}
+            {r.stepAt ? ` · ${agoText(r.stepAt)}` : ''}
+            <span className="ws-run-sub">{runAbout(r)}</span>
+          </span>
+          {canWatch(r) && <button onClick={() => openWatched(r.session)}>Terminal</button>}
+        </div>
+      ))}
+    </>
+  )
   const sideTabs: { id: Side; icon: React.ReactNode; label: string }[] = [
     { id: 'files', icon: <FolderTree size={16} />, label: 'Files' },
     { id: 'git', icon: <GitBranch size={16} />, label: 'Git' },
@@ -425,6 +574,7 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
         </select>
         {project && <span className="ws-dir" title={project.dir}>{project.dir.replace(info?.home ?? '\0', '~')}</span>}
         <span className="ws-grow" />
+        {!phone && runChips}
         {project && (
           <div className="ws-menu-wrap">
             <button className="icon" onClick={() => setMenu(menu === 'project' ? null : 'project')} aria-label="Project menu" title="Project">
@@ -468,31 +618,7 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
           </button>
         </div>
       )}
-      {waiting && waiting.project === current && !runsHere.length && (
-        <div className="ws-run waiting" role="status">
-          <span className="ws-run-dot" />
-          <span className="ws-run-text">
-            <b>Waiting for an automation to start</b> · {agoText(waiting.since)}
-            <span className="ws-run-sub">Automations look for newly marked to-dos once a minute; its terminal opens here as soon as one starts.</span>
-          </span>
-        </div>
-      )}
-      {runsHere.map((r) => (
-        <div key={r.id} className={`ws-run${r.step?.startsWith('Waiting for') && r.stepAt && Date.now() - r.stepAt > 60_000 ? ' slow' : ''}`} role="status">
-          <span className="ws-run-dot" />
-          <span className="ws-run-text">
-            <b>{r.agent ?? 'Claude'}</b> · {r.step ?? 'Working'}
-            {r.detail ? <span className="ws-run-detail"> ({r.detail})</span> : null}
-            {r.stepAt ? ` · ${agoText(r.stepAt)}` : ''}
-            <span className="ws-run-sub">
-              “{r.name}” running {agoText(r.since)}
-              {r.tasks?.length ? ` for “${r.tasks[0].slice(0, 60)}${r.tasks[0].length > 60 ? '…' : ''}”${r.tasks.length > 1 ? ` and ${r.tasks.length - 1} more` : ''}` : ''}
-              {r.step?.startsWith('Waiting for') && r.stepAt && Date.now() - r.stepAt > 60_000 ? ' · still running: a local model can take minutes to read Claude Code’s instructions before its first word' : ''}
-            </span>
-          </span>
-          {!(r.step && /ready on Ollama$/.test(r.step)) && <button onClick={() => openWatched(r.session)}>Terminal</button>}
-        </div>
-      ))}
+      {phone && runBars}
       {error && <p className="ws-empty">❌ {error}</p>}
       {showSetup && (
         <div className="ws-scroll ws-setup-over">
@@ -538,8 +664,19 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
               {/* only the tabs scroll: a scrolling box would clip the + menu that drops below it */}
               <div className="ws-tab-list">
               {tabs.map((t) => (
-                <div key={t.id} className={`ws-tab${t.id === active ? ' on' : ''}`}>
-                  <button onClick={() => activate(t.id)} title={'path' in t ? t.path : `Terminal ${t.label}`}>
+                <div
+                  key={t.id}
+                  className={`ws-tab${t.id === active ? ' on' : ''}${split && panes.includes(t.id) ? ' shown' : ''}`}
+                  draggable={!phone}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(TAB_MIME, t.id)
+                    e.dataTransfer.effectAllowed = 'move'
+                    // next tick: changing the page during dragstart can cancel the drag
+                    setTimeout(() => setDragTab(t.id))
+                  }}
+                  onDragEnd={() => (setDragTab(null), setDropAt(null))}
+                >
+                  <button onClick={() => activate(t.id)} title={`${'path' in t ? t.path : `Terminal ${t.label}`}${phone ? '' : ' · drag it into the tabs’ area to see it beside another'}`}>
                     {t.kind === 'term' ? <SquareTerminal size={13} /> : t.kind === 'diff' ? <FileDiff size={13} /> : <FileCode size={13} />}
                     {t.kind === 'term' ? t.label : base(t.path)}
                     {t.kind === 'code' && t.dirty ? ' •' : ''}
@@ -579,7 +716,7 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
                 )}
               </div>
             </div>
-            <div className="ws-tab-body">
+            <div className={`ws-tab-body${split ? ' split' : ''}`} ref={bodyRef} style={split ? grid.style : undefined}>
               {!tabs.length && (
                 <div className="ws-empty ws-start">
                   <p>Open a file from the side, or start a terminal.</p>
@@ -593,29 +730,65 @@ export function Workspace({ hidden, docked = false, onDock, place = 'right', sid
                   </div>
                 </div>
               )}
-              {tabs.map((t) =>
-                t.kind === 'term' ? (
+              {tabs.map((t) => (
+                <div
+                  key={t.id}
+                  className={`ws-pane${split && t.id === active ? ' on' : ''}`}
+                  data-pane={t.id}
+                  style={{ display: shown(t.id) ? undefined : 'none', ...(split ? grid.place(panes.indexOf(t.id)) : null) }}
+                  onPointerDownCapture={() => split && t.id !== active && current && setActiveBy((m) => ({ ...m, [current]: t.id }))}
+                >
+                {split && shown(t.id) && (
+                  <button className="ws-pane-x" onClick={() => unsplit(t.id)} aria-label="Take it out of the split view" title="Take it out of the split view (the tab stays open)">
+                    <X size={12} />
+                  </button>
+                )}
+                {t.kind === 'term' ? (
                   <TermSession
-                    key={t.id}
                     getTicket={ticketFor(t.session)}
-                    visible={t.id === active}
+                    visible={shown(t.id)}
+                    focus={t.id === active}
                     touch={touch}
                     handle={(h) => handles.current.set(t.id, h)}
                     onEnded={() => (endedTabs.current.add(t.id), setGitKey((k) => k + 1))}
                   />
                 ) : t.kind === 'code' ? (
-                  <Suspense key={t.id} fallback={<p className="ws-empty">Opening…</p>}>
+                  <Suspense fallback={<p className="ws-empty">Opening…</p>}>
                     <CodeTab
                       project={project.id}
                       path={t.path}
-                      visible={t.id === active}
+                      visible={shown(t.id)}
                       onDirty={(d) => setTabs((list) => list.map((x) => (x.id === t.id ? { ...x, dirty: d } : x)))}
                       onSendToClaude={toClaude}
                     />
                   </Suspense>
                 ) : (
-                  <DiffTab key={t.id} project={project.id} path={t.path} visible={t.id === active} />
-                ),
+                  <DiffTab project={project.id} path={t.path} visible={shown(t.id)} />
+                )}
+                </div>
+              ))}
+              {dragTab && (
+                <div
+                  className="ws-drop"
+                  onDragOver={(e) => {
+                    if (!e.dataTransfer.types.includes(TAB_MIME)) return
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                    setDropAt(dropTarget(e.clientX, e.clientY))
+                  }}
+                  onDragLeave={(e) => e.currentTarget === e.target && setDropAt(null)}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    const id = e.dataTransfer.getData(TAB_MIME) || dragTab
+                    const at = dropTarget(e.clientX, e.clientY)
+                    setDragTab(null)
+                    setDropAt(null)
+                    if (id && at) dropTab(id, at.target, at.after)
+                    else if (id) activate(id)
+                  }}
+                >
+                  {dropAt && <div className="ws-drop-half" style={dropAt.box} />}
+                </div>
               )}
             </div>
           </main>

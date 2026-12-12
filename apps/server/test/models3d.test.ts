@@ -250,6 +250,28 @@ done
     }
   })
 
+  it('designs a new model first, and keeps the design’s own script when what the AI writes from it doesn’t build', async () => {
+    const ai = app.ai as unknown as Record<string, unknown>
+    const was = ai.writeCode
+    const prompts: string[] = []
+    const plan = { looks_like: 'A drive base on wheels.', parts: [{ name: 'base', shape: 'box', size: [600, 600, 60], at: [0, 0, 50] }, { name: 'wheel', shape: 'cylinder-x', size: [40, 100, 100], at: [-300, 0, 0] }] }
+    ai.writeCode = async (p: string) => (prompts.push(p), { text: prompts.length === 1 ? JSON.stringify(plan) : '```sculta\nbroken\n```', agent: 'Coder' })
+    try {
+      const history = [{ question: 'what does an FRC robot look like?', answer: 'A drive base with bumpers and mechanisms.', sources: [] }]
+      const r = await call('/api/models3d/add', { request: 'now build one as a 3D model', chat: { question: 'now build one as a 3D model', thread: 'chatthread000001', history, notes: [NOTE], folders: [] } })
+      const { jobId } = (await r.json()) as { jobId: string }
+      for (let i = 0; i < 200 && !['done', 'failed'].includes(String(app.jobs.get(jobId)?.status)); i++) await new Promise((res) => setTimeout(res, 50))
+      expect(app.jobs.get(jobId)?.status).toBe('done')
+      // the chat so far went to the designer, and the design to the one writing the script
+      expect(prompts[0]).toContain('what does an FRC robot look like?')
+      expect(prompts[1]).toContain('base = box(600, 600, 60, at=(0, 0, 80))')
+      const model = (app.jobs.get(jobId)!.result as { model: { script: string } }).model
+      expect(model.script).toContain('wheel = cyl(50, 40, segs=48, axis=x')
+    } finally {
+      ai.writeCode = was
+    }
+  })
+
   it('leaves a command of your own (RECON_SCULTA) alone', async () => {
     const r = await fetch(`${base}/api/addons`, { headers: { Authorization: `Bearer ${TOKEN}` } })
     expect((await r.json()).sculta).toMatchObject({ custom: true, installed: null })

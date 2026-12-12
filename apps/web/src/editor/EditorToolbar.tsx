@@ -2,6 +2,7 @@ import { errorText, runJob } from '../lib/jobs'
 import { addToShoppingList, ingredientsOf, isRecipeNote, scaleRecipe, servingsOf, stepsOf } from '../lib/recipe'
 import { CookMode } from '../components/CookMode'
 import { showActionToast, showToast } from '../lib/toast'
+import { copyNoteLink } from '../lib/copyNoteLink'
 import { apiUrl, authHeaders } from '../lib/settings'
 import { canIndentAt, indentAt } from './indent'
 import { useEffect, useRef, useState } from 'react'
@@ -863,6 +864,9 @@ export function EditorToolbar({ editor, noteId, folderId, onOpenNote, onBack, on
               </button>
             </MenuGroup>
             <MenuGroup icon={<Copy size={16} />} label="Copy & templates" open={sub === 'note'} onToggle={() => toggleSub('note')}>
+              <button onClick={() => (setMenu(null), void run('Copying…', async () => (await copyNoteLink(noteId, noteTitle()), showToast('Link copied: paste it into a note, or anywhere for its web address'))))}>
+                <Link2 size={16} /> Copy link
+              </button>
               <button onClick={() => (setMenu(null), void run('Duplicating…', async () => onOpenNote(await duplicateNote(noteId))))}>
                 <Copy size={16} /> Duplicate note
               </button>

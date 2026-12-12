@@ -6,8 +6,8 @@ import { showToast } from './toast'
  * ======================================================
  *
  * Big screens (1100px+): the workspace can sit over the notes (full screen) or
- * be docked beside them – at the right (the usual), the left, or along the
- * bottom. Drag its top bar to move it (ColumnDrag), or use the palette.
+ * be docked beside them – along the bottom (the usual), at the right or the
+ * left. Drag its top bar to move it (ColumnDrag), or use the palette.
  *
  * Inside it (900px+): the side panel (Files, Git, Notes, Auto) is at the left
  * of the terminal tabs, or at their right, above or below them. Drag the side
@@ -33,8 +33,9 @@ const OLD_DOCKED = 'reconnotes.workspaceDocked'
 export function cleanWsLayout(v: unknown): WsLayout {
   const raw = v && typeof v === 'object' ? (v as Partial<WsLayout>) : {}
   return {
-    docked: raw.docked === true,
-    place: raw.place === 'left' || raw.place === 'bottom' ? raw.place : 'right',
+    // docked along the bottom unless the user chose otherwise
+    docked: raw.docked !== false,
+    place: raw.place === 'left' || raw.place === 'right' ? raw.place : 'bottom',
     side: raw.side === 'right' || raw.side === 'top' || raw.side === 'bottom' ? raw.side : 'left',
   }
 }
@@ -42,8 +43,15 @@ export function cleanWsLayout(v: unknown): WsLayout {
 function initial(): WsLayout {
   const saved = safeLocalGet<unknown>(KEY, null)
   if (saved) return cleanWsLayout(saved)
-  return cleanWsLayout({ docked: safeLocalGet<{ v: boolean }>(OLD_DOCKED, { v: false }).v })
+  // the old setting was only "beside the notes" (always at the right); without it, the new default
+  if (safeLocalGet<{ v: boolean } | null>(OLD_DOCKED, null)?.v === true) return cleanWsLayout({ docked: true, place: 'right' })
+  return cleanWsLayout({})
 }
+
+/** Big screens: was the workspace showing when the app was last left? It opens again (the first time too). */
+const SHOWN = 'reconnotes.workspaceShown'
+export const wasWorkspaceShown = () => safeLocalGet<{ v: boolean }>(SHOWN, { v: true }).v
+export const rememberWorkspaceShown = (v: boolean) => safeLocalSet(SHOWN, { v })
 
 export const wsLayout = new Store<WsLayout>(initial())
 export const useWsLayout = () => useStore(wsLayout, (s) => s)

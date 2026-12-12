@@ -10,6 +10,8 @@ import type { SyncEngine } from './sync'
 import { FORMATS, Sculta, type Built, type Format } from './sculta'
 import { log } from './log'
 import { saveTurn, type ChatModel } from './askHistory'
+import type { AskTurn } from './ask'
+import { planModel, planScript, planText } from './modelPlan'
 
 /**
  * 3D models in notes
@@ -58,6 +60,15 @@ export const aboutOf = (v: unknown): ModelAbout | null => {
   const notes = ids(o.notes, 8)
   return notes.length ? { notes, unlocked: ids(o.unlocked, 50) } : null
 }
+
+/** The chat's earlier questions and answers sent with a model asked for in it (the last 6). */
+export const historyOf = (v: unknown): AskTurn[] =>
+  Array.isArray(v)
+    ? v
+        .slice(-6)
+        .filter((t): t is Record<string, unknown> => Boolean(t) && typeof t === 'object' && typeof t.question === 'string')
+        .map((t) => ({ question: String(t.question).slice(0, 1000), answer: String(t.answer ?? '').slice(0, 4000), sources: Array.isArray(t.sources) ? t.sources.map(String).filter((id) => /^[a-z0-9]{8,64}$/.test(id)).slice(0, 10) : [] }))
+    : []
 
 export const refsOf = (v: unknown): string[] =>
   Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && /^[a-z0-9_-]{8,64}$/i.test(x)))].slice(0, MAX_REFS) : []
@@ -845,7 +856,7 @@ export class Models3d {
       /** Claude Code on your Claude plan, as the terminal's user: one answer, no tools (null: not set up) */
       claudeCode?: (prompt: string) => Promise<string>
       /** what the notes say a model must be (sizes, rules, what it must do), read from them like Ask does */
-      brief?: (request: string, about: ModelAbout) => Promise<{ text: string; agent: string }>
+      brief?: (request: string, about: ModelAbout, history: AskTurn[]) => Promise<{ text: string; agent: string }>
     },
   ) {
     this.sculta = new Sculta(ctx.dataDir, {
@@ -868,7 +879,7 @@ export class Models3d {
       const handScript = given !== null && given.includes('`') ? scriptFrom(given) : given
       // asked in a chat: made there (nothing goes in a note), kept with the chat to add to a note later
       if (job.input.chat === true) {
-        const r = await this.design(EMPTY, request, null, maker, refs, about)
+        const r = await this.design(EMPTY, request, null, maker, refs, about, historyOf(job.input.history))
         const title = titleOf(request)
         const model: ChatModel = { job: job.id, title, maker, script: r.script, glb: r.glb, png: r.png, version: r.version }
         saveTurn(this.ctx.store, job.id, job.input, { question: String(job.input.question ?? request), answer: `Made a 3D model: ${title}.`, sources: [], model, at: Date.now() })
@@ -924,7 +935,7 @@ export class Models3d {
   }
 
   /** Write (or take) the script and build it, a change to `current` if it has one; the files are kept as attachments. */
-  private async design(current: ModelInfo, request: string, handScript: string | null, maker = '', refs: string[] = [], about: ModelAbout | null = null): Promise<{ script: string; glb: string; png: string | null; version: ModelVersion; tries: number; by: string }> {
+  private async design(current: ModelInfo, request: string, handScript: string | null, maker = '', refs: string[] = [], about: ModelAbout | null = null, history: AskTurn[] = []): Promise<{ script: string; glb: string; png: string | null; version: ModelVersion; tries: number; by: string }> {
     let script = handScript ?? ''
     let by = 'you'
     let built = handScript !== null ? await this.sculta.build(script) : null
@@ -935,46 +946,92 @@ export class Models3d {
       const spec = await this.sculta.spec().catch(() => '')
       // pictures of what it should look like: described in words for the AI that writes it
       let asked = request
+      // asked in a chat: what was said before it ("now build one correctly": one what?)
+      const conversation = history.map((h) => `Asked: ${h.question}\nAnswered: ${h.answer.slice(0, 1500)}`).join('\n\n').slice(-6000)
+      let notes = ''
+      let pictures = ''
       // "based on this game manual, make a robot…": what the notes ask of it, in words, for the AI that designs it
       if (about && this.ctx.brief) {
         reportProgress('Reading your notes for what it needs…')
-        const b = await this.ctx.brief(request, about).catch((e: Error) => {
+        const b = await this.ctx.brief(request, about, history).catch((e: Error) => {
           log.warn(`3D model: reading the notes failed: ${e.message}`)
           return null
         })
         this.check()
         if (b?.text.trim()) {
           log.info(`3D model: requirements from the notes (${b.agent}):\n${b.text}`)
-          asked = `${asked}\n\nWhat it must be and do, from the user's notes (design to this; turn inches into mm, 1 in = 25.4 mm):\n${b.text.trim().slice(0, 3000)}`
+          notes = b.text.trim().slice(0, 4000)
+          asked = `${asked}\n\nWhat it must be and do, from the user's notes (design to this; turn inches into mm, 1 in = 25.4 mm; what it works with isn't part of it):\n${notes}`
         }
       }
       if (refs.length) {
         reportProgress(refs.length > 1 ? 'Looking at your pictures…' : 'Looking at your picture…')
-        const pictures = refs.map((id) => {
+        const pics = refs.map((id) => {
           const row = this.ctx.store.getAttachment(id)
           if (!row || !this.ctx.store.hasBlob(id)) throw new Error('A picture hasn’t reached the server yet: try again in a moment.')
           return { data: fs.readFileSync(this.ctx.store.blobPath(id)), mime: row.mime }
         })
-        const seen = await this.ctx.ai.describeForModel(pictures, request)
+        const seen = await this.ctx.ai.describeForModel(pics, request)
         this.check()
         log.info(`3D model: pictures described by ${seen.agent}:\n${seen.text}`)
+        pictures = seen.text
         asked = `${asked}\n\nWhat it should look like, from ${refs.length > 1 ? 'the reference pictures' : 'a reference picture'} (follow it):\n${seen.text}`
+      }
+      if (conversation && !current.script) asked = `${asked}\n\nThe conversation it was asked in:\n${conversation}`
+      const write = async (prompt: string) => {
+        this.check()
+        const { text, agent } = await this.write(prompt, maker)
+        by = agent
+        this.check()
+        return text
+      }
+      // a new model: designed first (its parts, sizes and places, checked), then written from that design
+      let skeleton: { script: string; built: Built; issues: number; parts: number } | null = null
+      if (!current.script) {
+        reportProgress('Designing it: its parts, sizes and places…')
+        const p = await planModel({
+          request,
+          notes,
+          conversation,
+          pictures,
+          write,
+          onTry: (t) => log.info(`3D model: plan ${t.plan ? `of ${t.plan.parts.length} parts${t.issues.length ? `; ${t.issues.join(' ')}` : ''}` : 'didn’t come back as JSON'}`),
+        }).catch((e: Error) => {
+          if (e instanceof JobCancelledError) throw e
+          log.warn(`3D model: planning failed: ${e.message}`)
+          return null
+        })
+        this.check()
+        if (p) {
+          const s = planScript(p.plan)
+          const b = await this.sculta.build(s).catch(() => null)
+          if (b?.ok) {
+            skeleton = { script: s, built: b, issues: layoutIssues(partBoxes(b.messages)).length, parts: p.plan.parts.length }
+            asked = `${asked}\n\nThe design (follow it: these parts, at these sizes and places):\n${planText(p.plan)}\n\nThis script builds that design with every part in place. Start from it and make each part look like the real thing (wheels as wheels, frames, rollers, rounded edges, holes) – keep every part, its size and its place:\n\n\`\`\`sculta\n${s}\n\`\`\``
+          } else log.warn(`3D model: the plan’s script didn’t build: ${b?.messages.split('\n')[0] ?? 'no answer'}`)
+        }
       }
       const r = await designModel({
         sculta: this.sculta,
         spec,
         request: asked,
         current: current.script ? { script: current.script, what: current.versions[0]?.request || current.title || '' } : undefined,
-        write: async (prompt) => {
-          this.check()
-          const { text, agent } = await this.write(prompt, maker)
-          by = agent
-          this.check()
-          return text
-        },
+        write,
         progress: reportProgress,
+      }).catch((e: Error) => {
+        if (!skeleton || e instanceof JobCancelledError || jobSignal()?.aborted) throw e
+        return { script: '', built: null, tries: TRIES }
       })
       ;({ script, built, tries } = r)
+      // what the AI wrote from the design, unless it's worse than the design itself: it didn't build, lost parts, or they no longer meet
+      if (skeleton) {
+        const parts = built?.ok ? partBoxes(built.messages) : []
+        const worse = !built?.ok || !built.files.glb || parts.length < Math.ceil(skeleton.parts * 0.6) || layoutIssues(parts).length > skeleton.issues
+        if (worse) {
+          log.info(`3D model: kept the design’s own script (the AI’s ${built?.ok ? `had ${parts.length} parts, ${layoutIssues(parts).length} layout issue(s)` : 'didn’t build'})`)
+          ;({ script, built } = skeleton)
+        }
+      }
     }
     if (!built?.ok || !built.files.glb) throw new Error(`Sculta couldn’t build the model${tries > 1 ? ` after ${tries} tries` : ''}: ${built?.messages.split('\n').slice(0, 6).join(' ') || 'no model came out'}`)
     this.check()
@@ -1030,12 +1087,12 @@ export class Models3d {
   }
 
   /** A new model made in a chat (Ask): a job of its own, its result kept with the chat. Returns the job's id. */
-  makeInChat(o: { request: string; question: string; scope: { notes: string[]; folders: string[]; unlocked: string[] }; thread?: string; maker?: string; about?: ModelAbout | null }, origin: { device?: string | null } = {}): string {
+  makeInChat(o: { request: string; question: string; scope: { notes: string[]; folders: string[]; unlocked: string[] }; thread?: string; history?: unknown; maker?: string; about?: ModelAbout | null }, origin: { device?: string | null } = {}): string {
     return this.ctx.jobs.submit({
       kind: 'model3d',
       title: o.request.slice(0, 60),
       noteId: null,
-      input: { chat: true, question: o.question, request: o.request, ...o.scope, ...(o.thread ? { thread: o.thread } : {}), ...(o.maker ? { maker: o.maker } : {}), ...(aboutOf(o.about) ? { about: aboutOf(o.about) } : {}) },
+      input: { chat: true, question: o.question, request: o.request, ...o.scope, ...(o.thread ? { thread: o.thread } : {}), ...(historyOf(o.history).length ? { history: historyOf(o.history) } : {}), ...(o.maker ? { maker: o.maker } : {}), ...(aboutOf(o.about) ? { about: aboutOf(o.about) } : {}) },
       device: origin.device ?? null,
     }).id
   }
