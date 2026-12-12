@@ -180,7 +180,8 @@ export async function writeOutcome(
     o.guard(t)
     setAiAttrs(t.el, { status: o.status, at: Date.now(), lease: null, note: null, by: o.by, key: o.key })
     if (o.status === 'done') t.el.setAttribute('checked', true as unknown as string)
-    t.el.push(resultBlocks(`${mark} ${o.words}`, link))
+    // stamped with who did it: the AI that really worked on it ("qwen3:8b – reconnotes"), so every answer says so
+    t.el.push(resultBlocks(`${mark} *${o.by}:* ${o.words}`, link))
   })
   await refreshMeta(ctx, note.id)
   ctx.notifier?.aiTask(

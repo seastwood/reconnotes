@@ -267,7 +267,7 @@ describe('tasks for AI', () => {
     const it = items().aitask0000001
     expect(it).toMatchObject({ aiStatus: 'done', checked: true })
     expect(it.aiLease).toBeUndefined()
-    expect(it.text).toContain('✅ Added the click handler.')
+    expect(it.text).toMatch(/✅ <italic>[^<]+:<\/italic> Added the click handler\./)
     expect(it.text).toContain('<notelink noteId=')
     const resultNote = [...app.sync.noteMeta().values()].find((n) => n.title.startsWith('Result: Fix the login button'))!
     // in an "AI results" folder inside the task's folder, so results don't crowd the notes
@@ -283,7 +283,7 @@ describe('tasks for AI', () => {
     await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000002' })
     await tool(other, 'ask_user', { task: 'notemcptasks0001:aitask0000002', question: 'For which version?' })
     expect(items().aitask0000002).toMatchObject({ aiStatus: 'question', aiBy: 'Home Ollama' })
-    expect(items().aitask0000002.text).toContain('❓ For which version?')
+    expect(items().aitask0000002.text).toContain('❓ <italic>Home Ollama:</italic> For which version?')
     expect((await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000002' })).isError).toBe(true)
     expect(text(await tool(other, 'list_tasks', { status: 'question' }))).toContain('Write release notes')
     // the user answers and makes it ready again (as the app does)
@@ -296,7 +296,7 @@ describe('tasks for AI', () => {
     await tool(other, 'claim_task', { task: 'notemcptasks0001:aitask0000002' })
     await tool(other, 'drop_task', { task: 'notemcptasks0001:aitask0000002', reason: 'Already written last week.' })
     expect(items().aitask0000002).toMatchObject({ aiStatus: 'dropped', checked: false })
-    expect(items().aitask0000002.text).toContain('Dropped: Already written last week.')
+    expect(items().aitask0000002.text).toMatch(/Dropped: <italic>[^<]+:<\/italic> Already written last week\./)
   })
 
   it('a claim that ran out can be taken by another agent', async () => {

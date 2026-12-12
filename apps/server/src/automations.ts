@@ -175,6 +175,12 @@ export interface AutomationRun {
   usage?: RunUsage
   /** the to-dos it was started for, and (once it ended) what became of each */
   tasks?: RunTask[]
+  /** the AI doing the work: your own model's name (an Ollama agent), or Claude's */
+  agent?: string
+  /** while running: where it is ("Loading qwen3:8b into memory", "Thinking", "Running Bash"…), since when, and a detail */
+  step?: string
+  stepAt?: number
+  detail?: string
 }
 
 export interface RunTask {
@@ -214,6 +220,8 @@ const RUNS = 'automationRuns'
 const LIMITS = 'claudeLimits'
 /** the line the run script ends with: what the run used, for the server (not shown) */
 const USAGE_MARK = '@@usage '
+/** the run script's stderr lines saying where it is ("step|detail"), for the server (not shown) */
+const STATE_MARK = '@@state '
 const MAX_RUNS = 60
 const MAX_OUTPUT = 12_000
 const RUN_TIMEOUT = 30 * 60_000
@@ -253,32 +261,82 @@ export const sessionLabel = (name: string) =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 30)}`.replace(/-$/, '')
 
-/** Claude Code's steps as it goes (its stream-json), readable: what it says, the tools it uses, how it ended. */
-const FORMATTER = `const rl = require('readline').createInterface({ input: process.stdin })
-const usageFile = process.argv[2]
+/**
+ * Claude Code's steps as it goes (its stream-json, with --include-partial-messages), readable: what it
+ * says, the tools it uses, how it ended. Each line goes to the terminal and to the run's output file
+ * (argv[3]). While the model is busy, a live line at the bottom (terminal only, redrawn every second)
+ * says what it's doing and for how long – waiting for its first word, thinking, writing, a tool
+ * running – so a slow local model never looks stuck. Where it is goes to a state file (argv[4]),
+ * "step|detail", which the server reads for the app's "AI working" signs.
+ */
+export const FORMATTER = `const fs = require('fs')
+const [usageFile, outFile, stateFile] = process.argv.slice(2)
+const rl = require('readline').createInterface({ input: process.stdin })
+const tty = process.stdout.isTTY
 const seen = {}
 const k = (n) => (n >= 10000 ? Math.round(n / 1000) + 'k' : String(n || 0))
-const short = (v, n = 160) => { let s = typeof v === 'string' ? v : JSON.stringify(v); s = String(s).replace(/\\s+/g, ' '); return s.length > n ? s.slice(0, n) + '…' : s }
+const short = (v, n = 160) => { let s = typeof v === 'string' ? v : JSON.stringify(v); s = String(s).replace(/\\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s }
+const tool = (n) => String(n).replace(/^mcp__reconnotes__/, 'reconnotes: ')
+let model = 'the model', step = '', detail = '', since = Date.now(), last = Date.now(), chars = 0, liveOn = false, wrote = 0
+const state = (s, d = '') => {
+  if (s !== step) { step = s; since = Date.now() }
+  detail = d
+  if (stateFile && Date.now() - wrote > 1500) { wrote = Date.now(); try { fs.writeFileSync(stateFile, (step + '|' + detail).replace(/\\n/g, ' ')) } catch {} }
+}
+const secs = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min ' + (s % 60) + ' s' }
+const clear = () => { if (liveOn) { process.stdout.write('\\r\\x1b[K'); liveOn = false } }
+const say = (t) => { clear(); console.log(t); if (outFile) try { fs.appendFileSync(outFile, t + '\\n') } catch {} }
+const live = () => {
+  if (!tty || !step || step === 'Finished') return
+  const quiet = Date.now() - last > 20000 ? ' · no word from ' + model + ' for ' + secs(last) : ''
+  process.stdout.write('\\r\\x1b[K\\x1b[2m⋯ ' + step + (detail ? ' (' + detail + ')' : '') + ' · ' + secs(since) + quiet + '\\x1b[0m')
+  liveOn = true
+}
+const tick = setInterval(() => { live(); if (stateFile && step) { wrote = 0; state(step, detail) } }, 1000)
+const waiting = (after) => state('Waiting for ' + model + (after ? ' (after ' + after + ')' : '’s first word'), after ? '' : 'it reads Claude Code’s instructions first')
 rl.on('line', (l) => {
+  last = Date.now()
   let m
-  try { m = JSON.parse(l) } catch { console.log(l); return }
-  if (m.type === 'system' && m.subtype === 'init') console.log('Claude Code ' + (m.claude_code_version || '') + (m.model ? ' · ' + m.model : ''))
-  else if (m.type === 'assistant') for (const c of (m.message && m.message.content) || []) {
-    if (c.type === 'text' && c.text.trim()) console.log('\\n' + c.text.trim())
-    else if (c.type === 'tool_use') { const i = c.input || {}; console.log('→ ' + String(c.name).replace(/^mcp__reconnotes__/, 'reconnotes: ') + ' ' + short(i.command || i.file_path || i.path || i.pattern || i.query || i.task || i)) }
-  }
-  else if (m.type === 'user') for (const c of (m.message && m.message.content) || []) {
-    if (c.type === 'tool_result' && c.is_error) console.log('  ✗ ' + short(Array.isArray(c.content) ? c.content.map((x) => x.text || '').join(' ') : c.content, 300))
-  }
-  else if (m.type === 'rate_limit_event' && m.rate_limit_info) seen.limits = m.rate_limit_info
+  try { m = JSON.parse(l) } catch { if (l.trim()) say(l); return }
+  if (m.type === 'system' && m.subtype === 'init') {
+    if (m.model) model = m.model
+    say('Claude Code ' + (m.claude_code_version || '') + (m.model ? ' · ' + m.model : ''))
+    waiting()
+  } else if (m.type === 'stream_event' && m.event) {
+    const e = m.event
+    if (e.type === 'content_block_start') {
+      chars = 0
+      const t = e.content_block && e.content_block.type
+      if (t === 'thinking') state('Thinking')
+      else if (t === 'text') state('Writing')
+      else if (t === 'tool_use') state('Choosing what to run', tool(e.content_block.name))
+    } else if (e.type === 'content_block_delta' && e.delta) {
+      chars += (e.delta.thinking || e.delta.text || e.delta.partial_json || '').length
+      state(step, (step === 'Choosing what to run' ? detail.split(' · ')[0] + ' · ' : '') + k(chars) + ' characters')
+    }
+  } else if (m.type === 'assistant') {
+    for (const c of (m.message && m.message.content) || []) {
+      if (c.type === 'thinking' && c.thinking && c.thinking.trim()) say('💭 ' + short(c.thinking, 220))
+      else if (c.type === 'text' && c.text.trim()) say('\\n' + c.text.trim())
+      else if (c.type === 'tool_use') { const i = c.input || {}; say('→ ' + tool(c.name) + ' ' + short(i.command || i.file_path || i.path || i.pattern || i.query || i.task || i)); state('Running ' + tool(c.name)) }
+    }
+  } else if (m.type === 'user') {
+    let name = step.startsWith('Running ') ? step.slice(8) : ''
+    for (const c of (m.message && m.message.content) || []) {
+      if (c.type === 'tool_result' && c.is_error) say('  ✗ ' + short(Array.isArray(c.content) ? c.content.map((x) => x.text || '').join(' ') : c.content, 300))
+    }
+    waiting(name || 'a tool')
+  } else if (m.type === 'rate_limit_event' && m.rate_limit_info) seen.limits = m.rate_limit_info
   else if (m.type === 'result') {
     const u = m.usage || {}
     seen.usage = { model: Object.keys(m.modelUsage || {}).join(', ') || null, turns: m.num_turns ?? null, input: u.input_tokens || 0, output: u.output_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0, costUsd: typeof m.total_cost_usd === 'number' ? m.total_cost_usd : null }
-    if (m.usage) console.log('\\nUsed: ' + k(seen.usage.input + seen.usage.cacheWrite) + ' tokens in (+' + k(seen.usage.cacheRead) + ' from the cache), ' + k(seen.usage.output) + ' out' + (seen.usage.turns ? ', ' + seen.usage.turns + ' turns' : ''))
-    console.log('\\n' + (m.is_error ? '✗ ' : '✓ ') + (m.result || m.subtype || ''))
+    if (m.usage) say('\\nUsed: ' + k(seen.usage.input + seen.usage.cacheWrite) + ' tokens in (+' + k(seen.usage.cacheRead) + ' from the cache), ' + k(seen.usage.output) + ' out' + (seen.usage.turns ? ', ' + seen.usage.turns + ' turns' : ''))
+    say('\\n' + (m.is_error ? '✗ ' : '✓ ') + (m.result || m.subtype || ''))
+    wrote = 0
+    state('Finished')
   }
 })
-rl.on('close', () => { if (usageFile && (seen.usage || seen.limits)) require('fs').writeFileSync(usageFile, JSON.stringify(seen)) })
+rl.on('close', () => { clearInterval(tick); clear(); if (usageFile && (seen.usage || seen.limits)) fs.writeFileSync(usageFile, JSON.stringify(seen)) })
 `
 
 /**
@@ -287,19 +345,34 @@ rl.on('close', () => { if (usageFile && (seen.usage || seen.limits)) require('fs
  * Code's steps are shown as they happen where node is there to format them. Without tmux: just run.
  * Prints what it showed; exits as Claude did.
  */
-export function runScript(o: { dir: string; command: string; session: string; pull: boolean; title: string }): string {
+export function runScript(o: { dir: string; command: string; session: string; pull: boolean; title: string; preload?: { url: string; model: string } }): string {
+  const pre = o.preload
   const inner = [
     'd="$1"',
+    `st() { printf '%s' "$1" > "$d/state"; }`,
     `cd ${sh(o.dir)} || exit 3`,
     `echo ${sh(`▶ ${o.title}`)} | tee -a "$d/out"`,
     o.pull
-      ? `if git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then if ${PULL} | tail -n 3 | tee -a "$d/out"; [ "\${PIPESTATUS[0]}" = 0 ]; then :; else echo '⚠ Couldn’t get the latest from git (changes here?): working on what’s here.' | tee -a "$d/out"; fi; fi`
+      ? `if git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then st 'Getting the latest from git'; if ${PULL} | tail -n 3 | tee -a "$d/out"; [ "\${PIPESTATUS[0]}" = 0 ]; then :; else echo '⚠ Couldn’t get the latest from git (changes here?): working on what’s here.' | tee -a "$d/out"; fi; fi`
       : '',
+    // your own model: loaded into the GPU first, saying so (after a while unused that's the long wait)
+    pre
+      ? [
+          `if command -v curl >/dev/null 2>&1; then`,
+          `  st ${sh(`Loading ${pre.model} into memory`)}`,
+          `  echo ${sh(`⏳ Loading ${pre.model} into memory on Ollama (after a while unused this can take a minute)…`)} | tee -a "$d/out"`,
+          '  t0=$(date +%s)',
+          `  if curl -fsS -m 600 -o /dev/null -H 'Content-Type: application/json' -d ${sh(JSON.stringify({ model: pre.model }))} ${sh(`${pre.url.replace(/\/+$/, '')}/api/generate`)}; then echo "✓ Loaded in $(( $(date +%s) - t0 )) s" | tee -a "$d/out"; else echo ${sh(`⚠ Couldn’t load ${pre.model} ahead of time: Claude Code tries anyway.`)} | tee -a "$d/out"; fi`,
+          'fi',
+        ].join('\n')
+      : '',
+    `st 'Starting Claude Code'`,
     'if command -v node >/dev/null 2>&1; then',
-    `  ${o.command} --output-format stream-json --verbose </dev/null 2>&1 | node "$d/fmt.js" "$d/usage.json" | tee -a "$d/out"; code=\${PIPESTATUS[0]}`,
+    `  ${o.command} --output-format stream-json --verbose --include-partial-messages </dev/null 2>&1 | node "$d/fmt.js" "$d/usage.json" "$d/out" "$d/state"; code=\${PIPESTATUS[0]}`,
     'else',
     `  ${o.command} </dev/null 2>&1 | tee -a "$d/out"; code=\${PIPESTATUS[0]}`,
     'fi',
+    `st 'Finished'`,
     'echo "$code" > "$d/code"',
     `[ "$2" = tmux ] && { echo; echo '— Finished (it ran by itself). This tab stays open to read: close it when you’re done.'; exec "\${SHELL:-bash}" -l; }`,
     'exit 0',
@@ -308,18 +381,22 @@ export function runScript(o: { dir: string; command: string; session: string; pu
     .join('\n')
   const s = sh(o.session)
   const exact = sh(`=${o.session}`)
+  // where it is, for the server (stderr, as it changes): see Automations.run
+  const report = `n=$(cat "$d/state" 2>/dev/null); [ "$n" != "$last" ] && { printf '${STATE_MARK}%s\\n' "$n" >&2; last=$n; }`
   return [
     `cd ${sh(o.dir)} || { echo ${sh(`${o.dir} doesn’t exist any more.`)} >&2; exit 3; }`,
     `command -v claude >/dev/null || { echo 'Claude Code isn’t installed for this user.' >&2; exit 127; }`,
     'd=$(mktemp -d) || exit 1',
+    'last=',
     `printf '%s' ${sh(inner)} > "$d/run.sh"`,
     `printf '%s' ${sh(FORMATTER)} > "$d/fmt.js"`,
     'if command -v tmux >/dev/null 2>&1; then',
     `  tmux kill-session -t ${exact} 2>/dev/null`,
     `  tmux new-session -d -s ${s} -c ${sh(o.dir)} -x 200 -y 50 "bash $d/run.sh $d tmux"`,
-    `  while [ ! -f "$d/code" ] && tmux has-session -t ${exact} 2>/dev/null; do sleep 2; done`,
+    `  while [ ! -f "$d/code" ] && tmux has-session -t ${exact} 2>/dev/null; do ${report}; sleep 2; done`,
     'else',
-    '  bash "$d/run.sh" "$d" >/dev/null',
+    '  bash "$d/run.sh" "$d" >/dev/null & pid=$!',
+    `  while kill -0 "$pid" 2>/dev/null; do ${report}; sleep 2; done`,
     'fi',
     'cat "$d/out" 2>/dev/null',
     `[ -f "$d/usage.json" ] && printf '\\n${USAGE_MARK}%s\\n' "$(tr -d '\\n' < "$d/usage.json")"`,
@@ -529,7 +606,7 @@ export class Automations {
     const p = this.ctx.projects.get(a.projectId)
     const key = p.keyId ? this.ctx.keys.get(p.keyId) : null
     // never claimed, or claimed by it (the project's key) and left
-    const left = (run.tasks ?? []).filter((t) => t.status === 'ready' || (t.status === 'working' && !!key && t.by === key.name))
+    const left = (run.tasks ?? []).filter((t) => t.status === 'ready' || (t.status === 'working' && !!key && (t.by === key.name || t.by === `${run.agent} – ${p.name}`)))
     if (!left.length) return
     const answer = finalAnswer(run.output)
     if (left.length === 1 && answer && key) {
@@ -541,7 +618,7 @@ export class Automations {
           await writeOutcome({ store: this.ctx.store, sync: this.ctx.sync, notifier: this.ctx.notifier }, note, aiId, {
             status: 'done',
             words: `${answer.slice(0, 1500)}\n\n(${a.name} answered this in its run but didn’t mark it done itself, so Reconnotes put its answer here.)`,
-            by: key.name,
+            by: `${run.agent ?? model} – ${p.name}`,
             key: key.id,
             guard: (x) => {
               if (!(x.status === 'ready' || x.stale || (x.status === 'working' && x.key === key.id))) throw new Error('taken')
@@ -598,7 +675,7 @@ export class Automations {
   }
 
   /** What's running now, for the app's "AI at work" signs (Workspace in the sidebar, Auto). */
-  runningNow(): { id: string; name: string; projectId: string; projectName: string; session: string; since: number; why: string; tasks: string[]; refs: string[] }[] {
+  runningNow(): { id: string; name: string; projectId: string; projectName: string; session: string; since: number; why: string; tasks: string[]; refs: string[]; agent: string; step: string | null; stepAt: number | null; detail: string | null }[] {
     return this.list()
       .filter((a) => a.running)
       .map((a) => ({
@@ -617,7 +694,47 @@ export class Automations {
         why: this.running.get(a.id)?.why ?? '',
         tasks: (this.running.get(a.id)?.tasks ?? []).map((t) => t.text),
         refs: (this.running.get(a.id)?.tasks ?? []).map((t) => t.ref),
+        agent: this.running.get(a.id)?.agent ?? 'Claude',
+        step: this.running.get(a.id)?.step ?? null,
+        stepAt: this.running.get(a.id)?.stepAt ?? null,
+        detail: this.running.get(a.id)?.detail ?? null,
       }))
+  }
+
+  /**
+   * Who a to-do claimed (or finished) with a project's key is really by: an automation of that project
+   * running on your own model works with the project's key ("Claude – reconnotes"), so the to-do would
+   * say Claude. Its model's name instead ("qwen3:8b – reconnotes"). Null: not one of those.
+   */
+  agentName(keyId: string, ref: string): string | null {
+    for (const [id, run] of this.running) {
+      if (!run.agent || run.agent === 'Claude') continue
+      const a = this.list().find((x) => x.id === id)
+      if (!a) continue
+      let p
+      try {
+        p = this.ctx.projects.get(a.projectId)
+      } catch {
+        continue
+      }
+      if (p.keyId !== keyId) continue
+      // started for other to-dos: this one was claimed some other way (a terminal tab opened by hand)
+      if (run.tasks?.length && !run.tasks.some((t) => t.ref === ref)) continue
+      return `${run.agent} – ${p.name}`
+    }
+    return null
+  }
+
+  /** A line from the run script's stderr saying where the run is ("step|detail"). */
+  private stepOf(run: AutomationRun, line: string) {
+    const [step, ...rest] = line.split('|')
+    if (!step) return
+    const detail = rest.join('|').trim() || undefined
+    if (step === run.step && detail === run.detail) return
+    if (step !== run.step) run.stepAt = Date.now()
+    run.step = step
+    run.detail = detail
+    this.ctx.onChange?.()
   }
 
   /** Names of the switched-on automations that start on Ready for AI and are running right now. */
@@ -632,7 +749,19 @@ export class Automations {
     const p = this.ctx.projects.get(a.projectId)
     const chosen = a.engine && a.engine !== 'claude' ? (this.ctx.engines?.().find((e) => e.id === a.engine) ?? null) : null
     if (a.engine && a.engine !== 'claude' && !chosen) throw new AutomationError(409, 'Its AI agent is gone or switched off: choose another in the automation.')
-    const run: AutomationRun = { id: crypto.randomBytes(6).toString('hex'), automationId: id, at: Date.now(), ended: null, why, ok: null, output: '', ...(tasks.length ? { tasks: tasks.map((t) => ({ ref: t.ref, text: t.text })) } : {}) }
+    const run: AutomationRun = {
+      id: crypto.randomBytes(6).toString('hex'),
+      automationId: id,
+      at: Date.now(),
+      ended: null,
+      why,
+      ok: null,
+      output: '',
+      agent: chosen ? chosen.model : a.model ? `Claude ${a.model[0].toUpperCase()}${a.model.slice(1)}` : 'Claude',
+      step: chosen ? `Getting ${chosen.model} ready on Ollama` : 'Starting',
+      stepAt: Date.now(),
+      ...(tasks.length ? { tasks: tasks.map((t) => ({ ref: t.ref, text: t.text })) } : {}),
+    }
     this.running.set(id, run)
     this.ctx.onChange?.()
     this.save(this.list().map((x) => (x.id === id ? { ...x, lastRun: run.at } : x)))
@@ -643,9 +772,31 @@ export class Automations {
     let engineNote: string | null = null
     try {
       if (chosen) ({ engine, note: engineNote } = await (this.ctx.engineContext ?? withEngineContext)(chosen))
-      const r = await this.ctx.ssh.exec(runScript({ dir: p.dir, command: claudeCommand(engine ? a.prompt + localSteps(run.tasks ?? []) : a.prompt, a.permission, engine, a.model ?? ''), session, pull: a.pull, title: `${a.name} – ${why}` }), {
-        timeoutMs: RUN_TIMEOUT,
-      })
+      let buf = ''
+      const r = await this.ctx.ssh.exec(
+        runScript({
+          dir: p.dir,
+          command: claudeCommand(engine ? a.prompt + localSteps(run.tasks ?? []) : a.prompt, a.permission, engine, a.model ?? ''),
+          session,
+          pull: a.pull,
+          title: `${a.name} – ${why}${engine ? ` · on ${engine.model}` : ''}`,
+          ...(engine ? { preload: { url: engine.baseUrl, model: engine.model } } : {}),
+        }),
+        {
+          timeoutMs: RUN_TIMEOUT,
+          onStderr: (chunk) => {
+            buf += chunk
+            const lines = buf.split('\n')
+            buf = lines.pop() ?? ''
+            for (const l of lines) if (l.startsWith(STATE_MARK)) this.stepOf(run, l.slice(STATE_MARK.length))
+          },
+        },
+      )
+      r.stderr = r.stderr
+        .split('\n')
+        .filter((l) => !l.startsWith(STATE_MARK))
+        .join('\n')
+        .trim()
       run.ok = r.code === 0
       run.output = ((engineNote ? `${engineNote}\n\n` : '') + r.stdout + (r.stderr ? `\n${r.stderr}` : '')).trim()
       if (engine && toolCallsAsText(r.stdout)) {
@@ -662,6 +813,9 @@ export class Automations {
       await this.ctx.ssh.exec(`tmux kill-session -t ${sh(`=${session}`)} 2>/dev/null; true`).catch(() => {})
     }
     run.ended = Date.now()
+    delete run.step
+    delete run.stepAt
+    delete run.detail
     const used = takeUsage(run.output)
     run.output = used.output
     if (used.usage) run.usage = used.usage

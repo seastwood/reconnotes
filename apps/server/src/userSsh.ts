@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder'
 import fs from 'node:fs'
 import { Client, type SFTPWrapper } from 'ssh2'
 import type { Config } from './config'
@@ -121,7 +122,7 @@ export class UserSsh {
   }
 
   /** Run a command as the user (through their login shell, so their PATH: git, gh, claude). */
-  async exec(command: string, opts: { input?: string; timeoutMs?: number } = {}): Promise<ExecResult> {
+  async exec(command: string, opts: { input?: string; timeoutMs?: number; onStderr?: (chunk: string) => void } = {}): Promise<ExecResult> {
     const { client } = await this.connect()
     this.touch()
     return this.channel(() => new Promise<ExecResult>((resolve, reject) => {
@@ -139,7 +140,9 @@ export class UserSsh {
           if (size <= MAX_OUTPUT) out.push(d)
         })
         let errSize = 0
+        const dec = new StringDecoder('utf8')
         stream.stderr.on('data', (d: Buffer) => {
+          if (opts.onStderr) opts.onStderr(dec.write(d))
           errSize += d.length
           if (errSize <= MAX_OUTPUT) errs.push(d)
         })

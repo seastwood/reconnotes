@@ -3168,7 +3168,8 @@ li[data-checked='true'] .due-chip button {
   }
 }
 
-/* toast with Undo */
+/* toast with Undo: a small frosted capsule, like the phone tab bar, in the app's own colours
+   (it used to be a solid inverted block: bright white in dark mode) */
 .toast {
   position: fixed;
   left: 50%;
@@ -3177,32 +3178,65 @@ li[data-checked='true'] .due-chip button {
   z-index: 300;
   display: flex;
   align-items: center;
-  gap: 10px;
-  max-width: calc(100% - 32px);
-  padding: 8px 8px 8px 16px;
-  border-radius: 14px;
-  background: var(--text);
-  color: var(--bg);
-  box-shadow: var(--shadow);
-  font-size: 14px;
-  animation: toast-in 0.18s ease-out;
+  gap: 4px;
+  width: max-content;
+  max-width: min(440px, calc(100% - 32px));
+  min-height: 40px;
+  padding: 4px 4px 4px 16px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--paper) 80%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  border: 0.5px solid color-mix(in srgb, var(--text) 14%, transparent);
+  color: var(--text);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.14),
+    0 2px 6px rgba(0, 0, 0, 0.06);
+  font-size: 13.5px;
+  line-height: 1.3;
+  animation: toast-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+.toast > span {
+  padding: 6px 4px 6px 0;
+  overflow-wrap: anywhere;
 }
 .toast .icon {
-  color: inherit;
-  opacity: 0.7;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--muted);
+  opacity: 1;
+}
+.toast .icon:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
 }
 .toast-undo {
-  background: none;
+  flex: none;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
   border: 0;
-  color: var(--accent);
+  border-radius: 999px;
+  color: var(--accent-text);
   font: inherit;
-  font-weight: 700;
-  padding: 6px 8px;
+  font-weight: 600;
+  padding: 6px 12px;
+  margin-left: 4px;
+}
+.toast-undo:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translate(-50%, 10px);
+    transform: translate(-50%, 12px) scale(0.96);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
   }
 }
 
@@ -8210,6 +8244,101 @@ button.ask-chat-title:disabled {
 .ws-notice p {
   margin: 2px 0;
 }
+/* an automation of this project at work: which AI, where it is, for how long */
+.ws-run {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--ws-line);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  font-size: 13px;
+}
+.ws-run-text {
+  flex: 1;
+  min-width: 0;
+}
+.ws-run-detail {
+  opacity: 0.7;
+}
+.ws-run-sub {
+  display: block;
+  opacity: 0.6;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-run.slow .ws-run-sub {
+  white-space: normal;
+}
+.ws-run-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3fb950;
+  box-shadow: 0 0 0 0 rgba(63, 185, 80, 0.6);
+  animation: ws-run-pulse 1.6s ease-out infinite;
+}
+.ws-run.waiting .ws-run-dot {
+  background: var(--accent);
+}
+.ws-run > button {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+@keyframes ws-run-pulse {
+  70% {
+    box-shadow: 0 0 0 7px rgba(63, 185, 80, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(63, 185, 80, 0);
+  }
+}
+/* the pill below everything under an AI's to-do (aiTask.tsx pills) */
+.ai-pill-row {
+  display: block;
+  margin: 4px 0 2px;
+  line-height: 1;
+}
+.ai-pill-row .ai-pill {
+  margin-left: 0;
+  font-size: 0.8em;
+  padding: 2px 9px;
+}
+/* on your message under it: whether the AI has read it yet */
+.ai-seen {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.72em;
+  font-weight: 600;
+  line-height: 1.6;
+  vertical-align: 1px;
+  color: var(--muted);
+  background: rgba(127, 127, 127, 0.12);
+  user-select: none;
+}
+.ai-seen.read {
+  color: #2f7d3a;
+  background: color-mix(in srgb, #2f9e44 14%, transparent);
+}
+/* a pill whose to-do an automation is on now (aiTask.tsx followRun) */
+.ai-pill.live::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  vertical-align: 1px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.2s ease-in-out infinite;
+}
 .ws-notice > div,
 .ws-notice p:last-of-type {
   flex: 1;
@@ -9755,7 +9884,8 @@ body.col-resizing .ws-dock-resizer {
 .ai-chat textarea {
   flex: 1;
   min-width: 0;
-  min-height: 0;
+  /* never shorter than one line: a box measured while hidden used to shrink to nothing and cut its text off */
+  min-height: 30px;
   height: 30px;
   max-height: 160px;
   margin: 0;
@@ -9776,6 +9906,10 @@ body.col-resizing .ws-dock-resizer {
 }
 .ai-chat textarea::placeholder {
   color: var(--muted);
+  /* a long one ("Follow up with Claude – reconnotes…") stays on its one line instead of wrapping below */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ai-chat-pic,
 .ai-chat-send {

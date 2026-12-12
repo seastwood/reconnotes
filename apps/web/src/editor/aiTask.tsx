@@ -16,6 +16,7 @@ import { isSyncConfigured } from '../lib/settings'
 import { putAwayFinished } from '../lib/putAway'
 import { addAttachment } from '../lib/attachments'
 import { itemFoldPlugin } from './itemFold'
+import { jobsStore, type RunningAutomation } from '../lib/jobs'
 
 /**
  * To-dos for AI (see core/aiTasks.ts)
@@ -129,8 +130,15 @@ function pills(doc: PMNode): DecorationSet {
     const first = node.firstChild
     if (a.aiStatus && a.aiId && first?.isTextblock) {
       const l = label(a, Date.now(), waitsOf(a, known))
-      // a folded item is cut after a few lines: its pill goes at the start, where it stays in view
-      const at = a.folded ? pos + 2 : pos + 1 + first.nodeSize - 1
+      // the pill goes below everything under the item (pictures, results, your messages), not counting the
+      // to-dos inside it: what the AI has been given is all above it. A folded item is cut after a few
+      // lines: its pill goes at the start, where it stays in view. Just one line: at its end.
+      let lastEnd = pos + 1 + first.nodeSize
+      node.forEach((c, off) => {
+        if (!/List$/.test(c.type.name)) lastEnd = pos + 1 + off + c.nodeSize
+      })
+      const below = !a.folded && lastEnd > pos + 1 + first.nodeSize
+      const at = a.folded ? pos + 2 : below ? lastEnd : pos + 1 + first.nodeSize - 1
       decos.push(
         Decoration.widget(
           at,
@@ -142,17 +150,59 @@ function pills(doc: PMNode): DecorationSet {
             b.textContent = l.text
             b.title = l.title
             b.dataset.aiId = a.aiId as string
+            // an automation started for it (it may not have claimed it yet: loading its model, say)
+            if (l.cls === 'working' || l.cls === 'ready') followRun(b, a.aiId as string, l)
             b.addEventListener('mousedown', (e) => e.preventDefault())
             b.addEventListener('click', (e) => {
               e.preventDefault()
               e.stopPropagation()
               b.dispatchEvent(new CustomEvent('ai-pill', { bubbles: true, detail: { aiId: a.aiId } }))
             })
-            return b
+            if (!below) return b
+            const row = document.createElement('div')
+            row.className = 'ai-pill-row'
+            row.contentEditable = 'false'
+            row.append(b)
+            ;(row as HTMLElement & { stopFollowing?: () => void }).stopFollowing = () => (b as HTMLElement & { stopFollowing?: () => void }).stopFollowing?.()
+            return row
           },
-          { side: a.folded ? -1 : 1, ignoreSelection: true, key: `ai:${a.aiId}:${l.cls}:${l.text}:${l.title}:${a.folded ? 'f' : ''}` },
+          {
+            side: a.folded ? -1 : below ? -2 : 1,
+            ignoreSelection: true,
+            key: `ai:${a.aiId}:${l.cls}:${l.text}:${l.title}:${a.folded ? 'f' : below ? 'b' : ''}`,
+            destroy: (n) => (n as HTMLElement & { stopFollowing?: () => void }).stopFollowing?.(),
+          },
         ),
       )
+      // your messages to it: has it read each one yet? (aiSeen counts those it has been shown: in its brief
+      // when it claimed it, or at update_task / complete_task since)
+      const seen = Number(a.aiSeen ?? 0) || 0
+      let nth = 0
+      node.forEach((c, off) => {
+        if (c.type.name !== 'paragraph' || !c.textContent.trim().startsWith(MESSAGE_PREFIX)) return
+        const i = nth++
+        const read = i < seen && a.aiStatus !== 'ready'
+        const text = read ? '✓ Seen' : a.aiStatus === 'working' ? 'Not read yet' : a.aiStatus === 'ready' ? 'Read when an AI picks it up' : 'Not read'
+        const title = read
+          ? `${by(a)} has been shown this message`
+          : a.aiStatus === 'working'
+            ? `${by(a)} is shown it at its next step (when it reports progress, or before it can finish)`
+            : ''
+        decos.push(
+          Decoration.widget(
+            pos + 1 + off + 1,
+            () => {
+              const sp = document.createElement('span')
+              sp.className = `ai-seen${read ? ' read' : ''}`
+              sp.contentEditable = 'false'
+              sp.textContent = text
+              if (title) sp.title = title
+              return sp
+            },
+            { side: -1, ignoreSelection: true, key: `ai-seen:${a.aiId}:${i}:${text}` },
+          ),
+        )
+      })
       // a box to write to it, built into the bottom of the item: answer its question, tell it more while it
       // works, or follow up on what it did
       const mode = chatMode(a, l.cls)
@@ -169,6 +219,49 @@ function pills(doc: PMNode): DecorationSet {
     return true
   })
   return DecorationSet.create(doc, decos)
+}
+
+/** "Loading qwen3:8b into memory" → "loading the model": short enough for the pill */
+function shortStep(step: string): string {
+  if (/^Getting .* ready/.test(step)) return 'getting ready'
+  if (/^Loading .* into memory/.test(step)) return 'loading the model'
+  if (step.startsWith('Waiting for')) return step.includes('first word') ? 'reading its instructions' : 'thinking'
+  if (step.startsWith('Running ')) return step.slice(8).replace(/^reconnotes: /, '')
+  if (step === 'Choosing what to run') return 'choosing a tool'
+  if (step === 'Getting the latest from git') return 'git pull'
+  if (step === 'Starting Claude Code' || step === 'Starting') return 'starting'
+  return step.toLowerCase()
+}
+const ago = (t: number) => {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000))
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+}
+
+/**
+ * A working pill whose to-do an automation runs for (on the server): it says live which AI and where
+ * it is – "qwen3:8b · loading the model · 40s", "Claude · Bash · 3s" – so it never just says "working".
+ */
+function followRun(b: HTMLElement & { stopFollowing?: () => void }, aiId: string, l: { text: string; title: string }) {
+  const find = (): RunningAutomation | undefined => jobsStore.get().automations?.find((r) => r.refs?.some((x) => x.endsWith(`:${aiId}`)))
+  const draw = () => {
+    const r = find()
+    b.classList.toggle('live', Boolean(r))
+    if (!r) {
+      b.textContent = l.text
+      b.title = l.title
+      return
+    }
+    const step = r.step ? shortStep(r.step) : 'working'
+    b.textContent = `${r.agent ?? 'AI'} · ${step}${r.stepAt && Date.now() - r.stepAt > 5000 ? ` · ${ago(r.stepAt)}` : ''}`
+    b.title = `${r.agent ?? 'AI'} (automation “${r.name}”, running ${ago(r.since)}): ${r.step ?? 'working'}${r.detail ? ` – ${r.detail}` : ''}${r.stepAt ? `, for ${ago(r.stepAt)}` : ''}. Tap › Watch it work to see its terminal.`
+  }
+  draw()
+  const off = jobsStore.subscribe(draw)
+  const timer = setInterval(() => b.isConnected && find() && draw(), 1000)
+  b.stopFollowing = () => {
+    off()
+    clearInterval(timer)
+  }
 }
 
 type ChatMode = 'answer' | 'message' | 'reply'
@@ -234,9 +327,12 @@ function chatBox(aiId: string, mode: ChatMode, who: string): HTMLElement {
     drafts.set(aiId, input.value)
     if (!input.value) drafts.delete(aiId)
     go.disabled = !input.value.trim()
-    // one line that grows with what's written (up to a few lines, then it scrolls)
+    // one line that grows with what's written (up to a few lines, then it scrolls). Not while the box is hidden
+    // (a finished to-do's, until Follow up is tapped): it measures 0 there, and a 0px box cut its text off
     input.style.height = 'auto'
-    input.style.height = `${Math.min(input.scrollHeight, 160)}px`
+    if (!input.getClientRects().length) return
+    const h = input.scrollHeight
+    if (h > 0) input.style.height = `${Math.min(h, 160)}px`
   }
   const submit = () => {
     const text = input.value.trim()
@@ -249,7 +345,7 @@ function chatBox(aiId: string, mode: ChatMode, who: string): HTMLElement {
     send({ text })
   }
   input.addEventListener('input', sync)
-  input.addEventListener('focus', () => (chatFocus = aiId))
+  input.addEventListener('focus', () => ((chatFocus = aiId), sync()))
   input.addEventListener('blur', () => {
     if (chatFocus === aiId) chatFocus = null
     // a follow-up box left empty folds back to its button
@@ -306,6 +402,7 @@ function chatBox(aiId: string, mode: ChatMode, who: string): HTMLElement {
       e.preventDefault()
       chatOpened.add(aiId)
       row.classList.add('opened')
+      sync()
       input.focus()
     })
     row.append(open)

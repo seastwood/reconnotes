@@ -57,6 +57,12 @@ export interface RunningAutomation {
   /** the to-dos it was started for: their text, and refs ("noteId:aiId") */
   tasks?: string[]
   refs?: string[]
+  /** the AI doing it: your own model ("qwen3:8b") or Claude */
+  agent?: string
+  /** where it is now ("Loading qwen3:8b into memory", "Thinking", "Running Bash"…), since when, and a detail */
+  step?: string | null
+  stepAt?: number | null
+  detail?: string | null
 }
 
 interface JobsState {

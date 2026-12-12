@@ -160,7 +160,7 @@ describe('to-dos for your AI', () => {
     await until(() => items('noteyouraitrip01').yourai000001?.aiStatus === 'done')
     const done = items('noteyouraitrip01').yourai000001
     expect(done).toMatchObject({ aiStatus: 'done', aiBy: 'Your AI', checked: true })
-    expect(done.text).toContain('✅ Made a packing list for the camping trip.')
+    expect(done.text).toMatch(/✅ <italic>[^<]+:<\/italic> Made a packing list for the camping trip\./)
     expect(done.text).toContain('<notelink')
     // the result, as a note in the "AI results" folder inside the to-do's folder
     const notes = [...getNotes(app.sync.getDoc(WORKSPACE_DOC)!).entries()].map(([id, m]) => ({ ...readNote(m), id }))
@@ -173,8 +173,8 @@ describe('to-dos for your AI', () => {
 
   it('asks when it needs to know more, and drops what it can’t do', async () => {
     await until(() => items('noteyouraitrip01').yourai000002?.aiStatus === 'question' && items('noteyouraitrip01').yourai000003?.aiStatus === 'dropped')
-    expect(items('noteyouraitrip01').yourai000002.text).toContain('❓ Which boss – Dana or Lee?')
-    expect(items('noteyouraitrip01').yourai000003.text).toContain('Dropped: Someone has to get up on the roof.')
+    expect(items('noteyouraitrip01').yourai000002.text).toMatch(/❓ <italic>[^<]+:<\/italic> Which boss – Dana or Lee\?/)
+    expect(items('noteyouraitrip01').yourai000003.text).toMatch(/Dropped: <italic>[^<]+:<\/italic> Someone has to get up on the roof\./)
   })
 
   it('leaves to-dos meant for AI apps alone', () => {

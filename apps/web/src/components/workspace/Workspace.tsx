@@ -182,8 +182,8 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     setWatch(null)
     if (!showRunning(p.id, watch.task)) {
       // nothing yet: automations look for newly marked to-dos every minute – its terminal opens once one starts
-      setWaiting({ project: p.id, name: p.name, by: watch.by, task: watch.task })
-      setNotice([`Nothing in ${p.name} is running yet. Automations look for newly marked to-dos once a minute: its terminal opens here as soon as one starts.`])
+      // (the strip under the top bar says so, and goes once one starts)
+      setWaiting({ project: p.id, name: p.name, by: watch.by, task: watch.task, since: Date.now() })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [watch, token, projects, current])
@@ -195,6 +195,8 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     if (!here.length) return false
     const forIt = task ? here.find((a) => a.refs?.some((r) => r.endsWith(`:${task}`))) : undefined
     const a = forIt ?? here[0]
+    // its terminal isn't made yet (its model is being set up on Ollama): a tab now would be a shell of its own
+    if (a.step && /ready on Ollama$/.test(a.step)) return false
     openWatched(a.session)
     setNotice(
       task && !forIt && a.tasks?.length
@@ -204,7 +206,7 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
     return true
   }
   // waiting for a run to start (see above): open it when it does; say so plainly if none does
-  const [waiting, setWaiting] = useState<{ project: string; name: string; by: string; task?: string } | null>(null)
+  const [waiting, setWaiting] = useState<{ project: string; name: string; by: string; task?: string; since: number } | null>(null)
   useEffect(() => {
     if (!waiting || current !== waiting.project) return
     if (showRunning(waiting.project, waiting.task)) return setWaiting(null)
@@ -221,6 +223,14 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
   }, [waiting, runningAutos, current])
 
   const project = projects?.find((p) => p.id === current) ?? null
+  // what this project's automations are doing now (or that one is awaited): redrawn every second for the times
+  const runsHere = runningAutos.filter((a) => a.projectId === current)
+  const [, setSecond] = useState(0)
+  useEffect(() => {
+    if (!runsHere.length && !waiting) return
+    const t = setInterval(() => setSecond((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [runsHere.length, waiting])
   // an automation of this project running now: Auto spins, as Jobs does
   const autoBusy = Boolean(current && runningAutos.some((a) => a.projectId === current))
   const tabs = (current && tabsBy[current]) || []
@@ -439,6 +449,31 @@ export function Workspace({ hidden, docked = false, onDock, onClose, onOpenNote 
           </button>
         </div>
       )}
+      {waiting && waiting.project === current && !runsHere.length && (
+        <div className="ws-run waiting" role="status">
+          <span className="ws-run-dot" />
+          <span className="ws-run-text">
+            <b>Waiting for an automation to start</b> · {agoText(waiting.since)}
+            <span className="ws-run-sub">Automations look for newly marked to-dos once a minute; its terminal opens here as soon as one starts.</span>
+          </span>
+        </div>
+      )}
+      {runsHere.map((r) => (
+        <div key={r.id} className={`ws-run${r.step?.startsWith('Waiting for') && r.stepAt && Date.now() - r.stepAt > 60_000 ? ' slow' : ''}`} role="status">
+          <span className="ws-run-dot" />
+          <span className="ws-run-text">
+            <b>{r.agent ?? 'Claude'}</b> · {r.step ?? 'Working'}
+            {r.detail ? <span className="ws-run-detail"> ({r.detail})</span> : null}
+            {r.stepAt ? ` · ${agoText(r.stepAt)}` : ''}
+            <span className="ws-run-sub">
+              “{r.name}” running {agoText(r.since)}
+              {r.tasks?.length ? ` for “${r.tasks[0].slice(0, 60)}${r.tasks[0].length > 60 ? '…' : ''}”${r.tasks.length > 1 ? ` and ${r.tasks.length - 1} more` : ''}` : ''}
+              {r.step?.startsWith('Waiting for') && r.stepAt && Date.now() - r.stepAt > 60_000 ? ' · still running: a local model can take minutes to read Claude Code’s instructions before its first word' : ''}
+            </span>
+          </span>
+          {!(r.step && /ready on Ollama$/.test(r.step)) && <button onClick={() => openWatched(r.session)}>Terminal</button>}
+        </div>
+      ))}
       {error && <p className="ws-empty">❌ {error}</p>}
       {showSetup && (
         <div className="ws-scroll ws-setup-over">
@@ -769,4 +804,10 @@ function DockResizer() {
       onDoubleClick={() => (setDockWidth(null), safeLocalSet(DOCK_KEY, { v: null }), window.dispatchEvent(new Event('resize')))}
     />
   )
+}
+
+/** "45 s", "3 min 05 s": how long since */
+function agoText(t: number): string {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000))
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`
 }

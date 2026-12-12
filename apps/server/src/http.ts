@@ -1593,7 +1593,7 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
         return res.end(req.method === 'HEAD' ? undefined : tasks.ics(noteFilter(sync), origin(req)))
       }
       // AI apps (MCP), with keys of their own
-      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: BUILD.commit ? `${VERSION}+${BUILD.commit.slice(0, 7)}` : VERSION, notifier, yourAi, updates, projectContext: (key) => projects.context(key), models3d, jobs }, req, res, url))) return
+      if (url.pathname.startsWith('/mcp') && (await serveMcp({ store, sync, keys: agentKeys, version: BUILD.commit ? `${VERSION}+${BUILD.commit.slice(0, 7)}` : VERSION, notifier, yourAi, updates, projectContext: (key) => projects.context(key), models3d, jobs, agentName: (keyId, ref) => automations.agentName(keyId, ref) }, req, res, url))) return
       if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url)
       for (const [method, re, handler] of routes) {
         const m = re.exec(url.pathname)

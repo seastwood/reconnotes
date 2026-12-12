@@ -94,6 +94,8 @@ interface Ctx {
   /** 3D models in notes (models3d.ts) */
   models3d?: Models3d
   jobs?: Jobs
+  /** who a project's key really is while one of its automations runs on your own model (automations.ts agentName) */
+  agentName?: (keyId: string, ref: string) => string | null
 }
 
 /** how long a claim holds without word from the agent */
@@ -678,7 +680,7 @@ async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, a
         if (t.status !== 'ready' && !t.stale) throw new ToolError(`This task is ${taskState(t)} – only tasks marked Ready for AI can be claimed.`)
         const blockers = graph.blockers(ref)
         if (blockers.length) throw new ToolError(`This task comes after to-dos that aren’t finished: ${blockers.map((b) => itemName(v, b)).join('; ')}. Do those first, or pick another (list_tasks).`)
-        setAiAttrs(t.el, { status: 'working', by: key.name, key: key.id, at: now, lease: now + LEASE_MS, note: null, seen: messagesOf(t.el).length })
+        setAiAttrs(t.el, { status: 'working', by: ctx.agentName?.(key.id, ref) ?? key.name, key: key.id, at: now, lease: now + LEASE_MS, note: null, seen: messagesOf(t.el).length })
         return [`- [ ] ${t.text}`, ...t.details.map((d) => `  ${d}`)].join('\n')
       })
       if (typeof r !== 'string') return [{ type: 'text', text: `You already have this task (claim renewed).${newMessages(r.again)}` }]
@@ -730,7 +732,7 @@ async function callTaskTool(ctx: Ctx, v: View, key: AgentKeyRow, name: string, a
         status,
         words,
         details,
-        by: key.name,
+        by: ctx.agentName?.(key.id, `${note.id}:${aiId}`) ?? key.name,
         key: key.id,
         // its own claim (or one that ran out, which nobody else took)
         guard: (t) => {

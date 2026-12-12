@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Automations, claudeCommand, contextModelName, didNothing, finalAnswer, localSteps, limitsFrom, toolCallsAsText, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
+import { Automations, FORMATTER, claudeCommand, contextModelName, didNothing, finalAnswer, localSteps, limitsFrom, toolCallsAsText, withEngineContext, runScript, sessionLabel, takeUsage } from '../src/automations'
 import { recentMemory } from '../src/projects'
 
 function make(ready: string[][] = [], engines: { id: string; name: string; model: string; baseUrl: string }[] = [], gate?: Promise<void>) {
@@ -271,6 +271,22 @@ exit 4
 })
 
 describe('runs on your own model', () => {
+  it('says where the run is (thinking, a tool) and keeps the steps in the output file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconnotes-fmt-'))
+    fs.writeFileSync(path.join(dir, 'fmt.js'), FORMATTER)
+    const lines = [
+      { type: 'system', subtype: 'init', model: 'qwen3:8b', claude_code_version: '2' },
+      { type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'thinking' } } },
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'hmm' } } },
+      { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Call list_tasks.' }, { type: 'tool_use', name: 'mcp__reconnotes__list_tasks', input: {} }] } },
+    ]
+    const r = spawnSync(process.execPath, [path.join(dir, 'fmt.js'), path.join(dir, 'u.json'), path.join(dir, 'out'), path.join(dir, 'state')], { input: lines.map((l) => JSON.stringify(l)).join('\n') + '\n', encoding: 'utf8' })
+    expect(r.stdout).toContain('💭 Call list_tasks.')
+    expect(fs.readFileSync(path.join(dir, 'out'), 'utf8')).toBe('Claude Code 2 · qwen3:8b\n💭 Call list_tasks.\n→ reconnotes: list_tasks {}\n')
+    expect(fs.readFileSync(path.join(dir, 'state'), 'utf8')).toMatch(/^(Waiting for qwen3:8b|Thinking|Running reconnotes: list_tasks)/)
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
   it('spells out claim_task and complete_task with the to-do ids', () => {
     expect(localSteps([])).toBe('')
     const s = localSteps([{ ref: 'n1:a1', text: 'Check if we’re pushed' }])
