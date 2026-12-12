@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WORKSPACE_DOC, createNote, extractNote, getContent, noteDocName, noteToMarkdown, updateNote } from '@reconnotes/core'
 import { loadConfig } from '../src/config'
 import { createApp, type App } from '../src/app'
-import { designModel, layoutIssues, partBoxes, sameScript, spreadRadial, dropProse, findModel, fixAssembly, fixParts, fixSweeps, fixTubes, dropEmptyBevel, readModel, scriptFrom, scriptPrompt, tidyScript, withLine } from '../src/models3d'
+import { designModel, layoutIssues, partBoxes, sameScript, spreadRadial, dropProse, findModel, fixAssembly, fixParts, fixSweeps, fixTubes, dropEmptyBevel, readModel, modelsIn, scriptFrom, scriptPrompt, tidyScript, titleOf, withLine } from '../src/models3d'
+import { listConversations } from '../src/askHistory'
 
 describe('3D model pieces', () => {
   it('reads a local model’s words around the script as comments', async () => {
@@ -220,6 +221,35 @@ done
     }
   })
 
+  it('is made in the chat when asked there, and goes in a note only when added', async () => {
+    const ai = app.ai as unknown as Record<string, unknown>
+    const was = ai.writeCode
+    ai.writeCode = async () => ({ text: '```sculta\nbox 20 20 20\n```', agent: 'Coder' })
+    try {
+      const before = modelsIn(app.sync.getDoc(noteDocName(NOTE))!).length
+      const r = await call('/api/models3d/add', { request: 'make a 3D model of a dice tray', chat: { question: 'make a 3D model of a dice tray', notes: [NOTE], folders: [] } })
+      expect(r.status).toBe(202)
+      const { jobId } = (await r.json()) as { jobId: string }
+      for (let i = 0; i < 100 && app.jobs.get(jobId)?.status !== 'done'; i++) await new Promise((res) => setTimeout(res, 50))
+      expect(app.jobs.get(jobId)?.status).toBe('done')
+      // nothing went in the note: the model is in the chat
+      expect(modelsIn(app.sync.getDoc(noteDocName(NOTE))!)).toHaveLength(before)
+      const turn = listConversations(app.store, `note:${NOTE}`).find((c) => c.id === jobId)!.turns[0]
+      expect(turn.model).toMatchObject({ job: jobId, title: 'Dice tray', script: 'box 20 20 20' })
+      expect(fs.readFileSync(app.store.blobPath(turn.model!.glb), 'utf8')).toBe('model:box 20 20 20')
+      // "Add to this note": as it was built
+      const p = await call('/api/models3d/place', { chat: jobId, job: jobId, noteId: NOTE })
+      expect(p.status).toBe(200)
+      const models = modelsIn(app.sync.getDoc(noteDocName(NOTE))!)
+      expect(models).toHaveLength(before + 1)
+      expect(models.at(-1)).toMatchObject({ title: 'Dice tray', script: 'box 20 20 20', glb: turn.model!.glb, status: '' })
+      expect(listConversations(app.store, `note:${NOTE}`).find((c) => c.id === jobId)!.turns[0].model?.placed).toEqual([NOTE])
+      expect((await call('/api/models3d/place', { chat: jobId, job: 'nosuchjob0000001', noteId: NOTE })).status).toBe(404)
+    } finally {
+      ai.writeCode = was
+    }
+  })
+
   it('leaves a command of your own (RECON_SCULTA) alone', async () => {
     const r = await fetch(`${base}/api/addons`, { headers: { Authorization: `Bearer ${TOKEN}` } })
     expect((await r.json()).sculta).toMatchObject({ custom: true, installed: null })
@@ -382,5 +412,14 @@ describe('designModel', () => {
   it('says so when every try comes back unchanged', async () => {
     const old = 'units("mm")\nseat = box(401, 402, 30, z0=420)'
     await expect(designModel({ sculta, spec: '', request: 'nicer', current: { script: old, what: 'a chair' }, write: async () => old })).rejects.toThrow(/same model each time/)
+  })
+})
+
+describe('titleOf', () => {
+  it('names a model by what was asked for', () => {
+    expect(titleOf('make a 3D model of a phone stand.')).toBe('Phone stand')
+    expect(titleOf('Can you 3D print a cable clip')).toBe('Cable clip')
+    expect(titleOf('design a 3D printable hook for my bag')).toBe('Design a 3D printable hook for my bag')
+    expect(titleOf('based on this manual, can you make a 3D model of a robot that wins')).toBe('Robot that wins')
   })
 })

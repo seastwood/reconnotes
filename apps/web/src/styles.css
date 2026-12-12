@@ -8804,6 +8804,110 @@ body.col-resizing .ws-dock-resizer {
   background: color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
+body.row-resizing .ws-dock-resizer {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+/* docked at the left of the notes */
+.app.ws-docked.ws-at-left {
+  margin-right: 0;
+  margin-left: var(--ws-dock-w, 50vw);
+}
+.ws-overlay.ws-docked.ws-at-left {
+  left: 0;
+  right: auto;
+  border-left: none;
+  border-right: 1px solid #000;
+}
+.ws-at-left .ws-dock-resizer {
+  left: auto;
+  right: -4px;
+}
+/* docked along the bottom, under the notes */
+.app.ws-docked.ws-at-bottom {
+  margin-right: 0;
+  height: calc(100% - var(--ws-dock-h, 45vh));
+}
+.ws-overlay.ws-docked.ws-at-bottom {
+  top: auto;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  width: auto;
+  height: var(--ws-dock-h, 45vh);
+  border-left: none;
+  border-top: 1px solid #000;
+  padding-top: 0;
+}
+.ws-at-bottom .ws-dock-resizer {
+  left: 0;
+  right: 0;
+  top: -4px;
+  bottom: auto;
+  width: auto;
+  height: 8px;
+  cursor: row-resize;
+}
+/* the workspace's top bar and side tabs can be dragged to move them (ColumnDrag) */
+@media (pointer: fine) and (min-width: 900px) {
+  .ws-overlay:not(.ws-phone) > .ws-top,
+  .ws-overlay:not(.ws-phone) .ws-side-tabs {
+    cursor: grab;
+  }
+  .ws-overlay:not(.ws-phone) :is(.ws-top, .ws-side-tabs) :is(button, select, a, input, .ws-dir) {
+    cursor: pointer;
+  }
+}
+/* the side panel (Files, Git…) at another side of the terminal tabs */
+.ws-side-right .ws-body {
+  flex-direction: row-reverse;
+}
+.ws-side-right .ws-side {
+  border-right: none;
+  border-left: 1px solid var(--ws-line);
+}
+.ws-side-top .ws-body,
+.ws-side-bottom .ws-body {
+  flex-direction: column;
+}
+.ws-side-bottom .ws-body {
+  flex-direction: column-reverse;
+}
+.ws-overlay:is(.ws-side-top, .ws-side-bottom) .ws-side {
+  width: auto;
+  height: var(--ws-side-h, 38%);
+  min-height: 120px;
+  border-right: none;
+  position: relative;
+}
+.ws-side-top .ws-side {
+  border-bottom: 1px solid var(--ws-line);
+}
+.ws-side-bottom .ws-side {
+  border-top: 1px solid var(--ws-line);
+}
+.ws-overlay:is(.ws-side-top, .ws-side-bottom) .ws-main {
+  min-height: 140px;
+}
+.ws-side-resizer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: row-resize;
+  z-index: 2;
+  touch-action: none;
+}
+.ws-side-resizer.at-top {
+  bottom: -4px;
+}
+.ws-side-resizer.at-bottom {
+  top: -4px;
+}
+.ws-side-resizer:hover,
+body.row-resizing .ws-side-resizer {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
 /* phone: one pane at a time, chosen at the bottom */
 .ws-phone .ws-side {
   width: auto;
@@ -10411,4 +10515,18 @@ body.col-dragging * {
   .col-drop-label {
     transition: none;
   }
+}
+
+/* a 3D model made in the chat (components/ChatModel3d.tsx) */
+.chat-model3d {
+  margin: 2px 0;
+}
+.chat-model3d .model3d-picture img {
+  max-height: 300px;
+}
+.chat-model3d-placed {
+  margin: 0;
+}
+.chat-model3d-placed button.text {
+  padding: 0;
 }

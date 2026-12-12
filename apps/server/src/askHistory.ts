@@ -1,5 +1,6 @@
 import type { Store } from './store'
 import type { AskCite, AskSource } from './ask'
+import type { ModelVersion } from './models3d'
 
 /**
  * Ask conversations, kept
@@ -23,7 +24,22 @@ export interface AskTurnSaved {
   general?: boolean
   /** a change made to the note ("Edit"): its job, how many blocks changed, whether it was taken back */
   edit?: { job: string; changed: number; reverted?: boolean; changes?: { before: string; after: string }[] }
+  /** a 3D model made in the chat ("make a 3D model of…"): shown there, to add to a note if you want it */
+  model?: ChatModel
   at: number
+}
+
+/** A 3D model made in a chat: its job, and the model as built (the files are attachments). */
+export interface ChatModel {
+  job: string
+  title: string
+  maker: string
+  script: string
+  glb: string
+  png: string | null
+  version: ModelVersion
+  /** the notes it was added to since */
+  placed?: string[]
 }
 
 export interface Conversation {
@@ -127,6 +143,26 @@ export function markEditReverted(store: Store, chatId: string, jobId: string, re
   const t = turns.find((x) => x.edit?.job === jobId)
   if (!t?.edit) return
   t.edit.reverted = reverted
+  store.db.prepare('UPDATE ask_history SET turns = ? WHERE id = ?').run(JSON.stringify(turns), chatId)
+}
+
+/** The 3D model a chat's job made (null: no such chat, or no such model in it). */
+export function chatModel(store: Store, chatId: string, jobId: string): ChatModel | null {
+  table(store)
+  const row = store.db.prepare('SELECT turns FROM ask_history WHERE id = ?').get(chatId) as { turns: string } | undefined
+  if (!row) return null
+  return (JSON.parse(row.turns) as AskTurnSaved[]).find((t) => t.model?.job === jobId)?.model ?? null
+}
+
+/** A chat's 3D model was added to a note: said on its turn, so the chat shows where. */
+export function markModelPlaced(store: Store, chatId: string, jobId: string, noteId: string) {
+  table(store)
+  const row = store.db.prepare('SELECT turns FROM ask_history WHERE id = ?').get(chatId) as { turns: string } | undefined
+  if (!row) return
+  const turns = JSON.parse(row.turns) as AskTurnSaved[]
+  const m = turns.find((t) => t.model?.job === jobId)?.model
+  if (!m) return
+  m.placed = [...new Set([...(m.placed ?? []), noteId])]
   store.db.prepare('UPDATE ask_history SET turns = ? WHERE id = ?').run(JSON.stringify(turns), chatId)
 }
 

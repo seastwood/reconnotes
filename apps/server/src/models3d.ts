@@ -9,6 +9,7 @@ import type { Store } from './store'
 import type { SyncEngine } from './sync'
 import { FORMATS, Sculta, type Built, type Format } from './sculta'
 import { log } from './log'
+import { saveTurn, type ChatModel } from './askHistory'
 
 /**
  * 3D models in notes
@@ -78,6 +79,20 @@ function walk(el: Y.XmlFragment | Y.XmlElement, fn: (e: Y.XmlElement) => boolean
     if (fn(c) === true || walk(c, fn)) return true
   }
   return false
+}
+
+/** A model with nothing in it yet (one made from scratch). */
+const EMPTY: ModelInfo = { modelId: '', title: '', script: '', glb: null, png: null, status: '', error: '', versions: [] }
+
+/** A model's name from what was asked: "make a 3D model of a phone stand." → "phone stand" */
+export function titleOf(request: string): string {
+  const t = request
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.!?]+$/, '')
+    .replace(/^.*?\b(?:3-?d(?:[- ]printable)?\s+(?:model|object|part|version|design|shape)|stl|3mf|printable)\s+(?:of|for)\s+(?:an?\s+|the\s+|my\s+)?/i, '')
+    .replace(/^(?:please\s+|can you\s+|could you\s+)*3-?d[- ]?print\s+(?:me\s+)?(?:an?\s+|some\s+|the\s+)/i, '')
+  return (t.charAt(0).toUpperCase() + t.slice(1)).slice(0, 60) || '3D model'
 }
 
 export function findModel(doc: Y.Doc, modelId: string): Y.XmlElement | null {
@@ -851,6 +866,15 @@ export class Models3d {
       // AI apps over MCP sometimes send the script still in its ``` fence
       const given = typeof job.input.script === 'string' ? job.input.script.slice(0, 100_000) : null
       const handScript = given !== null && given.includes('`') ? scriptFrom(given) : given
+      // asked in a chat: made there (nothing goes in a note), kept with the chat to add to a note later
+      if (job.input.chat === true) {
+        const r = await this.design(EMPTY, request, null, maker, refs, about)
+        const title = titleOf(request)
+        const model: ChatModel = { job: job.id, title, maker, script: r.script, glb: r.glb, png: r.png, version: r.version }
+        saveTurn(this.ctx.store, job.id, job.input, { question: String(job.input.question ?? request), answer: `Made a 3D model: ${title}.`, sources: [], model, at: Date.now() })
+        log.info(`3D model “${title}” built in a chat (${r.tries} tr${r.tries > 1 ? 'ies' : 'y'}, ${r.by})`)
+        return { result: { model, tries: r.tries }, agent: r.by }
+      }
       // a note that exists (never a document made up for a wrong id)
       if (!this.ctx.sync.noteMeta().has(noteId)) throw new Error('That note doesn’t exist any more.')
       await this.set(noteId, modelId, { status: 'working', error: '', since: String(Date.now()) })
@@ -888,7 +912,19 @@ export class Models3d {
     const doc = this.ctx.sync.getDoc(noteDocName(noteId))
     const el = doc ? findModel(doc, modelId) : null
     if (!el) throw new Error('That 3D model isn’t in the note any more.')
-    const current = readModel(el)
+    const { script, glb, png, version, tries, by } = await this.design(readModel(el), request, handScript, maker, refs, about)
+    // as the note is now (a name typed meanwhile, another version added): only what this adds changes
+    let title = ''
+    await this.set(noteId, modelId, (now) => {
+      title = now.title || titleOf(request)
+      return { script, glb, png: png ?? '', title, status: '', error: '', versions: JSON.stringify([...now.versions, version].slice(-MAX_VERSIONS)) }
+    })
+    log.info(`3D model “${title}” built (${tries || 'by hand'}${tries ? ` tr${tries > 1 ? 'ies' : 'y'}` : ''}, ${by})`)
+    return { tries, by }
+  }
+
+  /** Write (or take) the script and build it, a change to `current` if it has one; the files are kept as attachments. */
+  private async design(current: ModelInfo, request: string, handScript: string | null, maker = '', refs: string[] = [], about: ModelAbout | null = null): Promise<{ script: string; glb: string; png: string | null; version: ModelVersion; tries: number; by: string }> {
     let script = handScript ?? ''
     let by = 'you'
     let built = handScript !== null ? await this.sculta.build(script) : null
@@ -945,14 +981,7 @@ export class Models3d {
     const glb = this.keep(built.files.glb, 'glb', current.title || 'model')
     const png = built.files.png ? this.keep(built.files.png, 'png', current.title || 'model') : null
     const version: ModelVersion = { script, glb, png, request: handScript !== null ? 'edited the script' : request, at: Date.now(), by, ...(refs.length && handScript === null ? { refs } : {}) }
-    // as the note is now (a name typed meanwhile, another version added): only what this adds changes
-    let title = ''
-    await this.set(noteId, modelId, (now) => {
-      title = now.title || (request ? request.replace(/[.!]+$/, '').slice(0, 60) : '3D model')
-      return { script, glb, png: png ?? '', title, status: '', error: '', versions: JSON.stringify([...now.versions, version].slice(-MAX_VERSIONS)) }
-    })
-    log.info(`3D model “${title}” built (${tries || 'by hand'}${tries ? ` tr${tries > 1 ? 'ies' : 'y'}` : ''}, ${by})`)
-    return { tries, by }
+    return { script, glb, png, version, tries, by }
   }
 
   /** The script from whoever was picked under "Made by": Claude Code on your plan, one of your AI agents, or as Settings › AI says. */
@@ -983,6 +1012,32 @@ export class Models3d {
     })
     if (!ok) throw new Error('No such note.')
     return { modelId, jobId: this.change(noteId, modelId, o, origin) }
+  }
+
+  /** A model made in a chat, put at the end of a note as it was built (nothing is made again). */
+  async place(noteId: string, m: ChatModel): Promise<string> {
+    const modelId = newId()
+    let ok = false
+    await this.ctx.sync.change(noteDocName(noteId), (doc) => {
+      const el = new Y.XmlElement(MODEL_NODE)
+      for (const [k, v] of Object.entries({ modelId, maker: m.maker, title: m.title, script: m.script, glb: m.glb, png: m.png ?? '', status: '', since: '', error: '', versions: JSON.stringify([m.version]) })) el.setAttribute(k, v)
+      const content = getContent(doc)
+      content.insert(content.length, [el, new Y.XmlElement('paragraph')])
+      ok = true
+    })
+    if (!ok) throw new Error('No such note.')
+    return modelId
+  }
+
+  /** A new model made in a chat (Ask): a job of its own, its result kept with the chat. Returns the job's id. */
+  makeInChat(o: { request: string; question: string; scope: { notes: string[]; folders: string[]; unlocked: string[] }; thread?: string; maker?: string; about?: ModelAbout | null }, origin: { device?: string | null } = {}): string {
+    return this.ctx.jobs.submit({
+      kind: 'model3d',
+      title: o.request.slice(0, 60),
+      noteId: null,
+      input: { chat: true, question: o.question, request: o.request, ...o.scope, ...(o.thread ? { thread: o.thread } : {}), ...(o.maker ? { maker: o.maker } : {}), ...(aboutOf(o.about) ? { about: aboutOf(o.about) } : {}) },
+      device: origin.device ?? null,
+    }).id
   }
 
   /** A change to a model: described (your AI rewrites the script) or a new script. Returns the job's id. */

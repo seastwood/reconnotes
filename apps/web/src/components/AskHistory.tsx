@@ -8,7 +8,8 @@ import type { AskResult } from './AskPanel'
  * server keeps them: each question with its answer and sources.
  */
 
-/** what one change took out and put in (Markdown) */
+/** what one change took out and put in (Markdown) */import type { ChatModel } from './ChatModel3d'
+
 export interface EditChange {
   before: string
   after: string
@@ -24,6 +25,8 @@ export interface SavedTurn {
   general?: boolean
   /** a change made to the note ("Edit"): its job, how many blocks changed, whether it was taken back */
   edit?: { job: string; changed: number; reverted?: boolean; changes?: EditChange[] }
+  /** a 3D model made in the chat */
+  model?: ChatModel
   at: number
 }
 export interface Conversation {

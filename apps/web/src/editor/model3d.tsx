@@ -102,7 +102,7 @@ export function insertModel3d(editor: Editor) {
     .run()
 }
 
-function useUrl(id: string) {
+export function useUrl(id: string) {
   const [url, setUrl] = useState<string | null>(null)
   useEffect(() => {
     setUrl(null)
@@ -124,7 +124,18 @@ function useUrl(id: string) {
   return url
 }
 
-const FORMATS = [
+/** A model's script as a file (.stl, .3mf, .step…), built by the server and saved. */
+export async function downloadModel(script: string, title: string, format: string) {
+  const res = await fetch(apiUrl('/api/models3d/export'), {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ script, format, name: title || 'model' }),
+  })
+  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Server error ${res.status}`)
+  await saveBlob(await res.blob(), `${(title || 'model').replace(/[^\w -]+/g, '').trim() || 'model'}.${format}`)
+}
+
+export const FORMATS = [
   { f: 'stl', label: 'STL (3D printing)' },
   { f: '3mf', label: '3MF (3D printing)' },
   { f: 'step', label: 'STEP (CAD)' },
@@ -196,13 +207,7 @@ function Model3dView({ node, updateAttributes, editor }: ReactNodeViewProps) {
     setBusy(format)
     setErr(null)
     try {
-      const res = await fetch(apiUrl('/api/models3d/export'), {
-        method: 'POST',
-        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ script: a.script, format, name: a.title || 'model' }),
-      })
-      if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Server error ${res.status}`)
-      await saveBlob(await res.blob(), `${(a.title || 'model').replace(/[^\w -]+/g, '').trim() || 'model'}.${format}`)
+      await downloadModel(a.script, a.title, format)
     } catch (e) {
       setErr((e as Error).message)
     } finally {

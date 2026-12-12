@@ -32,6 +32,7 @@ import { refreshAiApps } from './lib/aiApps'
 import { ColumnResizer, savedColumnWidths } from './components/ColumnResizer'
 import { StackColumn } from './components/StackColumn'
 import { ColumnDrag } from './components/ColumnDrag'
+import { useWsLayout, setWsLayout, moveWorkspace, PLACE_TEXT, SIDE_TEXT, type WsPlace, type WsSide } from './lib/workspaceLayout'
 import { DEFAULT_LAYOUT, columnLayout, columnOf, hasStacks, isStacked, moveColumns, stackPanel, useColumnLayout, type PanelId } from './lib/columns'
 import { ImageViewerHost } from './components/ImageViewer'
 import { CommandPalette } from './components/CommandPalette'
@@ -372,9 +373,11 @@ export function App() {
   }
   // big screens: the workspace can sit beside the notes instead of over them
   const canDock = useMedia('(min-width: 1100px)')
-  const [dockPref, setDockPref] = useState(() => safeLocalGet<{ v: boolean }>('reconnotes.workspaceDocked', { v: false }).v)
-  const setDocked = (v: boolean) => (setDockPref(v), safeLocalSet('reconnotes.workspaceDocked', { v }))
-  const wsDocked = canDock && dockPref && workspace === 'open'
+  // …at the right, the left or along the bottom (lib/workspaceLayout; drag its top bar to move it)
+  const wsLay = useWsLayout()
+  const setDocked = (v: boolean) => setWsLayout({ docked: v })
+  const wsDocked = canDock && wsLay.docked && workspace === 'open'
+  const wsPlace = wsDocked ? wsLay.place : null
   // Ctrl+` (like an editor's terminal): the workspace and back (caught first, so a terminal in it doesn't take it)
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
@@ -843,6 +846,22 @@ export function App() {
       { id: 'trash', label: 'Recently Deleted', section: G, keywords: 'trash bin', run: () => a().showView({ kind: 'trash' }) },
       { id: 'tips', label: 'Show the tips again', section: 'App', keywords: 'help tour welcome how', run: () => setTourOpen(true) },
       { id: 'workspace', label: 'Workspace: projects, code and terminals', section: 'App', keywords: 'project code files git terminal claude ide repository github', shortcut: 'Ctrl+`', run: () => setWorkspace('open') },
+      // where the workspace sits (lib/workspaceLayout): the same moves as dragging its top bar or its side panel's tabs
+      ...(['right', 'left', 'bottom'] as WsPlace[]).map((place) => ({
+        id: `ws-place-${place}`,
+        label: PLACE_TEXT[place],
+        section: 'App',
+        keywords: 'workspace dock move beside side by side layout terminal panel',
+        run: () => (moveWorkspace({ docked: true, place }, `${PLACE_TEXT[place]} now`), setWorkspace('open')),
+      })),
+      { id: 'ws-full', label: 'Workspace full screen, over the notes', section: 'App', keywords: 'workspace undock maximize layout', run: () => (moveWorkspace({ docked: false }, 'The workspace is over the notes now'), setWorkspace('open')) },
+      ...(['left', 'right', 'top', 'bottom'] as WsSide[]).map((side) => ({
+        id: `ws-side-${side}`,
+        label: `Workspace: ${SIDE_TEXT[side]}`,
+        section: 'App',
+        keywords: 'workspace files git notes auto panel layout move above below terminal tabs',
+        run: () => (moveWorkspace({ side }, `${SIDE_TEXT[side]} now`), setWorkspace('open')),
+      })),
       { id: 'terminal', label: 'Terminal on the server', section: 'App', keywords: 'shell ssh console command line claude bash', run: () => setTerminalOpen(true) },
       { id: 'settings', label: 'Settings', section: 'App', keywords: 'preferences server backups devices export import', run: () => setSettingsOpen(true) },
       ...SETTINGS_TABS.map((t) => ({ id: `settings-${t.id}`, label: `Settings › ${t.label}`, section: 'App', keywords: `preferences ${t.blurb}`, run: () => setSettingsOpen(t.id) })),
@@ -964,7 +983,7 @@ export function App() {
   )
 
   return (
-    <div className={`app${narrow ? ' narrow' : ''}${wide ? ' wide' : ''}${wsDocked ? ' ws-docked' : ''}${!narrow && listExpanded && listVisible ? ' list-expanded' : ''}${!narrow && hasStacks(colLayout) ? ' stacked-cols' : ''}`} style={narrow ? undefined : columnWidths}>
+    <div className={`app${narrow ? ' narrow' : ''}${wide ? ' wide' : ''}${wsDocked ? ` ws-docked ws-at-${wsPlace}` : ''}${!narrow && listExpanded && listVisible ? ' list-expanded' : ''}${!narrow && hasStacks(colLayout) ? ' stacked-cols' : ''}`} style={narrow ? undefined : columnWidths}>
       {leftColumns}
       <Panel show={editorVisible || peek === 'note'} mode={narrow ? 'push' : 'none'} dir={navDir.current} className="panel-editor" instant={narrow && (instant || peek !== null)} style={peekStyle('note')}>
         <main className="editor-col">
@@ -1023,6 +1042,8 @@ export function App() {
             <Workspace
               hidden={workspace !== 'open'}
               docked={wsDocked}
+              place={wsLay.place}
+              side={wsLay.side}
               onDock={canDock ? setDocked : undefined}
               onClose={() => setWorkspace('closed')}
               // beside the notes: the note opens next to it; over them: the workspace steps aside, a pill brings it back

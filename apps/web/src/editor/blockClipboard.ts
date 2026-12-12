@@ -105,7 +105,7 @@ function clipboardContent(view: EditorView, slice: Slice, doc: Y.Doc): { html: s
 }
 
 /** Put HTML + text on the system clipboard from a button (not a copy event). */
-async function writeTextClipboard(html: string, text: string): Promise<boolean> {
+export async function writeTextClipboard(html: string, text: string): Promise<boolean> {
   // a copy event we fill ourselves works everywhere, inside the tap
   let done = false
   const onCopy = (e: ClipboardEvent) => {

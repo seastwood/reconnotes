@@ -217,6 +217,12 @@ export async function submitJob(req: JobRequest): Promise<Job> {
   return job
 }
 
+/** A job the server started for something asked here (a 3D model made in a chat): followed like one submitted here. */
+export function trackJob(id: string) {
+  mine.add(id)
+  void refresh()
+}
+
 /**
  * Wait for a job to finish. Resolves with the finished job; throws with its
  * error when it failed or was cancelled.

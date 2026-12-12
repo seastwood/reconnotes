@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { ArrowUp, ArrowUpDown, BookOpen, Check, Copy, Diff, Redo2, MessagesSquare, MessageSquare, PencilLine, RotateCcw, Undo2, ChevronLeft, FileText, FilePlus2, Folder, Library, Loader2, MessageCircleQuestion, Search, Sparkles, SquarePen, Trash2, X } from 'lucide-react'
 import { useFolderAccess } from '../lib/folderLock'
 import { marked } from '../lib/markdown'
-import { isFinished, submitJob, useJobs, watchingJob, type Job } from '../lib/jobs'
+import { isFinished, redoJob, submitJob, trackJob, useJobs, watchingJob, type Job } from '../lib/jobs'
 import { safeLocalGet, safeLocalSet, useStore } from '../lib/store'
 import { isSyncConfigured } from '../lib/settings'
 import { chatList, forgetChat, markChatSeen, refreshChats, type ChatBrief } from '../lib/chatList'
@@ -14,6 +14,7 @@ import { Popover } from './Popover'
 import { useAskHistory, when, type Conversation, type EditChange } from './AskHistory'
 import { AskAnswer, Turn, type AskResult } from './AskPanel'
 import { ReferencesBar } from './References'
+import { ChatModel3d, type ChatModel } from './ChatModel3d'
 import { SaveAsNoteDialog } from './SaveAsNoteDialog'
 import { useNoteReadOnly } from '../lib/readOnly'
 import { api } from '../lib/api'
@@ -301,7 +302,7 @@ function AskChat({
   // questions of this chat not kept yet (being answered, or just answered)
   const live = chatId
     ? jobs
-        .filter((j) => j.kind === 'ask' && (j.id === chatId || j.input.thread === chatId))
+        .filter((j) => isChatJob(j) && !j.replacedBy && (j.id === chatId || j.input.thread === chatId))
         .filter((j) => !saved.some((t) => t.question === j.input.question && t.at >= j.createdAt))
         .sort((a, b) => a.createdAt - b.createdAt)
         // a stopped question shows as stopped – until it's asked again
@@ -314,7 +315,7 @@ function AskChat({
     if (target.all) return !notes.length && !folders.length
     return target.folderId ? !notes.length && folders.length === 1 && folders[0] === target.folderId : notes.length === 1 && notes[0] === target.noteId
   }
-  const answering = jobs.filter((j) => j.kind === 'ask' && !isFinished(j) && ofThis(j)).sort((a, b) => b.createdAt - a.createdAt)
+  const answering = jobs.filter((j) => isChatJob(j) && !isFinished(j) && ofThis(j)).sort((a, b) => b.createdAt - a.createdAt)
   const rootOf = (j: Job) => (typeof j.input.thread === 'string' && j.input.thread ? j.input.thread : j.id)
   // opened with no chat chosen while one is being answered: that one
   const newestBusy = answering[0] ? rootOf(answering[0]) : null
@@ -350,20 +351,21 @@ function AskChat({
   const send = async (question: string, as: 'notes' | 'general' | 'edit' = edit ? 'edit' : mode) => {
     setError(null)
     if (!isSyncConfigured()) return setError('Asking uses the AI agents on your Reconnotes server – connect one in Settings.')
-    // "make a 3D model of a phone stand": made (Sculta builds what your AI writes) – in this note, or a new one – rather than answered
+    // "make a 3D model of a phone stand": made (Sculta builds what your AI writes) and shown here in the chat,
+    // rather than answered – added to a note only if you want it
     if (as !== 'edit' && MAKE_3D.test(question)) {
       try {
         // the notes it's about: this note, or those the chat's answers came from
         const fromChat = [...saved.flatMap((t) => t.sources.map((x) => x.noteId)), ...live.flatMap((j) => ((j.result as unknown as AskResult | undefined)?.sources ?? []).map((x) => x.noteId))]
         const notes = [...new Set(target.noteId ? [target.noteId] : fromChat.reverse())].slice(0, 8)
-        const r = await api<{ noteId: string }>('POST', '/api/models3d/add', {
+        const r = await api<{ jobId: string }>('POST', '/api/models3d/add', {
           request: question,
           maker: lastMaker(),
           ...(notes.length && FROM_NOTES.test(question) ? { about: { notes, unlocked: access.unlockedIds } } : {}),
-          ...(canEdit ? { noteId: target.noteId } : { folderId: target.folderId ?? (target.noteId ? current?.folderId : null) ?? null }),
+          chat: { ...scope, question, ...(chatId ? { thread: chatId } : {}) },
         })
-        showToast(canEdit ? 'Making the 3D model at the end of this note: it shows there as it’s built.' : 'Making the 3D model in a new note: it shows there as it’s built.')
-        onOpen(r.noteId)
+        trackJob(r.jobId)
+        if (!chatId) setChat(r.jobId)
       } catch (e) {
         setError((e as Error).message)
         throw e
@@ -413,7 +415,9 @@ function AskChat({
     }
   }
   const retry = (j: Job) =>
-    void submitJob({
+    j.kind === 'model3d'
+      ? void redoJob(j.id).catch((e) => setError((e as Error).message))
+      : void submitJob({
       kind: 'ask',
       title: String(j.input.question),
       input: j.input,
@@ -452,7 +456,7 @@ function AskChat({
         <PencilLine size={14} /> Make this change to the note
       </button>
     ) : null
-  const allTurns: TurnToSave[] = [...saved.filter((t) => !t.edit).map((t) => ({ question: t.question, answer: t.answer, sources: t.sources, cites: t.cites })), ...doneLive]
+  const allTurns: TurnToSave[] = [...saved.filter((t) => !t.edit && !t.model).map((t) => ({ question: t.question, answer: t.answer, sources: t.sources, cites: t.cites })), ...doneLive]
   const saveButton = (t: TurnToSave) => (
     <>
       <button className="text ask-save" onClick={() => setSaving([t])}>
@@ -460,6 +464,11 @@ function AskChat({
       </button>
       <CopyAnswerButton turn={t} />
     </>
+  )
+
+  /** a 3D model made here: to look at, and add to a note if you want it */
+  const modelCard = (m: ChatModel) => (
+    <ChatModel3d model={m} chatId={chatId!} noteId={canEdit ? target.noteId! : null} folderId={target.folderId ?? (target.noteId ? current?.folderId : null) ?? null} onOpen={(id) => go(id)} />
   )
 
   /** a source: the note, at the line with the answer – beside the chat, or with the chat stepping aside (phone) */
@@ -583,7 +592,9 @@ function AskChat({
                   <span className="ask-chat-time">{when(t.at)}</span>
                 </div>
                 <div className="ask-chat-a ask-panel">
-                  {t.edit ? (
+                  {t.model ? (
+                    modelCard(t.model)
+                  ) : t.edit ? (
                     <EditDone answer={t.answer} job={t.edit.job} changed={t.edit.changed} reverted={Boolean(t.edit.reverted)} changes={t.edit.changes} />
                   ) : (
                     <>
@@ -600,7 +611,9 @@ function AskChat({
               <div key={j.id} className="ask-chat-turn">
                 <div className="ask-chat-q">{String(j.input.question)}</div>
                 <div className="ask-chat-a ask-panel">
-                  {j.input.mode === 'edit' && j.status === 'done' ? (
+                  {j.kind === 'model3d' && j.status === 'done' && j.result?.model ? (
+                    modelCard(j.result.model as ChatModel)
+                  ) : j.input.mode === 'edit' && j.status === 'done' ? (
                     <EditDone
                       answer={String(j.result?.answer ?? '')}
                       job={j.id}
@@ -612,8 +625,8 @@ function AskChat({
                     <Turn job={j} onRetry={() => retry(j)} onOpen={go} />
                   )}
                   {j.status === 'done' && typeof j.result?.answer === 'string' && saveButton(doneLive.find((t) => t.question === String(j.input.question))!)}
-                  {j.status === 'done' && j === live[live.length - 1] && notFound(j.result as unknown as AskResult) && withoutNotes(String(j.input.question))}
-                  {j.input.mode !== 'edit' && j.status === 'done' && j === live[live.length - 1] && asEdit(String(j.input.question))}
+                  {j.kind === 'ask' && j.status === 'done' && j === live[live.length - 1] && notFound(j.result as unknown as AskResult) && withoutNotes(String(j.input.question))}
+                  {j.kind === 'ask' && j.input.mode !== 'edit' && j.status === 'done' && j === live[live.length - 1] && asEdit(String(j.input.question))}
                 </div>
               </div>
             ))}
@@ -698,6 +711,9 @@ function AskChat({
     </div>
   )
 }
+
+/** a job that is a turn of a chat: a question, or a 3D model made in it */
+const isChatJob = (j: Job) => j.kind === 'ask' || (j.kind === 'model3d' && j.input.chat === true)
 
 /** what each chat window answers from (by its key): 'notes' or 'general' */
 const MODES = 'reconnotes.askMode'

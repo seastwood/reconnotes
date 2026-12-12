@@ -60,7 +60,7 @@ import { aiHealth } from './health'
 import { aiSkips, noteFilter, scopeFromQuery } from './access'
 import { definesRule, ruleIds } from './sections'
 import { findReferences, setIgnoredRef } from './references'
-import { askRefs, deleteConversation, listAllChats, markChatSeen, listConversations, scopeKey, setAskRefs } from './askHistory'
+import { askRefs, chatModel, markModelPlaced, deleteConversation, listAllChats, markChatSeen, listConversations, scopeKey, setAskRefs } from './askHistory'
 import { Tasks } from './tasks'
 import { caCertificate, loadTls } from './tls'
 import { digestSettings, type DigestSettings } from './digest'
@@ -374,11 +374,8 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
     if (m && m !== CLAUDE_CODE && !/^[a-z0-9]{8,64}$/.test(m)) throw new HttpError(400, 'Say who makes it.')
     return m
   }
-  route('POST', '/api/models3d/add', async (req, res) => {
-    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string; refs?: string[]; about?: unknown }>(req)
-    const maker = makerOf(b.maker)
-    const request = String(b.request ?? '').trim().slice(0, 4000)
-    if (!request) throw new HttpError(400, 'Say what to make.')
+  /** The note a model goes in: the one named (not read only), or a new one in the folder named (or none). */
+  const noteForModel = async (b: { noteId?: string; folderId?: string | null }, title: string): Promise<string> => {
     const rules = folderRules(listFolders(sync.getDoc(WORKSPACE_DOC)!))
     let noteId = String(b.noteId ?? '')
     if (noteId) {
@@ -386,17 +383,46 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
       const meta = sync.noteMeta().get(noteId)
       if (!meta) throw new HttpError(404, 'No such note.')
       if (noteReadOnly(meta, rules).readOnly) throw new HttpError(409, 'This note is read only.')
-    } else {
-      const folderId = typeof b.folderId === 'string' && b.folderId ? b.folderId : null
-      if (folderId && !rules.has(folderId)) throw new HttpError(404, 'No such folder.')
-      if (folderId && rules.get(folderId)?.readOnlyBy) throw new HttpError(409, 'That folder is read only.')
-      const title = (String(b.title ?? '').trim() || `3D model: ${request.replace(/\s+/g, ' ')}`).slice(0, 80)
-      await sync.change(WORKSPACE_DOC, (ws) => void (noteId = createNote(ws, { title, folderId })))
-      await sync.change(noteDocName(noteId), (doc) => void getContent(doc).insert(0, markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })))
+      return noteId
     }
+    const folderId = typeof b.folderId === 'string' && b.folderId ? b.folderId : null
+    if (folderId && !rules.has(folderId)) throw new HttpError(404, 'No such folder.')
+    if (folderId && rules.get(folderId)?.readOnlyBy) throw new HttpError(409, 'That folder is read only.')
+    await sync.change(WORKSPACE_DOC, (ws) => void (noteId = createNote(ws, { title, folderId })))
+    await sync.change(noteDocName(noteId), (doc) => void getContent(doc).insert(0, markdownToNodes(`# ${title}`, { attach: () => null, noteFor: () => null })))
+    return noteId
+  }
+  const idList = (v: unknown, max: number): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && /^[a-z0-9]{8,64}$/.test(x)).slice(0, max) : [])
+  route('POST', '/api/models3d/add', async (req, res) => {
+    const b = await readJson<{ noteId?: string; folderId?: string | null; request?: string; title?: string; maker?: string; refs?: string[]; about?: unknown; chat?: { question?: string; thread?: string; notes?: unknown; folders?: unknown; unlocked?: unknown } }>(req)
+    const maker = makerOf(b.maker)
+    const request = String(b.request ?? '').trim().slice(0, 4000)
+    if (!request) throw new HttpError(400, 'Say what to make.')
+    // asked in a chat: made and shown there, to add to a note if you want it
+    if (b.chat && typeof b.chat === 'object') {
+      const c = b.chat
+      const thread = typeof c.thread === 'string' && /^[a-z0-9_-]{8,64}$/i.test(c.thread) ? c.thread : undefined
+      const scope = { notes: idList(c.notes, 8), folders: idList(c.folders, 50), unlocked: idList(c.unlocked, 50) }
+      const jobId = models3d.makeInChat({ request, question: String(c.question ?? request).slice(0, 4000), scope, thread, maker, about: aboutOf(b.about) }, { device: deviceName(req) })
+      return json(res, 202, { jobId })
+    }
+    const noteId = await noteForModel(b, (String(b.title ?? '').trim() || `3D model: ${request.replace(/\s+/g, ' ')}`).slice(0, 80))
     const r = await models3d.add(noteId, { request, title: String(b.title ?? '').slice(0, 80), maker, refs: b.refs, about: aboutOf(b.about) }, { device: deviceName(req) })
     await refreshMeta({ sync }, noteId, true)
     json(res, 202, { ...r, noteId })
+  })
+  // a model made in a chat, added to a note (or a new note) as it is
+  route('POST', '/api/models3d/place', async (req, res) => {
+    const b = await readJson<{ chat?: string; job?: string; noteId?: string; folderId?: string | null }>(req)
+    const chat = String(b.chat ?? '')
+    const job = String(b.job ?? '')
+    const m = /^[a-z0-9_-]{8,64}$/i.test(chat) && /^[a-z0-9_-]{8,64}$/i.test(job) ? chatModel(store, chat, job) : null
+    if (!m) throw new HttpError(404, 'That 3D model isn’t in the chat any more.')
+    const noteId = await noteForModel(b, `3D model: ${m.title}`.slice(0, 80))
+    const modelId = await models3d.place(noteId, m)
+    markModelPlaced(store, chat, job, noteId)
+    await refreshMeta({ sync }, noteId, true)
+    json(res, 200, { noteId, modelId })
   })
   route('POST', '/api/models3d/change', async (req, res) => {
     const b = await readJson<{ noteId?: string; modelId?: string; request?: string; script?: string; title?: string; maker?: string; refs?: string[] }>(req)
