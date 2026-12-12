@@ -1,5 +1,5 @@
 import * as Y from 'yjs'
-import { WORKSPACE_DOC, YOUR_AI, YOUR_AI_NAME, effectiveFolderId, findAiTasks, folderRules, listFolders, noteDocName, noteToMarkdown, setAiAttrs, taskNodes, type AiTask } from '@reconnotes/core'
+import { FROM_NOTES, WORKSPACE_DOC, YOUR_AI, YOUR_AI_NAME, asksFor3dModel, effectiveFolderId, findAiTasks, folderRules, listFolders, noteDocName, noteToMarkdown, setAiAttrs, taskNodes, type AiTask } from '@reconnotes/core'
 import type { Store } from './store'
 import type { SyncEngine } from './sync'
 import type { Notifier } from './notify'
@@ -115,6 +115,9 @@ function readTaskReply(raw: string): { status: 'done' | 'dropped' | 'question'; 
 }
 
 export class YourAi {
+  /** a 3D model asked for in a to-do: built in its note by the 3D builder (models3d.ts sets this), not answered in text */
+  makeModel: ((noteId: string, request: string, fromNotes: boolean) => Promise<{ jobId: string }>) | null = null
+
   constructor(
     private store: Store,
     private sync: SyncEngine,
@@ -309,6 +312,16 @@ export class YourAi {
     }
     const fromApp = typeof job.input.keyId === 'string' ? job.input.keyId : null
     try {
+      // "build a 3D model of a robot based on the game manual": your AI can only write text, so the 3D builder
+      // (which plans the parts, checks them and writes the script with your AI) makes it in this note
+      const asked = [task.text, ...task.details].join('\n').trim()
+      if (this.makeModel && asksFor3dModel(task.text)) {
+        const { jobId } = await this.makeModel(noteId, asked, FROM_NOTES.test(asked))
+        const words = 'Building the 3D model in this note – it appears at the end of the note when it’s ready.'
+        await writeOutcome(this.ctx(), note, aiId, { status: 'done', words, details: '', by: YOUR_AI_NAME, key: YOUR_AI, guard: ours })
+        log.info(`your AI passed a to-do in “${note.title}” to the 3D builder (job ${jobId})`)
+        return { result: { status: 'done', summary: words, model3dJob: jobId } }
+      }
       const prompt = await this.taskPrompt(noteId, aiId, task)
       const { text, agent } = await (fromApp ? this.asApp(() => this.ai.chat(prompt)) : this.ai.chat(prompt))
       const out = parseTaskReply(text)

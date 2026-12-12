@@ -129,8 +129,11 @@ export async function askNotes(
   scope: Scope = {},
   /** a follow-up: the questions and answers before it, oldest first (with the notes each used) */
   history: AskTurn[] = [],
+  /** what to look for in the notes, when it isn't the question itself (a long instruction around a short request) */
+  searchFor?: string,
 ): Promise<{ answer: string; sources: AskSource[]; cites?: AskCite[]; read?: string[]; agent: string }> {
   const meta = sync.noteMeta()
+  const sought = searchFor?.trim() || question
   const allowed = noteFilter(sync, scope)
   const now = when.now ?? Date.now()
   const tz = when.tzOffset ?? 0
@@ -149,16 +152,16 @@ export async function askNotes(
       .toLowerCase()
       .split(/[^\p{L}\p{N}_]+/u)
       .filter((w) => w.length >= 3 && !STOP.has(w))
-  const ownWords = wordsOf(question)
+  const ownWords = wordsOf(sought)
   // a follow-up ("what about the first one?") is about what was asked before too
   const words = [...new Set([...ownWords, ...history.flatMap((h) => wordsOf(h.question))])]
   // notes that share words with the question, and notes about the same thing in
   // other words (search by meaning), merged by rank
   // rule numbers asked about (G301, R104…): the notes that have them, first
-  const rules = [...new Set([...ruleIds(question), ...history.flatMap((h) => ruleIds(h.question))])]
+  const rules = [...new Set([...ruleIds(sought), ...history.flatMap((h) => ruleIds(h.question))])]
   const byRule = rules.length ? store.searchAny(rules.map((r) => r.toLowerCase()), 50).map((h) => h.noteId).filter(usable) : []
   const byWords = store.searchAny(words, 200).map((h) => h.noteId).filter(usable).slice(0, 30)
-  const meaningQuery = [...history.map((h) => h.question), question].join(' ')
+  const meaningQuery = [...history.map((h) => h.question), sought].join(' ')
   // the closest passages: their notes, and (below) which section of each to read
   const passages = meaning?.available ? (await meaning.searchPassages(meaningQuery, 60)).filter((h) => usable(h.noteId)) : []
   const byMeaning = [...new Set(passages.map((h) => h.noteId))].slice(0, 20)
@@ -170,7 +173,7 @@ export async function askNotes(
   const folders = ws ? listFolders(ws) : []
   const paths = folderPaths(folders)
   const live = new Set(paths.keys())
-  const named = foldersNamedIn([...history.map((h) => h.question), question].join(' \n '), folders)
+  const named = foldersNamedIn([...history.map((h) => h.question), sought].join(' \n '), folders)
   const folderOf = (id: string) => {
     const m = meta.get(id)
     return m ? effectiveFolderId(m, live) : null

@@ -53,12 +53,17 @@ export const MAX_REFS = 4
 export interface ModelAbout {
   notes: string[]
   unlocked: string[]
+  /** no notes named ("based on the game manual", asked of all notes or a folder): found by searching these folders (none: all) */
+  search?: { folders: string[] }
 }
 const ids = (v: unknown, max: number): string[] => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && /^[a-z0-9]{8,64}$/.test(x)))].slice(0, max) : [])
 export const aboutOf = (v: unknown): ModelAbout | null => {
   const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
   const notes = ids(o.notes, 8)
-  return notes.length ? { notes, unlocked: ids(o.unlocked, 50) } : null
+  if (notes.length) return { notes, unlocked: ids(o.unlocked, 50) }
+  return o.search === true || (o.search && typeof o.search === 'object')
+    ? { notes: [], unlocked: ids(o.unlocked, 50), search: { folders: ids(o.folders ?? (o.search as { folders?: unknown }).folders, 50) } }
+    : null
 }
 
 /** The chat's earlier questions and answers sent with a model asked for in it (the last 6). */

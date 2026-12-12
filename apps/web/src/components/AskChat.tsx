@@ -18,6 +18,7 @@ import { ChatModel3d, type ChatModel } from './ChatModel3d'
 import { SaveAsNoteDialog } from './SaveAsNoteDialog'
 import { useNoteReadOnly } from '../lib/readOnly'
 import { api } from '../lib/api'
+import { asksFor3dModel, FROM_NOTES } from '@reconnotes/core'
 import { showToast } from '../lib/toast'
 import { lastMaker } from '../lib/makers'
 import type { TurnToSave } from '../lib/askToNote'
@@ -373,15 +374,23 @@ function AskChat({
     ]
     // "make a 3D model of a phone stand": made (Sculta builds what your AI writes) and shown here in the chat,
     // rather than answered – added to a note only if you want it
-    if (as !== 'edit' && MAKE_3D.test(question)) {
+    if (as !== 'edit' && asksFor3dModel(question)) {
       try {
         // the notes it's about: this note, or those the chat's answers came from
         const fromChat = turns.flatMap((t) => t.sources)
         const notes = [...new Set(target.noteId ? [target.noteId] : fromChat.reverse())].slice(0, 8)
+        const fromNotes = FROM_NOTES.test(question)
+        const about =
+          notes.length && (fromNotes || turns.some((t) => t.sources.length))
+            ? { notes, unlocked: access.unlockedIds }
+            : // "based on the game manual" asked of all notes or a folder: the server finds the notes, as Ask does
+              fromNotes
+              ? { search: true, folders: scope.folders, unlocked: access.unlockedIds }
+              : null
         const r = await api<{ jobId: string }>('POST', '/api/models3d/add', {
           request: question,
           maker: lastMaker(),
-          ...(notes.length && (FROM_NOTES.test(question) || turns.some((t) => t.sources.length)) ? { about: { notes, unlocked: access.unlockedIds } } : {}),
+          ...(about ? { about } : {}),
           chat: { ...scope, question, ...(chatId ? { thread: chatId, history: turns } : {}) },
         })
         trackJob(r.jobId)
@@ -724,13 +733,6 @@ const isChatJob = (j: Job) => j.kind === 'ask' || (j.kind === 'model3d' && j.inp
 /** what each chat window answers from (by its key): 'notes' or 'general' */
 const MODES = 'reconnotes.askMode'
 /** a request to change the note, not a question about it ("turn this into a checklist", "sort the list") */
-/** a 3D model asked for from the notes ("based on this game manual, make…", "…that can win the competition"): the notes are read for what it must be */
-export const FROM_NOTES =
-  /\b(?:based on|according to|following|from|using|per|in|for|with)\s+(?:th(?:is|ese|e)|my|our)\b|\b(?:th(?:is|ese|e)|my|our)\s+(?:notes?|manual|rules?|rulebook|document|doc|pdf|specs?|specifications?|requirements|game|competition|challenge|contest|match|event|plans?)\b|\b(?:above|described|mentioned)\b/i
-/** a request to make a 3D model ("make a 3D model of…", "design a 3D printable hook", "3D print a…", "create an STL of…") */
-export const MAKE_3D =
-  /(?:^|[,.;:!?]\s+|\b(?:and|then|so|now)\s+)\s*(?:please\s+|can you\s+|could you\s+|would you\s+|i(?:'|’)?d like (?:you )?to\s+|i want (?:you )?to\s+|(?:try|go ahead|let(?:'|’)?s|lets)\s+(?:and\s+|to\s+)?|(?:try\s+)?again\s+(?:and\s+|to\s+)?)*(?:(?:make|create|design|model|build|generate|sculpt|draw)\b(?=[^?]*(?:\b3-?d\s+(?:model|object|part|print\b|printable|version|design|shape)|\b(?:an?|in)\s+3-?d\b|\b(?:stl|3mf)\b|\bprintable\b))|3-?d[- ]?print\s+(?:me\s+)?(?:a|an|some|the)\b)/i
-
 const CHANGE_REQUEST =
   /^\s*(?:please\s+|can you\s+|could you\s+|would you\s+)*(?:make|turn|convert|change|format|reformat|rewrite|reword|organi[sz]e|reorgani[sz]e|sort|alphabeti[sz]e|put|move|add|insert|remove|delete|fix|correct|clean up|tidy|split|merge|combine|group|number|bullet|bold|highlight|rename|replace|translate|shorten|expand)\b/i
 

@@ -174,13 +174,18 @@ export function createHttpServer(config: Config, store: Store, sync: SyncEngine,
 3. ITS PARTS: in 4–8 lines, the parts a good real one is built from (as teams or makers really build it) – each part's shape, size and where it sits on the object – and which job each part does.`,
         sync.meaning,
         {},
-        { notes: about.notes, unlocked: about.unlocked, folders: [] },
+        { notes: about.notes, unlocked: about.unlocked, folders: about.search?.folders ?? [] },
         history,
+        // no notes named: found from what was asked for ("…based on the game manual"), not from the instructions above
+        about.search ? request : undefined,
       )
       return { text: r.answer, agent: r.agent }
     },
   })
   models3d.register()
+  // a to-do for your AI that asks for a 3D model: built in its note (from the notes it names, found by search)
+  if (yourAi) yourAi.makeModel = (noteId, request, fromNotes) =>
+    models3d.add(noteId, { request, about: fromNotes ? { notes: [], unlocked: [], search: { folders: [] } } : { notes: [noteId], unlocked: [] } })
   // a shell on the server in the app: off unless the server's configuration switches it on (terminal.ts)
   const terminal = new Terminal(
     config,
