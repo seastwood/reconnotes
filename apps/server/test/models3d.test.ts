@@ -264,9 +264,12 @@ done
       expect(app.jobs.get(jobId)?.status).toBe('done')
       // the chat so far went to the designer, and the design to the one writing the script
       expect(prompts[0]).toContain('what does an FRC robot look like?')
-      expect(prompts[1]).toContain('base = box(600, 600, 60, at=(0, 0, 80))')
+      // a competition robot: the code made its drive base (the AI's own base and wheels went)
+      expect(prompts[0]).toContain('The drive base is already designed')
+      expect(prompts[1]).toContain('drive_base = box(508, 584, 50')
       const model = (app.jobs.get(jobId)!.result as { model: { script: string } }).model
-      expect(model.script).toContain('wheel = cyl(50, 40, segs=48, axis=x')
+      expect(model.script).toContain('wheel_front_left = cyl(76, 38, segs=48, axis=x')
+      expect(model.script).not.toContain('\nbase = ')
     } finally {
       ai.writeCode = was
     }
